@@ -68,6 +68,56 @@ PageMetrics _metrics(
       marginRight: margin,
     );
 
+/// Picks a staff size that makes the last system look intentional.
+///
+/// A short final line (two bars under a long first line, say) reads as a
+/// mistake in print. Try a range of spatia; keep the largest one whose last
+/// system is at least 80 % of the content width, then justify that last system.
+/// When no candidate reaches the threshold, the default engraving size is
+/// returned and the last line stays natural rather than being stretched into
+/// absurd gaps.
+({double spatium, bool justifyLast}) _balancedPage(
+  Score score,
+  LayoutSettings settings,
+  ScoreMetadata heading, {
+  required double pageWidth,
+  required double pageHeight,
+  required double margin,
+}) {
+  var bestSpatium = _defaultSpatium;
+  var bestScore = double.negativeInfinity;
+  // 5.0 … 9.5 points per staff space in 0.1 pt steps.
+  for (var i = 50; i <= 95; i++) {
+    final spatium = i / 10;
+    final metrics = _metrics(pageWidth, pageHeight, spatium, margin);
+    final paged = layoutPages(
+      score,
+      settings,
+      metrics: metrics,
+      firstPageTop: titleBlockHeight(heading),
+    );
+    final systems = [
+      for (final page in paged.pages) ...page.systems,
+    ];
+    if (systems.length < 2) continue;
+    final lastFill =
+        systems.last.system.layout.width / paged.metrics.contentWidth;
+    if (lastFill < 0.8) continue;
+    // Prefer a large staff and a nearly full last line, but do not buy that
+    // with extra pages.
+    final value =
+        lastFill * 100 + spatium * 2 - (paged.pages.length - 1) * 25;
+    if (value > bestScore) {
+      bestScore = value;
+      bestSpatium = spatium;
+    }
+  }
+  return (
+    spatium: bestSpatium,
+    justifyLast: bestScore != double.negativeInfinity,
+  );
+}
+
 /// Renders [score] to a paginated, print-ready vector PDF.
 ///
 /// Systems are line-broken to the page's content width and packed into pages
@@ -75,6 +125,11 @@ PageMetrics _metrics(
 /// title block. [spatium] (points per staff space) sets the engraving size:
 /// larger = fewer bars per line. The page is A4 unless [pageWidth] /
 /// [pageHeight] (points) say otherwise; [margin] is in staff spaces.
+///
+/// [landscape] swaps the page box (Querformat). [balanceSystems] picks a
+/// spatium whose final system is nearly full and justifies that line, so a
+/// short song does not end with a stub; it overrides [spatium] when it finds
+/// a better fit. [justifyLast] stretches the final system at the chosen size.
 ///
 /// [extraFingerings] engraves fingering marks the score does not itself carry,
 /// keyed by note-element id — what a printed part needs when the fingering was
@@ -90,7 +145,10 @@ Future<Uint8List> exportScoreToPdf(
   CrispNotationTheme theme = CrispNotationTheme.standard,
   double pageWidth = _a4Width,
   double pageHeight = _a4Height,
+  bool landscape = false,
   double spatium = _defaultSpatium,
+  bool justifyLast = false,
+  bool balanceSystems = false,
   double margin = 8,
   Map<String, List<int>> extraFingerings = const {},
 }) async {
@@ -108,17 +166,30 @@ Future<Uint8List> exportScoreToPdf(
     composer: composer,
     lyricist: lyricist,
   );
+  final w = landscape ? pageHeight : pageWidth;
+  final h = landscape ? pageWidth : pageHeight;
+  final balanced = balanceSystems
+      ? _balancedPage(
+          score,
+          settings,
+          heading,
+          pageWidth: w,
+          pageHeight: h,
+          margin: margin,
+        )
+      : (spatium: spatium, justifyLast: justifyLast);
   final paged = layoutPages(
     score,
     settings,
-    metrics: _metrics(pageWidth, pageHeight, spatium, margin),
+    metrics: _metrics(w, h, balanced.spatium, margin),
+    justifyLast: balanced.justifyLast,
     extraFingerings: extraFingerings,
     firstPageTop: titleBlockHeight(heading),
   );
   return pagedLayoutToPdf(
     paged,
     musicFont: await _fontBytes(theme.musicFont),
-    pointsPerSpace: spatium,
+    pointsPerSpace: balanced.spatium,
     metadata: heading,
   );
 }
@@ -137,7 +208,9 @@ Future<Uint8List> exportMultiPartToPdf(
   CrispNotationTheme theme = CrispNotationTheme.standard,
   double pageWidth = _a4Width,
   double pageHeight = _a4Height,
+  bool landscape = false,
   double spatium = _defaultSpatium,
+  bool justifyLast = false,
   double margin = 8,
 }) async {
   if (multiPart.parts.length <= 1) {
@@ -152,7 +225,9 @@ Future<Uint8List> exportMultiPartToPdf(
       lyricist: lyricist,
       pageWidth: pageWidth,
       pageHeight: pageHeight,
+      landscape: landscape,
       spatium: spatium,
+      justifyLast: justifyLast,
       margin: margin,
     );
   }
@@ -180,16 +255,19 @@ Future<Uint8List> exportMultiPartToPdf(
     if (width > names) names = width;
   }
   final brackets = multiPart.brackets.isEmpty ? 0.0 : 1.8;
+  final w = landscape ? pageHeight : pageWidth;
+  final h = landscape ? pageWidth : pageHeight;
   final paged = layoutMultiPartPages(
     multiPart,
     settings,
     metrics: _metrics(
-      pageWidth,
-      pageHeight,
+      w,
+      h,
       spatium,
       margin,
       marginLeft: names + brackets,
     ),
+    justifyLast: justifyLast,
     firstPageTop: titleBlockHeight(heading),
   );
   return multiPartPagesToPdf(

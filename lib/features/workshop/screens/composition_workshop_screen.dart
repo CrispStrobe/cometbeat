@@ -432,6 +432,7 @@ typedef ExportFormat = ({
   String mime,
   bool binary,
   bool multiPart,
+  bool landscape,
 });
 
 /// Everything the Workshop can write out (one "Export…" menu → this list).
@@ -442,6 +443,7 @@ const kExportFormats = <ExportFormat>[
     mime: 'application/xml',
     binary: false,
     multiPart: true,
+    landscape: false,
   ),
   (
     label: 'MusicXML (compressed)',
@@ -449,6 +451,7 @@ const kExportFormats = <ExportFormat>[
     mime: 'application/vnd.recordare.musicxml',
     binary: true,
     multiPart: true,
+    landscape: false,
   ),
   (
     label: 'MIDI',
@@ -456,6 +459,7 @@ const kExportFormats = <ExportFormat>[
     mime: 'audio/midi',
     binary: true,
     multiPart: true,
+    landscape: false,
   ),
   (
     label: 'ABC',
@@ -463,6 +467,7 @@ const kExportFormats = <ExportFormat>[
     mime: 'text/plain',
     binary: false,
     multiPart: true,
+    landscape: false,
   ),
   (
     label: 'MEI',
@@ -470,6 +475,7 @@ const kExportFormats = <ExportFormat>[
     mime: 'application/xml',
     binary: false,
     multiPart: false,
+    landscape: false,
   ),
   (
     label: 'Humdrum **kern',
@@ -477,6 +483,7 @@ const kExportFormats = <ExportFormat>[
     mime: 'text/plain',
     binary: false,
     multiPart: false,
+    landscape: false,
   ),
   (
     label: 'MuseScore',
@@ -484,6 +491,7 @@ const kExportFormats = <ExportFormat>[
     mime: 'application/xml',
     binary: false,
     multiPart: false,
+    landscape: false,
   ),
   (
     label: 'GP tab (.gp)',
@@ -491,6 +499,7 @@ const kExportFormats = <ExportFormat>[
     mime: 'application/octet-stream',
     binary: true,
     multiPart: true,
+    landscape: false,
   ),
   (
     label: 'LilyPond',
@@ -498,6 +507,7 @@ const kExportFormats = <ExportFormat>[
     mime: 'text/plain',
     binary: false,
     multiPart: true,
+    landscape: false,
   ),
   (
     label: 'Braille music',
@@ -505,6 +515,7 @@ const kExportFormats = <ExportFormat>[
     mime: 'text/plain',
     binary: false,
     multiPart: false,
+    landscape: false,
   ),
   (
     label: 'SVG (vector)',
@@ -512,6 +523,7 @@ const kExportFormats = <ExportFormat>[
     mime: 'image/svg+xml',
     binary: false,
     multiPart: false,
+    landscape: false,
   ),
   (
     label: 'PNG (image)',
@@ -519,13 +531,23 @@ const kExportFormats = <ExportFormat>[
     mime: 'image/png',
     binary: true,
     multiPart: false,
+    landscape: false,
   ),
   (
     label: 'PDF (print)',
     ext: 'pdf',
     mime: 'application/pdf',
     binary: true,
-    multiPart: false,
+    multiPart: true,
+    landscape: false,
+  ),
+  (
+    label: 'PDF (print, landscape)',
+    ext: 'pdf',
+    mime: 'application/pdf',
+    binary: true,
+    multiPart: true,
+    landscape: true,
   ),
 ];
 
@@ -650,7 +672,11 @@ abstract interface class CompositionWorkshopTester {
 
   /// Test seam: render the export for [ext] (bytes for binary formats, text
   /// otherwise) — so a test can prove multi-part MIDI/ABC carry every part.
-  Future<(Uint8List?, String?)> debugGenerateExport(String ext);
+  /// [landscape] picks the Querformat PDF entry.
+  Future<(Uint8List?, String?)> debugGenerateExport(
+    String ext, {
+    bool landscape = false,
+  });
 
   /// 🔍 Whether Looking-Glass inspect mode is on.
   bool get inspectMode;
@@ -1095,8 +1121,15 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
       ];
 
   @override
-  Future<(Uint8List?, String?)> debugGenerateExport(String ext) =>
-      _generateExport(kExportFormats.firstWhere((f) => f.ext == ext));
+  Future<(Uint8List?, String?)> debugGenerateExport(
+    String ext, {
+    bool landscape = false,
+  }) =>
+      _generateExport(
+        kExportFormats.firstWhere(
+          (f) => f.ext == ext && f.landscape == landscape,
+        ),
+      );
 
   @override
   bool get inspectMode => _inspect;
@@ -3580,6 +3613,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                   composer: _composer.trim().isEmpty ? null : _composer.trim(),
                   lyricist: _lyricist.trim().isEmpty ? null : _lyricist.trim(),
                   theme: kidsScoreTheme,
+                  landscape: fmt.landscape,
                 )
               : exportScoreToPdf(
                   score,
@@ -3587,6 +3621,8 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                   composer: _composer.trim().isEmpty ? null : _composer.trim(),
                   lyricist: _lyricist.trim().isEmpty ? null : _lyricist.trim(),
                   theme: kidsScoreTheme,
+                  landscape: fmt.landscape,
+                  balanceSystems: true,
                 )),
           null,
         );
