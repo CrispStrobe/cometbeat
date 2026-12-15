@@ -2109,7 +2109,7 @@ void main() {
     await tester.tap(find.text(l10n.workshopExport));
     await tester.pumpAndSettle();
 
-    // MusicXML/.mxl + MIDI/ABC carry everything; the rest warn.
+    // Formats that carry every part show the part count; the rest warn.
     final multiPartCount = kExportFormats.where((f) => f.multiPart).length;
     expect(
       find.text(l10n.workshopExportAllParts(2)),
@@ -2126,10 +2126,20 @@ void main() {
     // Guards the flag against a new format being added without deciding.
     // MusicXML/mxl via the library; MIDI/ABC via our own multi-part writers;
     // GP tab via multiPartToGpif (one track per part); LilyPond via
-    // multiPartToLilyPond (a StaffGroup per part).
+    // multiPartToLilyPond (a StaffGroup per part); both PDF orientations
+    // paginate the full multi-part score.
     expect(
-      kExportFormats.where((f) => f.multiPart).map((f) => f.ext),
-      ['musicxml', 'mxl', 'mid', 'abc', 'gp', 'ly'],
+      kExportFormats.where((f) => f.multiPart).map((f) => (f.ext, f.landscape)),
+      [
+        ('musicxml', false),
+        ('mxl', false),
+        ('mid', false),
+        ('abc', false),
+        ('gp', false),
+        ('ly', false),
+        ('pdf', false),
+        ('pdf', true),
+      ],
     );
   });
 
