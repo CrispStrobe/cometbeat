@@ -2770,8 +2770,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
     List<({String id, double start, double end})> schedule,
     double endSeconds,
   }) _renderPart(Score score, String idPrefix, {double? from, double? to}) {
-    final timeline = playbackTimeline(score);
-    final tm = tempoMapOf(score);
+    final (:timeline, tempoMap: tm) = playbackSchedule(score);
     // Practice speed stretches wall-clock time (0.5× → everything lasts twice as
     // long) without touching pitch. The SAME factor scales the audio durations
     // and the cursor schedule, so they stay locked together.
