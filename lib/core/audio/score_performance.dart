@@ -173,6 +173,9 @@ List<Attack> attacksFor(
       figure = [upper, midi, lower, midi];
     case Ornament.invertedTurn:
       figure = [lower, midi, upper, midi];
+    default:
+      // Play the written note until this ornament has a playback figure.
+      return [(atMs: 0, midi: midi, lengthMs: durMs)];
   }
 
   final out = <Attack>[];

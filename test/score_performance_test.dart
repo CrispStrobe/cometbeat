@@ -195,6 +195,20 @@ void main() {
       );
     });
 
+    test('ornaments without a playback figure retain the written attack', () {
+      for (final ornament in [
+        Ornament.schleifer,
+        Ornament.haydn,
+        Ornament.verticalTurn,
+      ]) {
+        expect(
+          attacksFor(_note(60, ornament: ornament), 500, quarterMs: _quarter),
+          [(atMs: 0, midi: 60, lengthMs: 500)],
+          reason: ornament.name,
+        );
+      }
+    });
+
     test('an ornament on a very short note still fits inside it', () {
       final a = attacksFor(
         _note(60, ornament: Ornament.turn),
