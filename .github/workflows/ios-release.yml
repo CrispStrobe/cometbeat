@@ -30,6 +30,10 @@ on:
         description: 'Build & sign only, do NOT upload'
         type: boolean
         default: true
+      xcode26_fallback:
+        description: 'Use the standard macOS runner and Xcode 26 until April 2027'
+        type: boolean
+        default: false
       upload_only:
         description: 'Handle TestFlight distribution separately after upload'
         type: boolean
@@ -46,10 +50,7 @@ env:
 
 jobs:
   build-upload:
-    # ITMS-90725: from April 2027 App Store Connect only accepts builds made
-    # with the iOS 27 SDK (Xcode 27). macos-latest still ships Xcode 26.x, so
-    # build on the xcode-27 image and fail before signing if the SDK is older.
-    runs-on: xcode-27
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.xcode26_fallback && 'macos-latest' || 'xcode-27' }}
     timeout-minutes: 90
     # The app path-depends on the sibling crisp_notation library
     # (../crisp_notation), so lay the two repos out as siblings and run from
@@ -63,20 +64,10 @@ jobs:
         with:
           path: cometbeat
 
-      - name: Select the newest Xcode 27 and require the iOS 27 SDK
-        run: |
-          set -euo pipefail
-          XC=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
-          sudo xcode-select -s "$XC/Contents/Developer"
-          uptime
-          memory_pressure -Q
-          df -h .
-          xcodebuild -version
-          SDK=$(xcrun --sdk iphoneos --show-sdk-version)
-          echo "iphoneos SDK: $SDK"
-          if [ "${SDK%%.*}" -lt 27 ]; then
-            echo "::error::iOS SDK $SDK < 27 (ITMS-90725)"; exit 1
-          fi
+      - name: Select Xcode and verify the SDK
+        env:
+          XCODE26_FALLBACK: ${{ github.event_name == 'workflow_dispatch' && inputs.xcode26_fallback }}
+        run: bash tool/apple_select_xcode.sh iphoneos
 
       - name: Checkout pinned sibling packages
         working-directory: cometbeat
