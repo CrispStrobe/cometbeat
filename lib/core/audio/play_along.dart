@@ -73,6 +73,19 @@ int scaledStarScore(int hits, int total, List<int> thresholds) {
 
 enum NoteResult { pending, hit, missed }
 
+typedef NoteMeasurement = ({
+  int midi,
+  double beat,
+  double duration,
+  bool hit,
+  double coverage,
+  double? signedCents,
+  double? absoluteCents,
+});
+
+/// A frozen loop result. The next scoring frame belongs to the new pass.
+typedef LoopPass = ({int number, int hits, List<NoteMeasurement> notes});
+
 /// Mutable per-note scoring state.
 class NoteState {
   NoteState(this.note);
@@ -83,13 +96,54 @@ class NoteState {
   int _good = 0;
   int _total = 0;
   double _sumCents = 0;
+  double _sumAbsoluteCents = 0;
   int _centsCount = 0;
 
   /// Fraction of sampled frames (while this note was active) that were on pitch.
   double get coverage => _total == 0 ? 0 : _good / _total;
 
-  /// Mean signed cents error over the on-pitch frames (null if never on pitch).
+  /// Mean signed deviation of readings close enough to identify this target.
+  /// Include out-of-tune attempts. Silence and other notes give no evidence.
   double? get avgCents => _centsCount == 0 ? null : _sumCents / _centsCount;
+
+  /// Opposite errors cancel in the signed mean but both matter for accuracy.
+  double? get meanAbsoluteCents =>
+      _centsCount == 0 ? null : _sumAbsoluteCents / _centsCount;
+
+  /// Share of frames close enough to identify this pitch, including misses.
+  double get measuredCoverage => _total == 0 ? 0 : _centsCount / _total;
+
+  NoteMeasurement get measurement => (
+        midi: note.midi,
+        beat: note.startBeat,
+        duration: note.beats,
+        hit: result == NoteResult.hit,
+        coverage: measuredCoverage,
+        signedCents: avgCents,
+        absoluteCents: meanAbsoluteCents,
+      );
+
+  void _reset() {
+    result = NoteResult.pending;
+    _good = _total = _centsCount = 0;
+    _sumCents = _sumAbsoluteCents = 0;
+  }
+
+  /// A short correct attack followed by silence is a coverage miss. Only
+  /// diagnose flat or sharp when there is a sustained directional error.
+  double? intonationMiss({
+    required double tolerance,
+    required double coverage,
+  }) {
+    final cents = avgCents;
+    if (result != NoteResult.missed ||
+        cents == null ||
+        _centsCount < _total * coverage ||
+        cents.abs() <= tolerance) {
+      return null;
+    }
+    return cents;
+  }
 }
 
 /// Feed [update] wall-clock elapsed time plus the latest pitch reading each
@@ -100,6 +154,7 @@ class PlayAlongEngine {
     this.centsTolerance = 45,
     this.hitCoverage = 0.4,
     this.leadInBeats = 4,
+    this.collectLoopPasses = false,
   }) : notes = chart.notes.map(NoteState.new).toList();
 
   final PlayAlongChart chart;
@@ -115,21 +170,40 @@ class PlayAlongEngine {
 
   final List<NoteState> notes;
 
+  /// Only the practice screen needs snapshots. Other players can loop
+  /// without allocating a new report on every repetition.
+  final bool collectLoopPasses;
+  LoopPass? _lastPass;
+  LoopPass? _previousPass;
+  LoopPass? get lastPass => _lastPass;
+  LoopPass? get previousPass => _previousPass;
+  bool _completeFromStart = false;
+
   double _elapsedMs = 0;
 
   // Practice loop: while set, musical time wraps back to [_loopStartBeat] each
-  // time it reaches [_loopEndBeat]. [_loopRewoundMs] is the total time subtracted
+  // time it reaches [_loopEndBeat]. [_rewoundBeats] is the musical time subtracted
   // so far, keeping the external (ever-growing) clock and musical time in sync.
-  double _loopRewoundMs = 0;
+  double _rewoundBeats = 0;
+  // A beat can be a repeating fraction of a millisecond. Treat round-off at
+  // a boundary consistently when finalizing notes, sampling and rewinding.
+  static const _beatEpsilon = 1e-9;
   double? _loopStartBeat;
   double? _loopEndBeat;
 
   /// Musical position now, in beats. Negative during the count-in.
-  double get currentBeat =>
-      (_elapsedMs - _loopRewoundMs) / chart.beatMs - leadInBeats;
+  double get currentBeat {
+    final beat = _elapsedMs / chart.beatMs - leadInBeats - _rewoundBeats;
+    final start = _loopStartBeat ?? 0;
+    return (beat - start).abs() <= _beatEpsilon ? start : beat;
+  }
 
   /// Whether a practice loop is active.
   bool get isLooping => _loopStartBeat != null && _loopEndBeat != null;
+
+  /// Changes on every rewind, including a one-note loop sampled at exactly
+  /// the same beat on successive ticks.
+  double get rewoundBeats => _rewoundBeats;
   double? get loopStartBeat => _loopStartBeat;
   double? get loopEndBeat => _loopEndBeat;
 
@@ -138,16 +212,24 @@ class PlayAlongEngine {
   /// back to [startBeat] on reaching [endBeat], re-arming the notes inside so
   /// they can be practiced again.
   void setLoop(double? startBeat, double? endBeat) {
-    if (startBeat == null || endBeat == null || endBeat <= startBeat) {
+    _lastPass = _previousPass = null;
+    _completeFromStart = false;
+    if (startBeat == null ||
+        endBeat == null ||
+        !startBeat.isFinite ||
+        !endBeat.isFinite ||
+        endBeat - startBeat <= _beatEpsilon) {
       _loopStartBeat = _loopEndBeat = null;
       return;
     }
+    // A selection made halfway through a passage first needs a rewind.
+    _completeFromStart = currentBeat <= startBeat + _beatEpsilon;
     _loopStartBeat = startBeat;
     _loopEndBeat = endBeat;
   }
 
   bool get inCountIn => currentBeat < 0;
-  bool get finished => currentBeat >= chart.totalBeats;
+  bool get finished => currentBeat + _beatEpsilon >= chart.totalBeats;
 
   int get hits => notes.where((n) => n.result == NoteResult.hit).length;
   int get judged => notes.where((n) => n.result != NoteResult.pending).length;
@@ -159,9 +241,20 @@ class PlayAlongEngine {
     return i < 0 ? null : notes[i];
   }
 
+  /// Shared by scoring and the live coach. In easy mode the nearest note
+  /// can change before the player leaves the 70-cent target window.
+  double? targetCents(PitchReading reading, TargetNote target) {
+    if (!reading.hasPitch) return null;
+    var error = reading.midi - target.midi;
+    if (!error.isFinite) return null;
+    if (chart.octaveAgnostic) error -= 12 * (error / 12).round();
+    final cents = error * 100;
+    return cents.abs() <= max(50.0, centsTolerance) ? cents : null;
+  }
+
   /// Index into [notes] of the active note, or -1 (count-in / between notes).
   int get activeIndex {
-    final b = currentBeat;
+    final b = currentBeat + _beatEpsilon;
     for (var i = 0; i < notes.length; i++) {
       if (b >= notes[i].note.startBeat && b < notes[i].note.endBeat) return i;
     }
@@ -171,7 +264,7 @@ class PlayAlongEngine {
   /// Index of the next upcoming note (the first that starts at/after now), or
   /// -1 when none remain — used by the coach view.
   int get nextIndex {
-    final b = currentBeat;
+    final b = currentBeat - _beatEpsilon;
     for (var i = 0; i < notes.length; i++) {
       if (notes[i].note.startBeat >= b) return i;
     }
@@ -180,70 +273,99 @@ class PlayAlongEngine {
 
   /// Advance to [elapsedMs] and sample [reading] against the active note.
   void update({required double elapsedMs, required PitchReading reading}) {
+    // A loop picked behind the playhead can first land midway through a
+    // note. That partial repetition has no usable start, even for one note.
+    final pastSelection = isLooping && currentBeat >= _loopEndBeat!;
     _elapsedMs = elapsedMs;
 
     // Practice loop: rewind musical time to the loop start whenever it passes
     // the loop end, re-arming the loop's notes for another pass.
     if (isLooping) {
-      final loopLenMs = (_loopEndBeat! - _loopStartBeat!) * chart.beatMs;
-      var guard = 0;
-      while (loopLenMs > 0 && currentBeat >= _loopEndBeat! && guard++ < 4096) {
-        _loopRewoundMs += loopLenMs;
-        _rearmLoopNotes();
+      final end = _loopEndBeat!;
+      final length = end - _loopStartBeat!;
+      final overshoot = currentBeat + _beatEpsilon - end;
+      if (overshoot >= 0) {
+        // Skip missed repetitions in one step after a long scheduling gap.
+        // Never invent a pass when the clock jumped over an entire loop.
+        final wraps = 1 + (overshoot / length).floor();
+        if (collectLoopPasses && _completeFromStart && wraps == 1) {
+          _capturePass(end);
+        }
+        _rewoundBeats += wraps * length;
+        _rearmLoopNotes(includeLater: pastSelection);
+        _completeFromStart =
+            (!pastSelection && wraps == 1) || currentBeat == _loopStartBeat;
       }
     }
 
-    final b = currentBeat;
-
-    // Finalize any pending note that has fully elapsed.
-    for (final n in notes) {
-      if (n.result == NoteResult.pending && b >= n.note.endBeat) {
-        n.result =
-            n.coverage >= hitCoverage ? NoteResult.hit : NoteResult.missed;
-      }
-    }
-
+    _finalizeThrough(currentBeat);
     final active = activeNote;
     if (active != null && active.result == NoteResult.pending) {
       active._total++;
-      if (reading.hasPitch && _matches(reading, active.note.midi)) {
-        active._good++;
-        active._sumCents += reading.cents;
+      final cents = targetCents(reading, active.note);
+      if (cents != null) {
+        if (cents.abs() <= centsTolerance) active._good++;
+        active._sumCents += cents;
+        active._sumAbsoluteCents += cents.abs();
         active._centsCount++;
       }
     }
   }
 
-  bool _matches(PitchReading r, int targetMidi) {
-    if (r.cents.abs() > centsTolerance) return false;
-    return chart.octaveAgnostic
-        ? (r.nearestMidi % 12) == (targetMidi % 12)
-        : r.nearestMidi == targetMidi;
+  void _finalizeThrough(double beat) {
+    for (final n in notes) {
+      if (n.result == NoteResult.pending &&
+          beat + _beatEpsilon >= n.note.endBeat) {
+        n.result =
+            n.coverage >= hitCoverage ? NoteResult.hit : NoteResult.missed;
+      }
+    }
+  }
+
+  bool _startsInLoop(NoteState note) {
+    final start = note.note.startBeat + _beatEpsilon;
+    return start >= _loopStartBeat! && start < _loopEndBeat!;
+  }
+
+  void _capturePass(double end) {
+    // The sample at the boundary belongs to the next pass. Grade the
+    // outgoing final note before clearing any of its counters.
+    _finalizeThrough(end);
+    final measurements = <NoteMeasurement>[];
+    var hits = 0;
+    for (final n in notes) {
+      if (!_startsInLoop(n)) continue;
+      // Silent samples count as an attempt. A skipped note or a note cut
+      // short at the boundary cannot be compared to a complete repetition.
+      if (n._total == 0 || n.result == NoteResult.pending) return;
+      if (n.result == NoteResult.hit) hits++;
+      measurements.add(n.measurement);
+    }
+    if (measurements.isEmpty) return;
+    _previousPass = _lastPass;
+    _lastPass = (
+      number: (_previousPass?.number ?? 0) + 1,
+      hits: hits,
+      notes: List<NoteMeasurement>.unmodifiable(measurements),
+    );
   }
 
   void reset() {
     _elapsedMs = 0;
-    _loopRewoundMs = 0;
-    _loopStartBeat = _loopEndBeat = null;
+    _rewoundBeats = 0;
+    setLoop(null, null);
     for (final n in notes) {
-      n.result = NoteResult.pending;
-      n._good = 0;
-      n._total = 0;
-      n._sumCents = 0;
-      n._centsCount = 0;
+      n._reset();
     }
   }
 
-  /// Re-arm (mark pending, clear scoring) every note that begins inside the loop.
-  void _rearmLoopNotes() {
+  /// If the player went back to an earlier passage, also discard any
+  /// readings after it. Those notes will replay when the loop is cleared.
+  void _rearmLoopNotes({required bool includeLater}) {
     for (final n in notes) {
-      if (n.note.startBeat >= _loopStartBeat! &&
-          n.note.startBeat < _loopEndBeat!) {
-        n.result = NoteResult.pending;
-        n._good = 0;
-        n._total = 0;
-        n._sumCents = 0;
-        n._centsCount = 0;
+      if (_startsInLoop(n) ||
+          (includeLater && n.note.startBeat + _beatEpsilon >= _loopEndBeat!)) {
+        n._reset();
       }
     }
   }

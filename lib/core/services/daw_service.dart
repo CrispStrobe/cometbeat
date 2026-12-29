@@ -29,6 +29,17 @@ import 'package:flutter/foundation.dart';
 typedef DawClipTarget = ({int track, int index});
 typedef DawClipCopy = ({int track, Clip clip});
 
+/// A row in Loop Studio's view of the current timeline. Keep the immutable
+/// clip as well as its position to detect a stale edit after a dialog.
+typedef DawGroovePass = ({
+  int track,
+  int index,
+  String lane,
+  Clip clip,
+  GrooveSpec spec,
+  List<FxSpec> masterFxChain,
+});
+
 class DawService extends ChangeNotifier {
   /// WS-W4 — pass a shared [UndoService] to put this surface's edits into one
   /// cross-surface history. Omit it and the Audio Editor keeps a private one,
@@ -46,7 +57,8 @@ class DawService extends ChangeNotifier {
 
   // Downsampled peaks per (source, trim, resolution) for drawing a clip's
   // waveform without re-scanning the PCM on every rebuild.
-  final Map<String, Object> _peaks = {};
+  final _peaks = <(Object, double, double, int, int),
+      ({List<double> left, List<double> right})>{};
 
   // Where the next sent clip lands, so successive sends lay out along the
   // timeline rather than stacking at 0.
@@ -202,10 +214,32 @@ class DawService extends ChangeNotifier {
   /// Total clips across all tracks.
   int get clipCount => timeline.tracks.fold(0, (n, t) => n + t.clips.length);
 
+  ScoreCredits? _sourceCredits(ClipSource source) => switch (source) {
+        GrooveSource() => source.spec.credits,
+        TrackerSource() => source.song.scoreCredits,
+        _ => null,
+      };
+
+  // Returning from Loop Studio identifies a clip by its source object.
+  // Copies need independent handles but can share the spec and PCM cache.
+  static GrooveSource? _copyGroove(ClipSource source) =>
+      source is GrooveSource ? source.copyWith() : null;
+
+  Iterable<GrooveSource> get _placedGrooves => timeline.tracks
+      .expand((lane) => lane.clips)
+      .map((clip) => clip.source)
+      .whereType<GrooveSource>();
+
   /// Append a clip from a module to [track] (auto-creating tracks up to it), at
   /// the next free slot. Modules send a SNAPSHOT source (a copy of their model),
   /// so further edits in the module don't retroactively change the sent clip.
-  void addClip(ClipSource source, {int track = 0, LicensedWork? provenance}) {
+  void addClip(
+    ClipSource source, {
+    int track = 0,
+    double? startMs,
+    LicensedWork? provenance,
+    ScoreCredits? credits,
+  }) {
     _record();
     while (timeline.tracks.length <= track) {
       timeline.tracks.add(DawTrack(name: '${timeline.tracks.length + 1}'));
@@ -214,16 +248,83 @@ class DawService extends ChangeNotifier {
     // a track behaves like an instrument lane.
     final lane = timeline.tracks[track];
     var placed = source;
+    if (source is GrooveSource &&
+        _placedGrooves.any((s) => identical(s, source))) {
+      placed = source.copyWith();
+    }
     if (lane.instrument != null &&
         source is ScoreSource &&
+        !source.usesSavedAudio &&
         source.instrument == null) {
       placed = source.withInstrument(lane.instrument);
     }
     lane.clips.add(
-      Clip(source: placed, startMs: _nextStartMs, provenance: provenance),
+      Clip(
+        source: placed,
+        // Placing a clipboard item at the playhead is one undoable edit.
+        startMs: startMs == null
+            ? _nextStartMs
+            : snapPosition(startMs < 0 ? 0.0 : startMs),
+        provenance: provenance,
+        credits:
+            credits ?? (provenance == null ? _sourceCredits(source) : null),
+      ),
     );
     _nextStartMs += 2000;
     notifyListeners();
+  }
+
+  /// The timeline owns sent passes. No cached lane indices or parallel list
+  /// to update after a move, undo, project load or screen change.
+  List<DawGroovePass> get groovePasses {
+    final passes = <DawGroovePass>[];
+    for (final (track, lane) in timeline.tracks.indexed) {
+      for (final (index, clip) in lane.clips.indexed) {
+        if (clip.source case GrooveSource(:final spec, :final masterFxChain)) {
+          passes.add(
+            (
+              track: track,
+              index: index,
+              lane: lane.name,
+              clip: clip,
+              spec: spec,
+              masterFxChain: masterFxChain,
+            ),
+          );
+        }
+      }
+    }
+    return passes
+      ..sort((a, b) {
+        final time = a.clip.startMs.compareTo(b.clip.startMs);
+        if (time != 0) return time;
+        final lane = a.track.compareTo(b.track);
+        return lane != 0 ? lane : a.index.compareTo(b.index);
+      });
+  }
+
+  bool isCurrentPass(DawGroovePass pass) =>
+      _validClipTarget(pass.track, pass.index) &&
+      identical(timeline.tracks[pass.track].clips[pass.index], pass.clip);
+
+  /// Refuse a stale selection instead of replacing its neighbour or
+  /// appending a new clip when a pass disappears during confirmation.
+  bool replaceGroovePass(
+    DawGroovePass pass,
+    GrooveSpec spec, {
+    List<FxSpec>? masterFxChain,
+  }) {
+    if (!isCurrentPass(pass)) return false;
+    final lane = timeline.tracks[pass.track];
+    _replaceClipAt(
+      lane,
+      pass.index,
+      GrooveSource(
+        spec,
+        masterFxChain: masterFxChain ?? pass.masterFxChain,
+      ),
+    );
+    return true;
   }
 
   /// WS-W7: lays [parts] end to end on a NEW track from the top of the
@@ -233,11 +334,21 @@ class DawService extends ChangeNotifier {
     List<({ClipSource source, double durationMs})> parts, {
     String? name,
   }) {
-    _record();
+    _record('Add arrangement');
     final lane = DawTrack(name: name ?? '${timeline.tracks.length + 1}');
     var at = 0.0;
+    final placed = Set<GrooveSource>.identity()..addAll(_placedGrooves);
     for (final part in parts) {
-      lane.clips.add(Clip(source: part.source, startMs: at));
+      final source = part.source;
+      lane.clips.add(
+        Clip(
+          source: source is GrooveSource && !placed.add(source)
+              ? source.copyWith()
+              : source,
+          startMs: at,
+          credits: _sourceCredits(part.source),
+        ),
+      );
       at += part.durationMs;
     }
     timeline.tracks.add(lane);
@@ -385,7 +496,13 @@ class DawService extends ChangeNotifier {
       () => clip.source.render(kDawSampleRate),
     );
     final dur = trimmedDurationMs(clip, pcm);
-    clips.insert(index + 1, clip.copyWith(startMs: clip.startMs + dur));
+    clips.insert(
+      index + 1,
+      clip.copyWith(
+        source: _copyGroove(clip.source),
+        startMs: clip.startMs + dur,
+      ),
+    );
     notifyListeners();
   }
 
@@ -410,6 +527,7 @@ class DawService extends ChangeNotifier {
       final newIndex = clips.length;
       clips.add(
         copy.clip.copyWith(
+          source: _copyGroove(copy.clip.source),
           startMs: math.max(0, copy.clip.startMs + offset),
           effects: _cloneEffectChain(copy.clip.effects),
         ),
@@ -458,6 +576,7 @@ class DawService extends ChangeNotifier {
     clips.insert(
       index + 1,
       clip.copyWith(
+        source: _copyGroove(clip.source),
         startMs: clip.startMs + offset,
         trimStartMs: cut,
         fadeInMs: 0,
@@ -509,7 +628,13 @@ class DawService extends ChangeNotifier {
   /// the grid follows the new beat length.
   void setBpm(double value) {
     final clamped = value.clamp(kMinBpm, kMaxBpm);
-    tempoMap = tempoMap.withChange(TempoChange(ms: 0, bpm: clamped));
+    setTempoMap(tempoMap.withChange(TempoChange(ms: 0, bpm: clamped)));
+  }
+
+  /// Replace the timeline grid from the shared transport, keeping snap in sync.
+  void setTempoMap(TempoMap map) {
+    if (identical(tempoMap, map)) return;
+    tempoMap = map;
     if (snapMs > 0) snapMs = beatMs;
     notifyListeners();
   }
@@ -621,14 +746,11 @@ class DawService extends ChangeNotifier {
     final takes = clip.takes.isEmpty ? [clip.source] : [...clip.takes];
     takes.add(source);
     clips[index] = clip.copyWith(
+      source: source,
+      credits: ScoreCredits.shared(clip.credits),
       takes: takes,
       takeIndex: takes.length - 1,
     );
-    // The new take becomes the audible one; `source` stays the thing that
-    // plays, which is why the renderer needed no changes for any of this.
-    clips[index] = clips[index].copyWith(takes: takes);
-    clips[index] = _reSource(clips[index], source)
-        .copyWith(takes: takes, takeIndex: takes.length - 1);
     notifyListeners();
   }
 
@@ -642,8 +764,11 @@ class DawService extends ChangeNotifier {
     if (takeIndex < 0 || takeIndex >= clip.takes.length) return;
     if (takeIndex == clip.takeIndex) return;
     _record();
-    timeline.tracks[track].clips[index] = _reSource(clip, clip.takes[takeIndex])
-        .copyWith(takes: clip.takes, takeIndex: takeIndex);
+    timeline.tracks[track].clips[index] = clip.copyWith(
+      source: clip.takes[takeIndex],
+      takes: clip.takes,
+      takeIndex: takeIndex,
+    );
     notifyListeners();
   }
 
@@ -673,7 +798,9 @@ class DawService extends ChangeNotifier {
     final clips = timeline.tracks[track].clips;
     final at = clips.indexOf(target);
     if (at >= 0) {
-      clips[at] = _reSource(target, takes.last).copyWith(
+      clips[at] = target.copyWith(
+        source: takes.last,
+        credits: ScoreCredits.shared([...target.credits, ...other.credits]),
         takes: takes,
         takeIndex: takes.length - 1,
       );
@@ -716,38 +843,12 @@ class DawService extends ChangeNotifier {
     for (final track in timeline.tracks) {
       for (var i = 0; i < track.clips.length; i++) {
         if (ids.contains(track.clips[i].groupId)) {
-          track.clips[i] = _clearGroup(track.clips[i]);
+          track.clips[i] = track.clips[i].copyWith(clearGroup: true);
         }
       }
     }
     notifyListeners();
   }
-
-  /// `copyWith` cannot set a field back to null, so clearing a group needs the
-  /// long form. (Worth the noise: the alternative is a sentinel group id, which
-  /// every reader would then have to know about.)
-  Clip _clearGroup(Clip clip) => Clip(
-        source: clip.source,
-        startMs: clip.startMs,
-        gain: clip.gain,
-        pan: clip.pan,
-        width: clip.width,
-        muted: clip.muted,
-        fadeInMs: clip.fadeInMs,
-        fadeOutMs: clip.fadeOutMs,
-        fadeInCurve: clip.fadeInCurve,
-        fadeOutCurve: clip.fadeOutCurve,
-        trimStartMs: clip.trimStartMs,
-        trimEndMs: clip.trimEndMs,
-        effects: clip.effects,
-        gainAutomation: clip.gainAutomation,
-        // groupId is deliberately NOT passed — clearing it is the whole point.
-        // Everything else must be, so ungrouping never costs the clip anything
-        // else it had; a field added to Clip has to be added here too.
-        takes: clip.takes,
-        takeIndex: clip.takeIndex,
-        provenance: clip.provenance,
-      );
 
   int _lastGroupId = 0;
 
@@ -1033,32 +1134,38 @@ class DawService extends ChangeNotifier {
   }) {
     final clip = timeline.tracks[track].clips[index];
     final n = buckets < 1 ? 1 : buckets;
-    final baseKey = '${clip.source.cacheKey}|${clip.trimStartMs}|'
-        '${clip.trimEndMs}|${Object.hashAll(clip.effects.map((e) => e.cacheKey))}|$n';
-    return _peaks.putIfAbsent('$baseKey|stereo', () {
+    final sourceKey = clip.source.cacheKey;
+    final key = (
+      sourceKey,
+      clip.trimStartMs,
+      clip.trimEndMs,
+      Object.hashAll(clip.effects.map((e) => e.cacheKey)),
+      n,
+    );
+    return _peaks.putIfAbsent(key, () {
       final rendered = _cache.putIfAbsent(
-        clip.source.cacheKey,
+        sourceKey,
         () => clip.source.render(kDawSampleRate),
       );
       final dry = trimmedPcm(clip, rendered);
-      final rightRendered = clip.source is StereoSampleSource
-          ? (clip.source as StereoSampleSource).right
-          : rendered;
-      final rightDry = trimmedPcm(clip, rightRendered);
-      final stereo = clip.source is StereoSampleSource;
-      final effected = clip.effects.isEmpty
-          ? (left: dry, right: rightDry)
-          : stereo
-              ? applyStereoClipEffectChain(
-                  dry,
-                  rightDry,
-                  clip.effects,
-                  kDawSampleRate,
-                )
-              : (
-                  left: applyClipEffectChain(dry, clip.effects, kDawSampleRate),
-                  right: dry,
-                );
+      final source = clip.source;
+      final ({Float64List left, Float64List right}) effected;
+      if (source is StereoSampleSource) {
+        final right = trimmedPcm(clip, source.right);
+        effected = clip.effects.isEmpty
+            ? (left: dry, right: right)
+            : applyStereoClipEffectChain(
+                dry,
+                right,
+                clip.effects,
+                kDawSampleRate,
+              );
+      } else {
+        final mono = clip.effects.isEmpty
+            ? dry
+            : applyClipEffectChain(dry, clip.effects, kDawSampleRate);
+        effected = (left: mono, right: mono);
+      }
       final left = List<double>.filled(n, 0);
       final right = List<double>.filled(n, 0);
       if (effected.left.isEmpty) return (left: left, right: right);
@@ -1077,7 +1184,7 @@ class DawService extends ChangeNotifier {
         right[b] = rightPeak > 1 ? 1 : rightPeak;
       }
       return (left: left, right: right);
-    }) as ({List<double> left, List<double> right});
+    });
   }
 
   /// A clip's current gain / fade lengths.
@@ -1161,21 +1268,9 @@ class DawService extends ChangeNotifier {
         ? (clip.source as StereoSampleSource).right
         : null;
     _record();
-    timeline.tracks[track].clips[index] = Clip(
+    timeline.tracks[track].clips[index] = clip.copyWith(
       source:
           right == null ? SampleSource(pcm) : StereoSampleSource(pcm, right),
-      startMs: clip.startMs,
-      gain: clip.gain,
-      pan: clip.pan,
-      width: clip.width,
-      muted: clip.muted,
-      fadeInMs: clip.fadeInMs,
-      fadeOutMs: clip.fadeOutMs,
-      fadeInCurve: clip.fadeInCurve,
-      fadeOutCurve: clip.fadeOutCurve,
-      trimStartMs: clip.trimStartMs,
-      trimEndMs: clip.trimEndMs,
-      effects: clip.effects,
     );
     notifyListeners();
   }
@@ -1204,20 +1299,12 @@ class DawService extends ChangeNotifier {
     for (var i = 0; i < rightWindow.length; i++) {
       flippedRight[i] = rightWindow[rightWindow.length - 1 - i];
     }
-    timeline.tracks[track].clips[index] = Clip(
+    timeline.tracks[track].clips[index] = clip.copyWith(
       source: clip.source is StereoSampleSource
           ? StereoSampleSource(flipped, flippedRight)
           : SampleSource(flipped),
-      startMs: clip.startMs,
-      gain: clip.gain,
-      pan: clip.pan,
-      width: clip.width,
-      muted: clip.muted,
-      fadeInMs: clip.fadeInMs,
-      fadeOutMs: clip.fadeOutMs,
-      fadeInCurve: clip.fadeInCurve,
-      fadeOutCurve: clip.fadeOutCurve,
-      effects: clip.effects,
+      trimStartMs: 0,
+      trimEndMs: 0,
     );
     notifyListeners();
   }
@@ -1263,20 +1350,12 @@ class DawService extends ChangeNotifier {
         rightOut[i] = rightWindow[rightWindow.length - 1];
       }
     }
-    timeline.tracks[track].clips[index] = Clip(
+    timeline.tracks[track].clips[index] = clip.copyWith(
       source: clip.source is StereoSampleSource
           ? StereoSampleSource(out, rightOut)
           : SampleSource(out),
-      startMs: clip.startMs,
-      gain: clip.gain,
-      pan: clip.pan,
-      width: clip.width,
-      muted: clip.muted,
-      fadeInMs: clip.fadeInMs,
-      fadeOutMs: clip.fadeOutMs,
-      fadeInCurve: clip.fadeInCurve,
-      fadeOutCurve: clip.fadeOutCurve,
-      effects: clip.effects,
+      trimStartMs: 0,
+      trimEndMs: 0,
     );
     notifyListeners();
   }
@@ -1309,20 +1388,13 @@ class DawService extends ChangeNotifier {
     final newRight = take.right;
     if (newLeft.isEmpty) return;
     _record();
-    timeline.tracks[track].clips[index] = Clip(
+    timeline.tracks[track].clips[index] = clip.copyWith(
       source: (stereo && newRight != null)
           ? StereoSampleSource(newLeft, newRight)
           : SampleSource(newLeft),
       startMs: clip.startMs + take.startShiftMs,
-      gain: clip.gain,
-      pan: clip.pan,
-      width: clip.width,
-      muted: clip.muted,
-      fadeInMs: clip.fadeInMs,
-      fadeOutMs: clip.fadeOutMs,
-      fadeInCurve: clip.fadeInCurve,
-      fadeOutCurve: clip.fadeOutCurve,
-      effects: clip.effects,
+      trimStartMs: 0,
+      trimEndMs: 0,
     );
     notifyListeners();
   }
@@ -1479,6 +1551,9 @@ class DawService extends ChangeNotifier {
     final shifted = [
       for (final c in live) c.copyWith(startMs: c.startMs - minStart),
     ];
+    final credits = ScoreCredits.shared({
+      for (final clip in live) ...clip.credits,
+    });
     final hasStereo = live.any((clip) => clip.source is StereoSampleSource);
     if (!hasStereo) {
       final pcm = renderTimeline(
@@ -1487,7 +1562,11 @@ class DawService extends ChangeNotifier {
         limit: false,
       );
       if (pcm.isEmpty) return null;
-      return Clip(source: SampleSource(pcm), startMs: minStart);
+      return Clip(
+        source: SampleSource(pcm),
+        startMs: minStart,
+        credits: credits,
+      );
     }
     final stereo = renderTimelineStereo(
       DawTimeline(tracks: [DawTrack(clips: shifted)]),
@@ -1501,6 +1580,7 @@ class DawService extends ChangeNotifier {
     return Clip(
       source: StereoSampleSource(stereo.left, stereo.right),
       startMs: minStart,
+      credits: credits,
     );
   }
 
@@ -1612,40 +1692,28 @@ class DawService extends ChangeNotifier {
   /// [score], preserving its placement/gain/fades/trim and its voice — the "send
   /// back" half of an in-editor round-trip. If that clip is gone, the edit lands
   /// as a new clip so nothing is lost.
-  void replaceScoreClipSource(ClipSource oldSource, MultiPartScore score) {
-    final inst = oldSource is ScoreSource ? oldSource.instrument : null;
-    for (final t in timeline.tracks) {
-      for (var i = 0; i < t.clips.length; i++) {
-        if (identical(t.clips[i].source, oldSource)) {
-          _record();
-          t.clips[i] = _reSource(
-            t.clips[i],
-            ScoreSource(score, instrument: inst),
-          );
-          notifyListeners();
-          return;
-        }
-      }
-    }
-    addClip(ScoreSource(score, instrument: inst));
+  void replaceScoreClipSource(
+    ClipSource oldSource,
+    MultiPartScore score, {
+    ScoreCredits? credits,
+  }) {
+    final original = oldSource is ScoreSource ? oldSource : null;
+    _replaceClipSource(
+      oldSource,
+      ScoreSource(
+        score,
+        instrument: original?.instrument,
+        quarterMs: original?.quarterMs ?? 500,
+      ),
+      credits: credits,
+    );
   }
 
   /// The tracker twin of [replaceScoreClipSource]: put the edited [song] back
   /// into the clip it came from, keeping placement/gain/fades/trim/provenance.
   /// If that clip is gone, the edit lands as a new clip so nothing is lost.
-  void replaceTrackerClipSource(ClipSource oldSource, TrackerSong song) {
-    for (final t in timeline.tracks) {
-      for (var i = 0; i < t.clips.length; i++) {
-        if (identical(t.clips[i].source, oldSource)) {
-          _record();
-          t.clips[i] = _reSource(t.clips[i], TrackerSource(song));
-          notifyListeners();
-          return;
-        }
-      }
-    }
-    addClip(TrackerSource(song));
-  }
+  void replaceTrackerClipSource(ClipSource oldSource, TrackerSong song) =>
+      _replaceClipSource(oldSource, TrackerSource(song));
 
   /// Put an edited beat back into the clip it came from — the drum twin of
   /// [replaceScoreClipSource]. If that clip is gone, the edit lands as a new
@@ -1658,57 +1726,59 @@ class DawService extends ChangeNotifier {
       _replaceClipSource(oldSource, DrumSource(pattern, timing));
 
   /// Put an edited groove back into the clip it came from.
-  void replaceGrooveClipSource(ClipSource oldSource, GrooveSpec spec) =>
-      _replaceClipSource(oldSource, GrooveSource(spec));
+  void replaceGrooveClipSource(
+    ClipSource oldSource,
+    GrooveSpec spec, {
+    List<FxSpec>? masterFxChain,
+  }) =>
+      _replaceClipSource(
+        oldSource,
+        oldSource is GrooveSource
+            ? oldSource.copyWith(spec: spec, masterFxChain: masterFxChain)
+            : GrooveSource(spec, masterFxChain: masterFxChain ?? const []),
+      );
 
   /// Swap the clip whose source is [oldSource] onto [next], keeping everything
   /// about its placement. Falls back to adding a clip when the original is gone
   /// — a user who edited something and pressed Done must not lose the edit
   /// because they deleted the clip meanwhile.
-  ///
-  /// Shared by every in-place round trip; the score and tracker versions predate
-  /// it and keep their own bodies only because they also carry an instrument.
-  void _replaceClipSource(ClipSource oldSource, ClipSource next) {
-    for (final t in timeline.tracks) {
-      for (var i = 0; i < t.clips.length; i++) {
-        if (identical(t.clips[i].source, oldSource)) {
-          _record();
-          t.clips[i] = _reSource(t.clips[i], next);
-          notifyListeners();
-          return;
-        }
-      }
+  void _replaceClipSource(
+    ClipSource oldSource,
+    ClipSource next, {
+    ScoreCredits? credits,
+  }) {
+    for (final track in timeline.tracks) {
+      final i = track.clips.indexWhere((c) => identical(c.source, oldSource));
+      if (i < 0) continue;
+      _replaceClipAt(track, i, next, credits: credits);
+      return;
     }
-    addClip(next);
+    addClip(next, credits: credits);
   }
 
-  /// Re-source [clip] onto [source], preserving placement/gain/mute/fades/trim.
-  ///
-  /// [Clip.provenance] rides along deliberately: editing borrowed music in the
-  /// Score Workshop and sending it back is an ARRANGEMENT of that music, not a
-  /// new work. Dropping the licence here would have laundered it — the clip
-  /// would return looking unencumbered and the export gate would stop asking
-  /// for the attribution/share-alike the source still requires.
-  Clip _reSource(Clip clip, ClipSource source) => Clip(
-        source: source,
-        startMs: clip.startMs,
-        gain: clip.gain,
-        pan: clip.pan,
-        width: clip.width,
-        muted: clip.muted,
-        fadeInMs: clip.fadeInMs,
-        fadeOutMs: clip.fadeOutMs,
-        fadeInCurve: clip.fadeInCurve,
-        fadeOutCurve: clip.fadeOutCurve,
-        trimStartMs: clip.trimStartMs,
-        trimEndMs: clip.trimEndMs,
-        effects: clip.effects,
-        gainAutomation: clip.gainAutomation,
-        groupId: clip.groupId,
-        takes: clip.takes,
-        takeIndex: clip.takeIndex,
-        provenance: clip.provenance,
-      );
+  void _replaceClipAt(
+    DawTrack track,
+    int index,
+    ClipSource next, {
+    ScoreCredits? credits,
+  }) {
+    _record(next is GrooveSource ? 'Replace loop' : 'Edit');
+    final previous = track.clips[index];
+    // Preserve older clip-only credits. When the old document already
+    // tracked them, a replacement can remove a credited melody as well.
+    final before = _sourceCredits(previous.source);
+    final after = _sourceCredits(next);
+    final updated = after == null
+        ? null
+        : ScoreCredits.shared([
+            for (final work in previous.credits)
+              if (before == null || !before.all.contains(work)) work,
+            ...after.all,
+          ]);
+    track.clips[index] =
+        previous.copyWith(source: next, credits: credits ?? updated);
+    notifyListeners();
+  }
 
   /// D3 — set a clip's own gain envelope (points in ms from the CLIP's start).
   ///
@@ -1742,7 +1812,7 @@ class DawService extends ChangeNotifier {
     final src = clips[index].source;
     if (src is! ScoreSource) return;
     _record();
-    clips[index] = _reSource(clips[index], src.withInstrument(inst));
+    clips[index] = clips[index].copyWith(source: src.withInstrument(inst));
     notifyListeners();
   }
 
@@ -1760,7 +1830,8 @@ class DawService extends ChangeNotifier {
     for (var i = 0; i < lane.clips.length; i++) {
       final src = lane.clips[i].source;
       if (src is ScoreSource) {
-        lane.clips[i] = _reSource(lane.clips[i], src.withInstrument(inst));
+        lane.clips[i] =
+            lane.clips[i].copyWith(source: src.withInstrument(inst));
       }
     }
     notifyListeners();
@@ -2874,7 +2945,7 @@ class DawService extends ChangeNotifier {
   /// What exporting/saving/sharing this arrangement owes: attribution,
   /// share-alike on the OUTPUT, and anything that can't lawfully be included.
   ///
-  /// Collected from the clips' own [Clip.provenance], so it reflects what is
+  /// Collected from the clips' own [Clip.credits], so it reflects what is
   /// actually in the arrangement right now — delete the share-alike clip and
   /// the obligation goes with it. Clips the user recorded or generated carry no
   /// provenance and contribute nothing.
@@ -2884,8 +2955,7 @@ class DawService extends ChangeNotifier {
   /// `core/licensing/license_obligations.dart`.
   LicenseObligations licenseObligations() => obligationsFor([
         for (final track in timeline.tracks)
-          for (final clip in track.clips)
-            if (clip.provenance != null) clip.provenance!,
+          for (final clip in track.clips) ...clip.credits,
       ]);
 
   /// Bake the whole arrangement to one mono PCM buffer (only changed clips

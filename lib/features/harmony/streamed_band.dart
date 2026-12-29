@@ -32,6 +32,7 @@ import 'dart:typed_data';
 import 'package:comet_beat/core/audio/synth.dart' show Instrument, kSampleRate;
 import 'package:comet_beat/core/harmony/band_playback.dart';
 import 'package:comet_beat/core/harmony/band_streamer.dart';
+import 'package:comet_beat/core/harmony/band_voice.dart';
 import 'package:comet_beat/core/harmony/chart.dart';
 import 'package:comet_beat/core/harmony/chart_render_cache.dart';
 import 'package:comet_beat/core/harmony/form_realizer.dart';
@@ -71,8 +72,8 @@ class BandSettings {
   const BandSettings({
     required this.style,
     this.form = const FormOptions(),
-    this.compInstrument = Instrument.piano,
-    this.bassInstrument = Instrument.piano,
+    this.compVoice = const BandVoice.additive(Instrument.piano),
+    this.bassVoice = const BandVoice.additive(Instrument.piano),
     this.click = BandClick.off,
     this.clickCountIn = false,
     this.kit = true,
@@ -80,8 +81,8 @@ class BandSettings {
 
   final StyleSpec style;
   final FormOptions form;
-  final Instrument compInstrument;
-  final Instrument bassInstrument;
+  final BandVoice compVoice;
+  final BandVoice bassVoice;
   final BandClick click;
   final bool clickCountIn;
 
@@ -101,8 +102,8 @@ class BandSettings {
           seed: form.seed,
           countInBars: form.countInBars,
         ),
-        compInstrument: compInstrument,
-        bassInstrument: bassInstrument,
+        compVoice: compVoice,
+        bassVoice: bassVoice,
         click: pass.clickOnly && click == BandClick.off
             ? BandClick.everyBeat
             : click,
@@ -117,7 +118,8 @@ class StreamedBand {
     BandStreamPlayer? player,
     TransportService? transport,
     this.leadMs = 2000,
-  })  : cache = cache ?? ChartRenderCache(maxWindows: 256),
+  })  : cache = cache ??
+            ChartRenderCache(maxWindows: 256, maxWindowBytes: 64 * 1024 * 1024),
         _player = player ?? BandStreamPlayer(),
         transport = ChartTransport(transport ?? TransportService());
 
@@ -134,12 +136,12 @@ class StreamedBand {
   final roles = BandRoleMix();
 
   int _run = 0;
+  int _replanRequest = 0;
   Stopwatch? _clock;
   int _clockSyncedMs = 0;
   Chart? _chart;
   BandSettings? _settings;
   PreparedBand? _band;
-  final Map<int, PreparedBand> _bandByGeneration = {};
 
   // BB-T3 practice: the base chart every pass is derived from, the pass now
   // playing and what it silences, and the NEXT pass already being prepared.
@@ -208,9 +210,6 @@ class StreamedBand {
     };
     _applyRoles();
     transport.start(band.plan.bars);
-    _bandByGeneration
-      ..clear()
-      ..[transport.generation] = band;
     if (practice != null) {
       // Loop the tune itself — not the count-in, not the ending.
       final bars = band.plan.bars;
@@ -230,15 +229,21 @@ class StreamedBand {
     final old = _band;
     final run = _run;
     if (old == null) return false;
+    // A slow sample bank must never replace a newer mixer selection.
+    final request = ++_replanRequest;
     final nextChart = chart ?? _chart!;
     final nextSettings = settings ?? _settings!;
     final next = await _prepare(nextChart, nextSettings);
-    if (next == null || run != _run || _band != old) return false;
+    if (next == null ||
+        run != _run ||
+        _band != old ||
+        request != _replanRequest) {
+      return false;
+    }
     _chart = nextChart;
     _settings = nextSettings;
     _band = next;
     transport.setBars(next.plan.bars);
-    _bandByGeneration[transport.generation] = next;
     // The next pass was prepared with the old settings; prepare it again.
     if (_practice != null) _nextPass = _preparePass(_pass + 1);
     return true;
@@ -255,7 +260,10 @@ class StreamedBand {
     final now = clock.elapsedMilliseconds;
     final delta = now - _clockSyncedMs;
     _clockSyncedMs = now;
-    if (delta > 0) transport.transport.advance(delta.toDouble());
+    if (delta > 0) {
+      transport.transport.advance(delta.toDouble());
+      transport.discardPlayed();
+    }
   }
 
   Future<void> stop() async {
@@ -265,7 +273,6 @@ class StreamedBand {
     _band = null;
     _chart = null;
     _settings = null;
-    _bandByGeneration.clear();
     _practice = null;
     _practiceChart = null;
     _passPlan = null;
@@ -282,8 +289,8 @@ class StreamedBand {
         chart,
         style: s.style,
         form: s.form,
-        compInstrument: s.compInstrument,
-        bassInstrument: s.bassInstrument,
+        compVoice: s.compVoice,
+        bassVoice: s.bassVoice,
         barsPerWindow: 1,
         click: s.click,
         clickCountIn: s.clickCountIn,
@@ -299,6 +306,8 @@ class StreamedBand {
 
   /// Queues, renders and appends bars until the run ends or is replaced.
   Future<void> _pump(int run, Stopwatch clock) async {
+    // Only the immediately preceding plan can contribute carry-in.
+    PreparedBand? previousBand;
     QueuedBar? previous;
     var first = true;
     while (run == _run) {
@@ -312,15 +321,16 @@ class StreamedBand {
       }
       final queued = transport.enqueueNext();
       if (queued == null) {
+        transport.closeQueue();
         _player.end();
         return;
       }
-      final band = _bandByGeneration[queued.generation]!;
+      final band = _band!;
       final List<Float32List> voices;
       if (ChartTransport.isDiscontinuity(previous, queued)) {
         voices = await _splice(
-          _bandByGeneration[previous!.generation]!,
-          previous.bar + 1,
+          previousBand!,
+          previous!.bar + 1,
           band,
           queued.bar,
         );
@@ -339,6 +349,7 @@ class StreamedBand {
         clock.start();
         first = false;
       }
+      previousBand = band;
       previous = queued;
     }
   }
@@ -365,7 +376,6 @@ class StreamedBand {
     _band = next.band;
     _chart = next.plan.chart;
     transport.setBars(next.band.plan.bars);
-    _bandByGeneration[transport.generation] = next.band;
     _nextPass = _preparePass(_pass + 1);
     return true;
   }

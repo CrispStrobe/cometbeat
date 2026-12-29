@@ -26,6 +26,8 @@
 //     would be inventing permission we don't have.
 //   * **The obligation lands on the OUTPUT**, not just in a credits list.
 
+import 'package:comet_beat/features/library/content_source.dart'
+    show LibraryItem;
 import 'package:comet_beat/features/library/license_policy.dart';
 
 /// Tiers as defined in `docs/CORPUS_LICENSING.md`, derived from [LicenseKind]
@@ -94,6 +96,40 @@ class LicensedWork {
     this.url,
   });
 
+  factory LicensedWork.fromLibraryItem(LibraryItem item) => LicensedWork(
+        title: item.title,
+        license: item.declaredLicense,
+        creator: item.composer.trim().isEmpty ? null : item.composer,
+        source: item.sourceName,
+        url: item.sourceUrl,
+      );
+
+  /// The Song Book and DAW projects share the same stored credit format.
+  Map<String, dynamic> toJson() => {
+        'title': title,
+        'license': license,
+        if (creator != null) 'creator': creator,
+        if (source != null) 'source': source,
+        if (url != null) 'url': url,
+      };
+
+  static LicensedWork? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final title = raw['title'];
+    final license = raw['license'];
+    if (title is! String || license is! String || license.trim().isEmpty) {
+      return null;
+    }
+    String? str(Object? v) => v is String && v.isNotEmpty ? v : null;
+    return LicensedWork(
+      title: title,
+      license: license,
+      creator: str(raw['creator']),
+      source: str(raw['source']),
+      url: str(raw['url']),
+    );
+  }
+
   /// What it is (a song, a sample, an instrument).
   final String title;
 
@@ -130,6 +166,91 @@ class LicensedWork {
 
   @override
   int get hashCode => Object.hash(title, license, creator, source, url);
+}
+
+/// The distinct sources for an arrangement and, when known, their assignment
+/// to individual parts. The order follows the parts in the saved score.
+class ScoreCredits {
+  const ScoreCredits.empty()
+      : all = const [],
+        _parts = null;
+
+  const ScoreCredits._(this.all, this._parts);
+
+  factory ScoreCredits.shared(Iterable<LicensedWork> works) =>
+      ScoreCredits._(List.unmodifiable(works.toSet()), null);
+
+  factory ScoreCredits.byPart(Iterable<List<LicensedWork>> parts) {
+    final rows = [
+      for (final part in parts) List<LicensedWork>.unmodifiable(part.toSet()),
+    ];
+    final all = List<LicensedWork>.unmodifiable({
+      for (final row in rows) ...row,
+    });
+    // The existing representation already covers a work on every staff.
+    if (rows.every((row) => row.length == all.length)) {
+      return ScoreCredits._(all, null);
+    }
+    return ScoreCredits._(all, List.unmodifiable(rows));
+  }
+
+  final List<LicensedWork> all;
+  final List<List<LicensedWork>>? _parts;
+
+  /// Old files and scores whose part count changed outside the editor have
+  /// no reliable assignment. Keep every credit in that case.
+  List<LicensedWork> forPart(int index, int partCount) {
+    final rows = _parts;
+    if (rows == null || rows.length != partCount) return all;
+    return rows[index];
+  }
+
+  /// Keep the original aggregate fields for older releases. A row is a list
+  /// of indices into that table. An empty row is an uncredited part.
+  Map<String, dynamic> toJson() {
+    final rows = _parts;
+    final indices = {
+      if (rows != null)
+        for (final (index, work) in all.indexed) work: index,
+    };
+    return {
+      if (all.isNotEmpty) 'provenance': all.first.toJson(),
+      if (all.length > 1)
+        'additionalCredits': [for (final c in all.skip(1)) c.toJson()],
+      if (rows != null)
+        'partCredits': [
+          for (final row in rows) [for (final work in row) indices[work]!],
+        ],
+    };
+  }
+
+  factory ScoreCredits.fromJson(Map<dynamic, dynamic> record) {
+    final extra = record['additionalCredits'];
+    final entries = [
+      record['provenance'],
+      if (extra is List) ...extra,
+    ];
+    final shared = ScoreCredits.shared(
+      entries.map(LicensedWork.tryFromJson).whereType<LicensedWork>(),
+    );
+    final raw = record['partCredits'];
+    // A skipped or duplicate table entry shifts the meaning of later indices.
+    if (raw is! List || shared.all.length != entries.length) return shared;
+    final parts = <List<LicensedWork>>[];
+    final used = <int>{};
+    for (final row in raw) {
+      if (row is! List) return shared;
+      final works = <LicensedWork>[];
+      for (final i in row) {
+        if (i is! int || i < 0 || i >= shared.all.length) return shared;
+        works.add(shared.all[i]);
+        used.add(i);
+      }
+      parts.add(works);
+    }
+    if (used.length != shared.all.length) return shared;
+    return ScoreCredits.byPart(parts);
+  }
 }
 
 /// Copyleft families. Material is only mutually relicensable WITHIN a family;

@@ -15,7 +15,9 @@ import 'package:comet_beat/core/audio/beat_capture.dart'
 import 'package:comet_beat/core/audio/daw_sources.dart' show DrumSource;
 import 'package:comet_beat/core/audio/drum_presets.dart';
 import 'package:comet_beat/core/audio/loop_engine.dart'
-    show DrumRowsPattern, LoopTiming, kPatternSteps;
+    show DrumRowsPattern, LoopMeter, LoopTiming;
+import 'package:comet_beat/core/audio/loop_style_recipes.dart'
+    show generateRecipeTrack, kStyleRecipes;
 import 'package:comet_beat/core/audio/microphone_pitch_service.dart';
 import 'package:comet_beat/core/audio/pitch_analysis.dart' show PitchReading;
 import 'package:comet_beat/core/audio/rhythm_convert.dart' show toDrumPattern;
@@ -29,6 +31,7 @@ import 'package:comet_beat/core/services/daw_service.dart';
 import 'package:comet_beat/core/services/gapless_loop_player.dart';
 import 'package:comet_beat/features/games/composition/groove_notation.dart'
     show drumParts;
+import 'package:comet_beat/features/games/drums/drum_grid.dart';
 import 'package:comet_beat/features/games/drums/drum_kit_visual.dart';
 import 'package:comet_beat/features/games/songs/user_songs_service.dart';
 import 'package:comet_beat/features/games/widgets/game_app_bar.dart';
@@ -118,7 +121,7 @@ abstract interface class DrumkitTester {
   bool get canLoadSharedBeat;
   void loadSharedBeat();
 
-  /// Load a built-in starter groove ([kDrumPresets] index) into the grid.
+  /// Load a starter groove for the current meter into the grid.
   void debugLoadPreset(int index);
 
   /// Per-drum sound override (a library / SoundFont voice; null = the synth
@@ -132,6 +135,7 @@ class DrumkitScreen extends StatefulWidget {
     super.key,
     this.initialBeat,
     this.initialTiming,
+    this.fixedLength = false,
     this.onReturnToDaw,
   });
 
@@ -146,6 +150,9 @@ class DrumkitScreen extends StatefulWidget {
   /// silently re-time the beat to the Kit's default, which is a real edit the
   /// user did not ask for.
   final LoopTiming? initialTiming;
+
+  /// An in-place Loop Studio edit must still fit the original pattern.
+  final bool fixedLength;
 
   /// In-place round trip back to the Audio Editor: when set, "Send to Audio
   /// Editor" hands the edited grid (and its timing) to THIS callback and pops,
@@ -167,10 +174,8 @@ class DrumkitScreen extends StatefulWidget {
 class _DrumkitScreenState extends State<DrumkitScreen>
     with SingleTickerProviderStateMixin
     implements DrumkitTester {
-  // One boolean row per drum voice; each row is kPatternSteps (16 = 2 bars).
-  final Map<Drum, List<bool>> _rows = {
-    for (final d in Drum.values) d: List<bool>.filled(kPatternSteps, false),
-  };
+  // Filled from the incoming pattern before the first frame.
+  final Map<Drum, List<bool>> _rows = {};
 
   // Optional per-hit dynamics (ghost/normal), sparse and parallel to [_rows] —
   // a missing lane/step means full velocity. Long-press a pad to ghost it.
@@ -204,16 +209,14 @@ class _DrumkitScreenState extends State<DrumkitScreen>
   double _swing = 0; // 0 = straight; a groove delays every off-eighth
   int _bars = 2; // pattern length — 2/4/8 bars (mehr Takte)
 
-  /// The current grid width in steps (eighths): 8 per bar.
-  int get _steps => LoopTiming.stepsPerBar * _bars;
+  LoopMeter get _meter => widget.initialTiming?.meter ?? LoopMeter.fourFour;
+  int get _steps => _meter.stepsPerBar * _bars;
 
   // Undo/redo history of pattern snapshots (grid edits, record takes, clear) —
   // carrying both the hits and their dynamics.
   static const _maxUndo = 50;
-  final List<({Map<Drum, List<bool>> rows, Map<Drum, List<double>> vels})>
-      _undoStack = [];
-  final List<({Map<Drum, List<bool>> rows, Map<Drum, List<double>> vels})>
-      _redoStack = [];
+  final _undoStack = <DrumRowsPattern>[];
+  final _redoStack = <DrumRowsPattern>[];
 
   // Tap-to-record: capture (drum, loop-relative ms) while recording, then
   // quantise onto the step grid on stop.
@@ -230,7 +233,7 @@ class _DrumkitScreenState extends State<DrumkitScreen>
   bool _listening = false;
 
   LoopTiming get _timing =>
-      LoopTiming(tempoBpm: _tempo, swing: _swing, bars: _bars);
+      LoopTiming(tempoBpm: _tempo, swing: _swing, bars: _bars, meter: _meter);
 
   @override
   void initState() {
@@ -241,8 +244,7 @@ class _DrumkitScreenState extends State<DrumkitScreen>
         _step.value = -1;
         return;
       }
-      final t = _timing;
-      _step.value = (_clock.elapsedMilliseconds % t.totalMs) ~/ t.stepMs;
+      _step.value = _timing.stepAtMs(_clock.elapsedMilliseconds);
     })
       ..start();
   }
@@ -359,62 +361,37 @@ class _DrumkitScreenState extends State<DrumkitScreen>
   /// bar count to fit the incoming pattern so a 4/8-bar drums card round-trips
   /// without truncation.
   void _seedFromInitialBeat() {
-    // Adopt the incoming tempo/swing FIRST, so a beat that arrived from a
-    // surface with its own feel goes back out with that feel rather than the
-    // Kit's default. `_bars` is decided by the pattern below, not here — the
-    // grid's own length is the authority on how long it is.
+    // Keep the incoming clip's timing, including silent trailing bars.
     final timing = widget.initialTiming;
     if (timing != null) {
       _tempo = timing.tempoBpm.clamp(40, 240);
-      _swing = timing.swing.clamp(0.0, 1.0);
+      _swing = _meter.stepsPerPulse == 2 ? timing.swing.clamp(0.0, 0.6) : 0;
     }
-    final seed = widget.initialBeat;
-    if (seed == null) return;
-    var maxLen = 0;
-    for (final row in seed.rows.values) {
-      if (row.length > maxLen) maxLen = row.length;
-    }
-    _bars = maxLen > 16 ? 8 : (maxLen > 8 ? 4 : 2);
-    final steps = LoopTiming.stepsPerBar * _bars;
-    for (final d in Drum.values) {
-      final src = seed.rows[d] ?? const <bool>[];
-      _rows[d] = [
-        for (var i = 0; i < steps; i++) i < src.length && src[i],
-      ];
-    }
-    // Carry the incoming dynamics so a round-trip preserves ghost notes.
-    _vels.clear();
-    final seedVels = seed.velocities;
-    if (seedVels != null) {
-      for (final e in seedVels.entries) {
-        if (e.value.any((v) => v != 1.0)) {
-          _vels[e.key] = [
-            for (var i = 0; i < steps; i++)
-              i < e.value.length ? e.value[i] : 1.0,
-          ];
-        }
-      }
-    }
+    _restore(
+      drumGridForEditing(
+        widget.initialBeat ?? const DrumRowsPattern({}),
+        meter: _meter,
+        bars: timing?.bars,
+      ),
+    );
   }
 
   /// Record the current pattern before a mutation, and drop the redo branch.
   void _pushUndo() {
-    _undoStack.add((rows: _snapshot(), vels: _velSnapshot()));
+    _undoStack.add(currentPattern);
     if (_undoStack.length > _maxUndo) _undoStack.removeAt(0);
     _redoStack.clear();
   }
 
-  void _restore(
-    ({Map<Drum, List<bool>> rows, Map<Drum, List<double>> vels}) snap,
-  ) {
-    for (final d in Drum.values) {
-      _rows[d]!.setAll(0, snap.rows[d]!);
-    }
+  void _restore(DrumRowsPattern snap) {
+    // The resized grid or popped snapshot owns fresh lists.
+    _bars = snap.rows.values.first.length ~/ _meter.stepsPerBar;
+    _rows
+      ..clear()
+      ..addAll(snap.rows);
     _vels
       ..clear()
-      ..addAll({
-        for (final e in snap.vels.entries) e.key: [...e.value],
-      });
+      ..addAll(snap.velocities ?? const {});
   }
 
   @override
@@ -426,7 +403,7 @@ class _DrumkitScreenState extends State<DrumkitScreen>
   @override
   void undo() {
     if (_undoStack.isEmpty) return;
-    _redoStack.add((rows: _snapshot(), vels: _velSnapshot()));
+    _redoStack.add(currentPattern);
     setState(() => _restore(_undoStack.removeLast()));
     _syncPlayback();
   }
@@ -434,7 +411,7 @@ class _DrumkitScreenState extends State<DrumkitScreen>
   @override
   void redo() {
     if (_redoStack.isEmpty) return;
-    _undoStack.add((rows: _snapshot(), vels: _velSnapshot()));
+    _undoStack.add(currentPattern);
     setState(() => _restore(_redoStack.removeLast()));
     _syncPlayback();
   }
@@ -684,7 +661,11 @@ class _DrumkitScreenState extends State<DrumkitScreen>
   ({MultiPartScore score, List<String> partNames})? _beatParts(
     AppLocalizations l10n,
   ) =>
-      drumParts(DrumRowsPattern(_rows), nameOf: (d) => _drumLabel(l10n, d));
+      drumParts(
+        DrumRowsPattern(_rows),
+        nameOf: (d) => _drumLabel(l10n, d),
+        meter: _meter,
+      );
 
   String? _beatMusicXml(AppLocalizations l10n) {
     final parts = _beatParts(l10n);
@@ -778,7 +759,7 @@ class _DrumkitScreenState extends State<DrumkitScreen>
     if (hitCount == 0) return;
     // A SNAPSHOT (deep-copied rows) so later DrumKit edits don't change the
     // sent clip; the timing carries the current tempo + swing.
-    final pattern = DrumRowsPattern(_snapshot());
+    final pattern = currentPattern;
     final onReturn = widget.onReturnToDaw;
     if (onReturn != null) {
       onReturn(pattern, _timing);
@@ -798,7 +779,9 @@ class _DrumkitScreenState extends State<DrumkitScreen>
     if (hitCount == 0) return;
     BeatBridge.instance.publish(
       SharedBeat(
-        rows: _snapshot(), // a copy, so later edits don't change what's shared
+        rows: _rows,
+        meter: _meter,
+        velocities: _hasGhost ? _vels : null,
         tempoBpm: _tempo,
         swing: _swing,
         source: 'drumkit',
@@ -817,12 +800,31 @@ class _DrumkitScreenState extends State<DrumkitScreen>
 
   // --- Presets ---------------------------------------------------------------
 
+  List<DrumPreset> get _presets {
+    if (_meter == LoopMeter.fourFour) return kDrumPresets;
+    final l10n = AppLocalizations.of(context)!;
+    final recipe = kStyleRecipes.firstWhere((r) => r.meter == _meter);
+    final name = _meter == LoopMeter.threeFour
+        ? l10n.loopStyleNameWaltz
+        : l10n.loopStyleNameJig;
+    final variants = generateRecipeTrack(recipe, 'drums', 1).variants;
+    return [
+      for (final (index, variant) in variants.indexed)
+        DrumPreset('$name ${index + 1}', variant as DrumRowsPattern),
+    ];
+  }
+
   void _loadPreset(DrumPreset preset) {
     _pushUndo();
     setState(() {
-      _vels.clear(); // a fresh preset starts at normal dynamics
+      _vels.clear(); // Replace the previous dynamics along with the hits.
       for (final d in Drum.values) {
-        final src = preset.pattern.rows[d]!;
+        final src = preset.pattern.rows[d] ?? const <bool>[];
+        final velocities = preset.pattern.velocities?[d];
+        if (velocities != null && velocities.isNotEmpty) {
+          _vels[d] =
+              List.generate(_steps, (i) => velocities[i % velocities.length]);
+        }
         // Tile the 2-bar preset across however many bars are set, so a longer
         // grid gets the groove repeated instead of half-filled.
         for (var i = 0; i < _steps; i++) {
@@ -834,7 +836,7 @@ class _DrumkitScreenState extends State<DrumkitScreen>
   }
 
   @override
-  void debugLoadPreset(int index) => _loadPreset(kDrumPresets[index]);
+  void debugLoadPreset(int index) => _loadPreset(_presets[index]);
 
   Future<void> _openPresets() async {
     final l10n = AppLocalizations.of(context)!;
@@ -855,7 +857,7 @@ class _DrumkitScreenState extends State<DrumkitScreen>
               child: ListView(
                 shrinkWrap: true,
                 children: [
-                  for (final preset in kDrumPresets)
+                  for (final preset in _presets)
                     ListTile(
                       leading: const Icon(Icons.music_note),
                       title: Text(preset.name),
@@ -958,20 +960,26 @@ class _DrumkitScreenState extends State<DrumkitScreen>
 
   // --- Shared-groove bridge --------------------------------------------------
 
+  SharedBeat? get _sharedBeat => BeatBridge.instance.availableFor(
+        meter: _meter,
+        maxSteps: widget.fixedLength ? _steps : _meter.stepsPerBar * 8,
+      );
+
   @override
-  bool get canLoadSharedBeat => BeatBridge.instance.hasBeat;
+  bool get canLoadSharedBeat => _sharedBeat != null;
 
   @override
   void loadSharedBeat() {
-    final shared = BeatBridge.instance.current;
-    if (shared == null || shared.isEmpty) return;
+    final shared = _sharedBeat;
+    if (shared == null) return;
     _pushUndo();
-    final fitted = shared.rowsFitted(_steps);
+    final fitted = drumGridForEditing(
+      shared.toDrumPattern(),
+      meter: _meter,
+      bars: shared.steps <= _steps ? _bars : null,
+    );
     setState(() {
-      _vels.clear(); // SharedBeat carries no dynamics → start at normal
-      for (final d in Drum.values) {
-        _rows[d]!.setAll(0, fitted[d]!);
-      }
+      _restore(fitted);
       _tempo = shared.tempoBpm.clamp(40, 240);
       _swing = shared.swing.clamp(0.0, 0.6);
       // Restore any per-drum sound overrides that travelled with the beat.
@@ -1003,6 +1011,7 @@ class _DrumkitScreenState extends State<DrumkitScreen>
 
   @override
   void setSwing(double swing) {
+    if (_meter.stepsPerPulse != 2) return;
     setState(() => _swing = swing.clamp(0.0, 0.6));
     _syncPlayback();
   }
@@ -1012,26 +1021,18 @@ class _DrumkitScreenState extends State<DrumkitScreen>
 
   @override
   void setBars(int bars) {
-    if (bars == _bars || !const [2, 4, 8].contains(bars)) return;
+    if (widget.fixedLength ||
+        bars == _bars ||
+        !const [2, 4, 8].contains(bars)) {
+      return;
+    }
     _pushUndo();
-    final newSteps = LoopTiming.stepsPerBar * bars;
-    setState(() {
-      for (final d in Drum.values) {
-        final old = _rows[d]!;
-        // Grow → keep existing hits + pad with silence; shrink → truncate.
-        _rows[d] = [
-          for (var i = 0; i < newSteps; i++) i < old.length && old[i],
-        ];
-        // Keep the dynamics aligned to the resized grid.
-        final oldV = _vels[d];
-        if (oldV != null) {
-          _vels[d] = [
-            for (var i = 0; i < newSteps; i++) i < oldV.length ? oldV[i] : 1.0,
-          ];
-        }
-      }
-      _bars = bars;
-    });
+    final resized = drumGridForEditing(
+      DrumRowsPattern(_rows, velocities: _vels),
+      meter: _meter,
+      bars: bars,
+    );
+    setState(() => _restore(resized));
     _syncPlayback();
   }
 
@@ -1199,6 +1200,7 @@ class _DrumkitScreenState extends State<DrumkitScreen>
                                                 SizedBox(
                                                   width: cellW,
                                                   child: _StepCell(
+                                                    meter: _meter,
                                                     step: _step,
                                                     on: _rows[drum]![s],
                                                     velocity: _velAt(drum, s),
@@ -1294,7 +1296,8 @@ class _DrumkitScreenState extends State<DrumkitScreen>
                       ChoiceChip(
                         label: Text('$b'),
                         selected: _bars == b,
-                        onSelected: (_) => setBars(b),
+                        onSelected:
+                            widget.fixedLength ? null : (_) => setBars(b),
                       ),
                     // Groove feel: straight vs a swung off-beat.
                     ChoiceChip(
@@ -1305,7 +1308,9 @@ class _DrumkitScreenState extends State<DrumkitScreen>
                     ChoiceChip(
                       label: Text(l10n.drumkitSwing),
                       selected: _swing > 0,
-                      onSelected: (_) => setSwing(0.4),
+                      onSelected: _meter.stepsPerPulse == 2
+                          ? (_) => setSwing(0.4)
+                          : null,
                     ),
                     FilledButton.tonalIcon(
                       onPressed: hitCount == 0 ? null : sendToDaw,
@@ -1348,6 +1353,7 @@ class _DrumkitScreenState extends State<DrumkitScreen>
 /// so a longer, scrolled pattern stays readable.
 class _StepCell extends StatelessWidget {
   const _StepCell({
+    required this.meter,
     required this.step,
     required this.on,
     required this.index,
@@ -1357,6 +1363,7 @@ class _StepCell extends StatelessWidget {
     this.velocity = 1.0,
   });
 
+  final LoopMeter meter;
   final ValueListenable<int> step;
   final bool on;
   final int index;
@@ -1371,8 +1378,8 @@ class _StepCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final barStart = index % LoopTiming.stepsPerBar == 0;
-    final beat = index % 2 == 0;
+    final barStart = index % meter.stepsPerBar == 0;
+    final beat = index % meter.stepsPerPulse == 0;
     return Padding(
       padding: EdgeInsets.only(left: barStart && index > 0 ? 6 : 2, right: 2),
       child: ValueListenableBuilder<int>(

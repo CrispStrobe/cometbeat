@@ -10,9 +10,8 @@
 // headless tests never touch the plugin) and every failure is swallowed —
 // audio is juice, never a requirement.
 
-import 'dart:convert';
-
 import 'package:audioplayers/audioplayers.dart';
+import 'package:comet_beat/core/services/wav_source.dart';
 import 'package:flutter/foundation.dart';
 
 class VoicePool {
@@ -43,14 +42,7 @@ class VoicePool {
       _next = advance(_next, size);
       await player.stop();
       await player.setVolume(volume.clamp(0.0, 1.0));
-      if (kIsWeb) {
-        // BytesSource is unsupported on web; a data URI plays fine.
-        await player.play(
-          UrlSource('data:audio/wav;base64,${base64Encode(wav)}'),
-        );
-      } else {
-        await player.play(BytesSource(wav, mimeType: 'audio/wav'));
-      }
+      await player.play(WavSource(wav));
     } catch (e) {
       if (kDebugMode) debugPrint('[VOICE] playback unavailable: $e');
     }

@@ -13,6 +13,9 @@
 
 import 'dart:convert';
 
+import 'package:comet_beat/core/audio/crisp_dsp/resample.dart'
+    show resampleCubic;
+import 'package:comet_beat/core/audio/synth.dart' show kSampleRate;
 import 'package:comet_beat/core/audio/tracker_engine.dart'
     show SampleInstrument, TrackerInstrument;
 import 'package:comet_beat/core/audio/tracker_instrument_codec.dart';
@@ -120,6 +123,25 @@ class SavedInstrument {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Use the engine sample rate for playback. Keep [instrument] at its
+  /// original rate for editing, saving and exporting the recorded clip.
+  TrackerInstrument? get playbackInstrument {
+    final inst = instrument;
+    final rate = sampleRate;
+    if (inst is! SampleInstrument ||
+        rate == null ||
+        rate <= 0 ||
+        rate == kSampleRate) {
+      return inst;
+    }
+    final ratio = rate / kSampleRate;
+    final right = inst.sampleRight;
+    return inst.copyWith(
+      sample: resampleCubic(inst.sample, ratio),
+      sampleRight: right == null ? null : resampleCubic(right, ratio),
+    );
   }
 
   /// A recorded/imported [SampleClip] as a library instrument: its PCM becomes a

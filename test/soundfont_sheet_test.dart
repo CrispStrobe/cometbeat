@@ -7,7 +7,7 @@ import 'dart:typed_data';
 import 'package:comet_beat/core/audio/sf2/sf2_remote.dart' show SoundFontSource;
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 import 'package:comet_beat/features/library/soundfont_download.dart'
-    show kGmSoundFonts;
+    show SoundFontBytesDownloader, downloadGmSoundFontBytes, kGmSoundFonts;
 import 'package:comet_beat/features/library/soundfont_sheet.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -22,6 +22,7 @@ void main() {
     WidgetTester tester, {
     required SoundFontPicker pick,
     required void Function(TrackerInstrument?) sink,
+    SoundFontBytesDownloader? download = downloadGmSoundFontBytes,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -30,8 +31,14 @@ void main() {
         home: Scaffold(
           body: Builder(
             builder: (context) => ElevatedButton(
-              onPressed: () async =>
-                  sink(await showSoundFontSheet(context, pick: pick)),
+              onPressed: () async {
+                final picked = await showSoundFontSheet(
+                  context,
+                  pick: pick,
+                  download: download,
+                );
+                sink(picked);
+              },
               child: const Text('open'),
             ),
           ),
@@ -41,6 +48,27 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('without GM downloads a local SoundFont still opens',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final bytes = velSplitSf2(sineI16(2000, 8), sineI16(2000, 64));
+    await pumpHost(
+      tester,
+      pick: () async => (bytes: bytes, name: 'Local.sf2'),
+      download: null,
+      sink: (_) {},
+    );
+    final l10n =
+        AppLocalizations.of(tester.element(find.byIcon(Icons.piano).first))!;
+    expect(find.text(l10n.soundfontDownloadGmEllipsis), findsNothing);
+    expect(find.text(l10n.soundfontWebHint), findsOneWidget);
+    await tester.tap(find.text(l10n.soundfontChooseFile));
+    await tester.pumpAndSettle();
+    expect(find.text('Local.sf2'), findsOneWidget);
+    expect(find.byType(ListTile), findsWidgets);
+  });
 
   testWidgets('loads a .sf2, lists presets, returns the picked instrument',
       (tester) async {

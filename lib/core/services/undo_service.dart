@@ -26,6 +26,8 @@
 // edit to a user and 200 entries to a naive stack. `DawService` already solved
 // this with a token; the same idea lives here so every surface inherits it.
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 /// One reversible edit.
@@ -198,10 +200,19 @@ class UndoService extends ChangeNotifier {
   ///
   /// For closing a surface: its closures capture state that is going away, and
   /// running them afterwards would restore into nothing.
-  void clearScope(String scope) {
+  /// During widget disposal drop closures immediately, but wait until the
+  /// tree is unlocked before asking surviving listeners to rebuild.
+  void clearScope(String scope, {bool duringDispose = false}) {
     final before = _past.length + _future.length;
     _past.removeWhere((e) => e.scope == scope);
     _future.removeWhere((e) => e.scope == scope);
-    if (_past.length + _future.length != before) notifyListeners();
+    if (_past.length + _future.length == before) return;
+    if (duringDispose) {
+      scheduleMicrotask(() {
+        if (hasListeners) notifyListeners();
+      });
+    } else {
+      notifyListeners();
+    }
   }
 }

@@ -5,7 +5,7 @@
 // pitch. Naturals stay natural; the five black keys are spelled as sharps —
 // the plain choice for a kids' sandbox.
 
-import 'package:crisp_notation/crisp_notation.dart';
+import 'package:crisp_notation_core/crisp_notation_core.dart';
 
 const List<(Step, int)> _spelling = [
   (Step.c, 0), // 0  C

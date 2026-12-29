@@ -105,8 +105,7 @@ PageMetrics _metrics(
     if (lastFill < 0.8) continue;
     // Prefer a large staff and a nearly full last line, but do not buy that
     // with extra pages.
-    final value =
-        lastFill * 100 + spatium * 2 - (paged.pages.length - 1) * 25;
+    final value = lastFill * 100 + spatium * 2 - (paged.pages.length - 1) * 25;
     if (value > bestScore) {
       bestScore = value;
       bestSpatium = spatium;

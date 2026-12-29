@@ -7,6 +7,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/sf2/soundfont_loader.dart';
+import 'package:comet_beat/core/audio/tracker_engine.dart'
+    show SampleInstrument;
 import 'package:comet_beat/features/sound_lab/instrument_library_store.dart';
 import 'package:comet_beat/features/sound_lab/sample_clip_store.dart';
 import 'package:comet_beat/features/sound_lab/soundfont_persist.dart';
@@ -25,7 +27,9 @@ void main() {
       () async {
     SharedPreferences.setMockInitialValues({});
     final tmp = Directory.systemTemp.createTempSync('sf_persist');
-    addTearDown(() => tmp.deleteSync(recursive: true));
+    addTearDown(() {
+      if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+    });
 
     final bytes = oneSampleSf2(
       pcm: sineI16(440, 20),
@@ -59,9 +63,11 @@ void main() {
     // and it rebuilds into a playable voice (re-reads the cached font file)
     final voice = await resolveSavedVoice(saved);
     expect(voice, isNotNull);
+    tmp.deleteSync(recursive: true);
+    expect(await resolveSavedVoice(saved), isNull);
   });
 
-  test('resolveSavedVoice returns an embedded (non-ref) voice directly',
+  test('a saved clip is resampled only for playback, including after reload',
       () async {
     SharedPreferences.setMockInitialValues({});
     final saved = SavedInstrument.fromSampleClip(
@@ -72,6 +78,12 @@ void main() {
       ),
     );
     expect(saved.isReference, isFalse);
-    expect(await resolveSavedVoice(saved), isNotNull);
+    final store = InstrumentLibraryStore();
+    await store.save(saved);
+    final loaded = (await InstrumentLibraryStore().load()).single;
+    final voice = await resolveSavedVoice(loaded);
+    expect((voice! as SampleInstrument).sample.length, 8);
+    expect((loaded.instrument! as SampleInstrument).sample.length, 4);
+    expect(loaded.sampleRate, 22050);
   });
 }

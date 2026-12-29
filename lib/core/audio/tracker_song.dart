@@ -33,6 +33,7 @@ import 'package:comet_beat/core/audio/tracker_engine.dart';
 import 'package:comet_beat/core/audio/tracker_replay.dart'
     show kDefaultTicksPerRow;
 import 'package:comet_beat/core/audio/tracker_replayer.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 
 /// One pattern: a named, channel-major grid of cells (`cells[channel][row]`).
 /// A snapshot compatible with [TrackerEngine.exportCells] /
@@ -118,6 +119,9 @@ class S3mHeader {
 }
 
 class TrackerSong {
+  /// Pattern edits can mix channels, so imported score credits apply to the song.
+  ScoreCredits scoreCredits = const ScoreCredits.empty();
+
   TrackerSong._(
     this._engine,
     this.patterns,
@@ -287,12 +291,11 @@ class TrackerSong {
     syncCurrent();
     if (songUsesVariableTiming(this)) return variableSongTotalMs(this);
     final t = effectiveTiming(this);
-    // Uniform tempo throughout (Feature B changes row COUNT, not tempo), so the
-    // length is stepMs × the number of played rows. Flow OR variable-length
+    // Use the rendered grid for the full row count. Flow OR variable-length
     // patterns walk the played sequence; the uniform, flow-free case
     // short-circuits with no allocation.
     return songNeedsWalkRender(this)
-        ? t.stepMs * walkFlow(this).length
+        ? t.durationForRows(walkFlow(this).length)
         : t.totalMs * order.length;
   }
 
@@ -357,6 +360,35 @@ class TrackerSong {
       });
 
   // --- Pattern editing (delegates to the engine on the current pattern) ---
+
+  /// Copy editable patterns and live channel state, sharing sample buffers.
+  /// The current pattern may have unsaved edits, or a different row count
+  /// from pattern zero. Keep it selected without reloading a stale grid.
+  TrackerSong snapshot() {
+    final copy = TrackerSong._(
+      TrackerEngine(
+        timing: timing,
+        channels: [
+          for (final c in channels)
+            TrackerChannel.derivedFrom(c, cells: c.cells)..muted = c.muted,
+        ],
+      ),
+      [for (final p in patterns) p.clone()],
+      List.of(order),
+      _current,
+      List.of(instruments),
+      initialSpeed,
+      stereoOutput,
+      globalVolume,
+      s3mHeader,
+    )
+      ..scoreCredits = scoreCredits
+      ..protrackerEffectMemory = protrackerEffectMemory
+      .._userMuted = Set.of(_userMuted)
+      .._soloed = Set.of(_soloed)
+      ..syncCurrent();
+    return copy;
+  }
 
   /// Persist the engine's live cells back into the current pattern snapshot.
   void syncCurrent() {
@@ -795,7 +827,15 @@ class TrackerSong {
   /// cached offline mix.
   Uint8List renderCurrentPatternWav() {
     syncCurrent();
+    // The cached mixer pans a mono stem. Use the stereo replayer when
+    // the channel itself supplies separate left and right samples.
     final needsReplayer = usesEnvelopes ||
+        ((stereoOutput || usesPan) &&
+            channels.any((channel) {
+              final instrument = channel.instrument;
+              return instrument is SampleInstrument &&
+                  instrument.sampleRight != null;
+            })) ||
         current.cells.any(
           (col) => col.any((c) => c.hasCommand || c.instrument != 0),
         );
@@ -1105,17 +1145,7 @@ class TrackerSong {
   TrackerSong _sliceSong(int fromOrder, int toOrder, bool stereo) {
     final band = <TrackerChannel>[
       for (final c in channels)
-        TrackerChannel(
-          id: c.id,
-          instrument: c.instrument,
-          rows: c.cells.length,
-          gain: c.gain,
-          pan: c.pan,
-          volumeEnvelope: c.volumeEnvelope,
-          panEnvelope: c.panEnvelope,
-          effects: c.effects, // TrackerChannel ctor copies the list
-          cells: c.cells, // ctor copies the column
-        )..muted = c.muted,
+        TrackerChannel.derivedFrom(c, cells: c.cells)..muted = c.muted,
     ];
     return TrackerSong.fromParts(
       channels: band,

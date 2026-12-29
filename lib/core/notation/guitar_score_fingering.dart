@@ -143,13 +143,6 @@ List<List<int>> fingerFrettings(
   return out;
 }
 
-/// Left-hand fingers per note id, one entry per pitch of that note, low → high.
-///
-/// `0` is an open string. A note the arranger could not fret at all is absent
-/// from the map rather than present with a guess.
-///
-/// Keyed by [NoteElement.id], so — exactly like the bowed side — a score whose
-/// elements have null ids yields nothing. Builders must assign ids.
 /// The notes of [score] in reading order and the fret shape chosen for each.
 ///
 /// ⚠ ONE arrangement, shared by everything score-level here. `arrangeTab` is the
@@ -174,52 +167,67 @@ List<List<int>> fingerFrettings(
   return (notes, arrangeTab(columns, tuning, capo: capo, maxFret: maxFret));
 }
 
+/// Fingering digits and barre frets keyed by note ID, from one arrangement.
+/// A column without an ID still affects the hand position on later notes.
+({Map<String, List<int>> digits, Map<String, int> barres}) guitarMarkings(
+  Score score,
+  Tuning tuning, {
+  int capo = 0,
+  int maxFret = 24,
+  int handSpan = kGuitarHandSpan,
+}) {
+  final (notes, frettings) =
+      _arrangeScore(score, tuning, capo: capo, maxFret: maxFret);
+  final fingers = fingerFrettings(frettings, handSpan: handSpan);
+  final frets = barresFor(frettings, handSpan: handSpan);
+  final digits = <String, List<int>>{};
+  final barres = <String, int>{};
+  for (var i = 0; i < notes.length && i < fingers.length; i++) {
+    final id = notes[i].id;
+    if (id == null || fingers[i].isEmpty) continue;
+    digits[id] = fingers[i];
+    if (frets[i] case final fret?) barres[id] = fret;
+  }
+  return (digits: digits, barres: barres);
+}
+
+/// Left-hand fingers per note id, one entry per pitch of that note, low → high.
+///
+/// `0` is an open string. A note the arranger could not fret at all is absent
+/// from the map rather than present with a guess.
+///
+/// Keyed by [NoteElement.id], so — exactly like the bowed side — a score whose
+/// elements have null ids yields nothing. Builders must assign ids.
 Map<String, List<int>> fingerGuitarScore(
   Score score,
   Tuning tuning, {
   int capo = 0,
   int maxFret = 24,
   int handSpan = kGuitarHandSpan,
-}) {
-  final (notes, frettings) =
-      _arrangeScore(score, tuning, capo: capo, maxFret: maxFret);
-  if (notes.isEmpty) return const {};
-
-  // ⚠ The hand is threaded through the WHOLE piece, so the digits must be
-  // computed in one pass over every shape — not per note. A note is skipped for
-  // OUTPUT when it has no id, but it still moves the hand.
-  final fingers = fingerFrettings(frettings, handSpan: handSpan);
-
-  final out = <String, List<int>>{};
-  for (var i = 0; i < notes.length && i < fingers.length; i++) {
-    final id = notes[i].id;
-    if (id == null || fingers[i].isEmpty) continue;
-    out[id] = fingers[i];
-  }
-  return out;
-}
+}) =>
+    guitarMarkings(
+      score,
+      tuning,
+      capo: capo,
+      maxFret: maxFret,
+      handSpan: handSpan,
+    ).digits;
 
 /// Where a barre is needed in [score], keyed by note-element id.
-///
-/// The score-level twin of [barresFor], off the same arrangement the fingerings
-/// come from — so the barre always describes the fretting the digits describe.
 Map<String, int> guitarBarresForScore(
   Score score,
   Tuning tuning, {
   int capo = 0,
   int maxFret = 24,
   int handSpan = kGuitarHandSpan,
-}) {
-  final (notes, frettings) =
-      _arrangeScore(score, tuning, capo: capo, maxFret: maxFret);
-  if (notes.isEmpty) return const {};
-  final barres = barresFor(frettings, handSpan: handSpan);
-  return {
-    for (var i = 0; i < notes.length && i < barres.length; i++)
-      if (notes[i].id case final String id)
-        if (barres[i] case final int fret) id: fret,
-  };
-}
+}) =>
+    guitarMarkings(
+      score,
+      tuning,
+      capo: capo,
+      maxFret: maxFret,
+      handSpan: handSpan,
+    ).barres;
 
 /// [score] with guitar left-hand fingerings written INTO the notes, as
 /// `NoteElement.fingerings` — so they are saved, exported and further editable,
@@ -231,26 +239,18 @@ Score scoreWithGuitarFingerings(
   int maxFret = 24,
   int handSpan = kGuitarHandSpan,
 }) {
-  final marks = fingerGuitarScore(
+  final (:digits, :barres) = guitarMarkings(
     score,
     tuning,
     capo: capo,
     maxFret: maxFret,
     handSpan: handSpan,
   );
-  if (marks.isEmpty) return score;
+  if (digits.isEmpty) return score;
   // The barre comes from the same arrangement, and is a distinct statement from
   // the digits: 1,1,1 says three fingers at one fret, which is not a barre.
   // A barre already on the score is left alone — it may be an engraver's.
   final existing = {for (final b in score.tabBarres) b.noteId};
-  final barres = guitarBarresForScore(
-    score,
-    tuning,
-    capo: capo,
-    maxFret: maxFret,
-    handSpan: handSpan,
-  );
-
   return score.copyWith(
     tabBarres: [
       ...score.tabBarres,
@@ -262,8 +262,15 @@ Score scoreWithGuitarFingerings(
         measure.copyWith(
           elements: [
             for (final element in measure.elements)
-              if (element is NoteElement && marks.containsKey(element.id))
-                element.copyWith(fingerings: marks[element.id])
+              if (element is NoteElement && digits.containsKey(element.id))
+                element.copyWith(
+                  fingerings: digits[element.id],
+                  fingeringPitchIndices: [
+                    if (element.pitches.length > 1 &&
+                        digits[element.id]!.length == element.pitches.length)
+                      for (var i = 0; i < element.pitches.length; i++) i,
+                  ],
+                )
               else
                 element,
           ],

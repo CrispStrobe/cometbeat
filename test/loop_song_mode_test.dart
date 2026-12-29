@@ -7,7 +7,9 @@
 // The default is 1, which is precisely the behaviour that shipped, so an
 // existing chain sounds unchanged until somebody asks for more.
 
+import 'package:comet_beat/core/audio/wav_io.dart';
 import 'package:comet_beat/features/games/composition/loop_mixer_screen.dart';
+import 'package:comet_beat/shared/music_io/audio_export.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -52,6 +54,41 @@ void main() {
     game.debugLoopWrap();
     await tester.pump();
     expect(game.enabledTracks, {'drums', 'bass'}, reason: 'advanced after one');
+  });
+
+  testWidgets('section WAV follows repeats, order and the channels in use',
+      (tester) async {
+    final game = await _chained(tester);
+    final frames = game.debugLoopSamples;
+    WavData encodeArrangement() {
+      final audio = game.debugRenderArrangement();
+      return readWavPcm16(pcmFloatToWav(audio.left, right: audio.right));
+    }
+
+    final centered = encodeArrangement();
+    expect(centered.channels, 1);
+    expect(centered.samples.length, 2 * frames);
+
+    game.cycleSceneRepeats(1);
+    game.reorderSong(1, 0);
+    game.setTrackPan('bass', -1);
+    final wide = encodeArrangement();
+    expect(wide.channels, 2);
+    expect(wide.samples.length, 3 * frames * 2);
+    expect(game.enabledTracks, {'drums'});
+    final samples = wide.samples;
+    // B (panned bass) twice, then the centered drums of A.
+    bool hasStereoDifference(int pass) {
+      final start = pass * frames * 2;
+      for (var i = start; i < start + frames * 2; i += 2) {
+        if (samples[i] != samples[i + 1]) return true;
+      }
+      return false;
+    }
+
+    expect(hasStereoDifference(0), isTrue);
+    expect(hasStereoDifference(1), isTrue);
+    expect(hasStereoDifference(2), isFalse);
   });
 
   testWidgets('a repeat count holds the section for that many loops',

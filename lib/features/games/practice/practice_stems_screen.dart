@@ -72,7 +72,7 @@ class _PracticeStemsScreenState extends State<PracticeStemsScreen> {
   /// nothing reads them: see [_retire].
   void Function()? _releaseWhole;
 
-  /// Async readers of [_whole] in flight (the slow-down guide); releases wait
+  /// Async readers of [_whole] (stretch guide and sing-along). Releases wait
   /// for them.
   int _reading = 0;
   final _pendingReleases = <void Function()>[];
@@ -367,26 +367,34 @@ class _PracticeStemsScreenState extends State<PracticeStemsScreen> {
 
   Future<void> _singAlong() async {
     final p = _player;
-    if (p == null) return;
+    if (p == null || _findingMelody) return;
+    final whole = _whole;
     // Always the original song, never a slowed loop of it.
-    final vocals = _whole.where((s) => s.name == 'vocals').firstOrNull;
+    final vocals = whole.where((s) => s.name == 'vocals').firstOrNull;
     if (vocals == null) return;
     final l = AppLocalizations.of(context)!;
     final cfg = context.read<TranscriptionConfigService?>()?.config ??
         const TranscriptionEngineConfig();
     await p.pause();
+    if (!mounted || !identical(whole, _whole)) return;
     _uiTick?.cancel();
     setState(() => _findingMelody = true);
     try {
       // Off the UI isolate: a whole song's vocal stem takes tens of seconds.
       final f0Choice = cfg.backendFor(TranscriptionStep.f0);
-      final (:notes, engine: _) = await singMelody(
-        vocals.mono(),
-        vocals.sampleRate,
-        useCrepe: f0Choice == Backend.auto || f0Choice == Backend.crispasr,
-      );
-      final chart = melodyChart(notes, grid: _grid, name: _songName);
-      if (!mounted) return;
+      final SingingMelody melody;
+      _reading++;
+      try {
+        melody = await singStemMelody(
+          vocals,
+          useCrepe: f0Choice == Backend.auto || f0Choice == Backend.crispasr,
+          cancelled: () => !mounted || !identical(whole, _whole),
+        );
+      } finally {
+        _doneReading();
+      }
+      if (!mounted || !identical(whole, _whole)) return;
+      final chart = melodyChart(melody.notes, grid: _grid, name: _songName);
       setState(() => _findingMelody = false);
       if (chart.notes.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -410,7 +418,7 @@ class _PracticeStemsScreenState extends State<PracticeStemsScreen> {
         ),
       );
     } catch (_) {
-      if (mounted) {
+      if (mounted && identical(whole, _whole)) {
         setState(() => _findingMelody = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(l.practiceStemsNoMelody)),
@@ -427,6 +435,7 @@ class _PracticeStemsScreenState extends State<PracticeStemsScreen> {
       _player = null;
       _releaseWhole = null;
       _whole = const [];
+      _findingMelody = false;
       _strips = const [];
       _grid = null;
       _preparing = false;

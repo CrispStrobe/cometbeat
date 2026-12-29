@@ -39,6 +39,7 @@ import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/synth.dart';
 import 'package:comet_beat/core/harmony/band_playback.dart';
+import 'package:comet_beat/core/harmony/band_voice.dart';
 
 /// One window: a run of whole bars, as a sample range of the piece.
 typedef BandWindow = ({
@@ -57,6 +58,8 @@ class BandStems {
   final Float64List drums;
 
   int get length => comp.length;
+  int get bytes =>
+      comp.lengthInBytes + bass.lengthInBytes + drums.lengthInBytes;
 }
 
 /// A [BandPlan] made ready for windowed rendering: windows, segment offsets and
@@ -66,8 +69,8 @@ class PreparedBand {
     required this.plan,
     required this.sampleRate,
     required this.windows,
-    required this.compInstrument,
-    required this.bassInstrument,
+    required this.compVoice,
+    required this.bassVoice,
     required this.compPeak,
     required this.bassPeak,
     required this.drumPeak,
@@ -83,8 +86,8 @@ class PreparedBand {
   final List<BandWindow> windows;
 
   /// The voices the comp and bass are synthesised with.
-  final Instrument compInstrument;
-  final Instrument bassInstrument;
+  final BandVoice compVoice;
+  final BandVoice bassVoice;
 
   /// Whole-piece peaks, as `mixStemsFloat` would measure them. Zero = silent.
   final double compPeak;
@@ -97,6 +100,44 @@ class PreparedBand {
   final List<int> _drumStarts;
 
   int get totalSamples => plan.totalSamples(sampleRate);
+
+  /// Restrict sample banks before sending this bar to a worker. Include
+  /// notes carried across its left boundary as well as new attacks.
+  PreparedBand forWindow(int index) {
+    final w = windows[index];
+    Iterable<Segment> sounding(
+      List<Segment> segments,
+      List<int> offsets,
+    ) sync* {
+      for (var i = 0; i < segments.length && offsets[i] < w.endSample; i++) {
+        if (offsets[i + 1] > w.startSample) yield segments[i];
+      }
+    }
+
+    final comp = compVoice.forSegments(sounding(plan.comp, _compOffsets));
+    final bass = bassVoice.forSegments(sounding(plan.bass, _bassOffsets));
+    if (comp == compVoice && bass == bassVoice) return this;
+    return _copyWith(compVoice: comp, bassVoice: bass);
+  }
+
+  PreparedBand _copyWith({
+    BandVoice? compVoice,
+    BandVoice? bassVoice,
+    double? drumPeak,
+  }) =>
+      PreparedBand._(
+        plan: plan,
+        sampleRate: sampleRate,
+        windows: windows,
+        compVoice: compVoice ?? this.compVoice,
+        bassVoice: bassVoice ?? this.bassVoice,
+        compPeak: compPeak,
+        bassPeak: bassPeak,
+        drumPeak: drumPeak ?? this.drumPeak,
+        compOffsets: _compOffsets,
+        bassOffsets: _bassOffsets,
+        drumStarts: _drumStarts,
+      );
 
   /// The window holding [sample], or the last one past the end.
   int windowAt(int sample) {
@@ -118,9 +159,15 @@ PreparedBand prepareBand(
   int sampleRate = kSampleRate,
   Instrument compInstrument = Instrument.piano,
   Instrument bassInstrument = Instrument.piano,
+  BandVoice? compVoice,
+  BandVoice? bassVoice,
   Map<String, Float64List>? segmentCache,
 }) {
   final cache = segmentCache ?? <String, Float64List>{};
+  compVoice =
+      compVoice?.forSegments(plan.comp) ?? BandVoice.additive(compInstrument);
+  bassVoice =
+      bassVoice?.forSegments(plan.bass) ?? BandVoice.additive(bassInstrument);
   final total = plan.totalSamples(sampleRate);
   final per = max(1, barsPerWindow);
   final windows = <BandWindow>[];
@@ -145,10 +192,10 @@ PreparedBand prepareBand(
     plan: plan,
     sampleRate: sampleRate,
     windows: windows,
-    compInstrument: compInstrument,
-    bassInstrument: bassInstrument,
-    compPeak: _segmentPeak(plan.comp, compInstrument, sampleRate, cache),
-    bassPeak: _segmentPeak(plan.bass, bassInstrument, sampleRate, cache),
+    compVoice: compVoice,
+    bassVoice: bassVoice,
+    compPeak: _segmentPeak(plan.comp, compVoice, sampleRate, cache),
+    bassPeak: _segmentPeak(plan.bass, bassVoice, sampleRate, cache),
     drumPeak: 0,
     compOffsets: _offsets(plan.comp, sampleRate),
     bassOffsets: _offsets(plan.bass, sampleRate),
@@ -167,27 +214,15 @@ PreparedBand prepareBand(
       }
     }
   }
-  return PreparedBand._(
-    plan: plan,
-    sampleRate: sampleRate,
-    windows: windows,
-    compInstrument: compInstrument,
-    bassInstrument: bassInstrument,
-    compPeak: prepared.compPeak,
-    bassPeak: prepared.bassPeak,
-    drumPeak: drumPeak,
-    compOffsets: prepared._compOffsets,
-    bassOffsets: prepared._bassOffsets,
-    drumStarts: drumStarts,
-  );
+  return prepared._copyWith(drumPeak: drumPeak);
 }
 
 /// The cache key of one segment's audio (its window position aside).
 String segmentKey(Segment s) => '${s.ms}:${s.freqs.join(',')}';
 
 // A note cache may outlive one sample rate or voice; its keys must not.
-String _cacheKey(Segment s, Instrument voice, int sampleRate) =>
-    '$sampleRate@${voice.name}@${segmentKey(s)}';
+String _cacheKey(Segment s, BandVoice voice, int sampleRate) =>
+    '$sampleRate@${voice.cacheKey}@${segmentKey(s)}';
 
 /// Which events a window render includes.
 ///
@@ -211,7 +246,7 @@ BandStems renderWindowStems(
     _segmentWindow(
       band.plan.comp,
       band._compOffsets,
-      band.compInstrument,
+      band.compVoice,
       w,
       band,
       cache,
@@ -220,7 +255,7 @@ BandStems renderWindowStems(
     _segmentWindow(
       band.plan.bass,
       band._bassOffsets,
-      band.bassInstrument,
+      band.bassVoice,
       w,
       band,
       cache,
@@ -281,7 +316,7 @@ String windowKey(PreparedBand band, int index) {
   final w = band.windows[index];
   final out = StringBuffer(
     '${band.sampleRate}|${w.endSample - w.startSample}'
-    '|${band.compInstrument.name}|${band.bassInstrument.name}',
+    '|${band.compVoice.cacheKey}|${band.bassVoice.cacheKey}',
   );
   void segments(String tag, List<Segment> segs, List<int> offsets) {
     out.write('|$tag');
@@ -349,7 +384,18 @@ Int16List mixWindow(
 /// [renders] and [hits] count what happened, so a test can assert that an edit
 /// re-rendered only what it touched.
 class ChartRenderCache {
-  ChartRenderCache({this.maxWindows = 64, this.sampleRate = kSampleRate});
+  ChartRenderCache({
+    this.maxWindows = 64,
+    this.maxWindowBytes,
+    this.sampleRate = kSampleRate,
+  })  : assert(maxWindows >= 0),
+        assert(maxWindowBytes == null || maxWindowBytes >= 0);
+
+  /// Combined PCM budget for window stems. Long, slow bars can otherwise
+  /// cost many times more than short ones at the same window count.
+  final int? maxWindowBytes;
+  int _windowBytes = 0;
+  int get windowBytes => _windowBytes;
 
   final int maxWindows;
   final int sampleRate;
@@ -394,9 +440,17 @@ class ChartRenderCache {
   /// counted as a render. Returns them.
   BandStems store(PreparedBand band, int index, BandStems stems) {
     renders++;
-    _windows[windowKey(band, index)] = stems;
-    while (_windows.length > maxWindows) {
-      _windows.remove(_windows.keys.first);
+    final budget = maxWindowBytes;
+    if (maxWindows == 0 || (budget != null && stems.bytes > budget)) {
+      return stems;
+    }
+    final key = windowKey(band, index);
+    _windowBytes -= _windows.remove(key)?.bytes ?? 0;
+    _windows[key] = stems;
+    _windowBytes += stems.bytes;
+    while (_windows.length > maxWindows ||
+        (budget != null && _windowBytes > budget)) {
+      _windowBytes -= _windows.remove(_windows.keys.first)!.bytes;
     }
     return stems;
   }
@@ -407,6 +461,7 @@ class ChartRenderCache {
 
   void clear() {
     _windows.clear();
+    _windowBytes = 0;
     segments.clear();
     renders = 0;
     hits = 0;
@@ -429,21 +484,17 @@ List<int> _offsets(List<Segment> segments, int sampleRate) {
 
 Float64List _renderSegment(
   Segment s,
-  Instrument voice,
+  BandVoice voice,
   int sampleRate,
   Map<String, Float64List> cache,
 ) =>
-    cache[_cacheKey(s, voice, sampleRate)] ??= renderSegmentsRaw(
-      [s],
-      sampleRate: sampleRate,
-      timbre: timbreFor(voice),
-    );
+    cache[_cacheKey(s, voice, sampleRate)] ??= voice.render([s], sampleRate);
 
 /// The peak of a back-to-back segment stem: segments never overlap, so it is
 /// the largest single-segment peak.
 double _segmentPeak(
   List<Segment> segments,
-  Instrument voice,
+  BandVoice voice,
   int sampleRate,
   Map<String, Float64List> cache,
 ) {
@@ -461,7 +512,7 @@ double _segmentPeak(
 Float64List _segmentWindow(
   List<Segment> segments,
   List<int> offsets,
-  Instrument voice,
+  BandVoice voice,
   BandWindow w,
   PreparedBand band,
   Map<String, Float64List> cache,

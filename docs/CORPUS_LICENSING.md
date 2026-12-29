@@ -81,17 +81,14 @@ We classify all content strictly according to these definitions:
     It classifies via `LicensePolicy.classify` rather than matching strings
     itself — that is already the compliance spine, and a second opinion about
     what a licence means is the bug to avoid.
-  - ✅ **WIRED in the Audio Editor (2026-07-26).** `Clip.provenance`
-    (`LicensedWork?`) travels with the clip — `copyWith` keeps it, so an edit
-    can't launder the licence away — and it is **saved in `.cbdaw`**, because an
-    obligation that disappears on reload looks discharged. A stored provenance
-    without a licence is dropped rather than resurrected as licence-free.
-    `DawService.licenseObligations()` reports what the arrangement owes right
-    now (delete the SA clip and the obligation goes with it); the export dialog
-    shows the notice **before** the format chooser and **disables export**
-    outright when `hasProblem` — incompatible copyleft, or NC/unstated material
-    in the mix. Clips the user recorded or generated carry no provenance and owe
-    nothing. +8 wiring tests on top of the 21 rule tests.
+  - **Audio Editor projects.** `Clip.credits` contains every source credited to
+    a clip. The first entry uses the original `provenance` field in a `.cbdaw`
+    project or saved song. Any others go in `additionalCredits`.
+    `Clip.provenance` still returns the first entry for single-source callers.
+    `DawService.licenseObligations()` collects all credits in the arrangement.
+    Stacked takes share their combined credits. Merging audio retains the
+    credits of the unmuted clips in the mix. The export dialog checks
+    `hasProblem` before offering the format chooser.
   - ✅ **Import paths POPULATE it (2026-07-26).** Every route into the Audio
     Editor funnels through `addSampleClip`, so the licence attaches in one
     place: a `SampleClip`'s `license`/`source`/`sourceUrl` become the clip's
@@ -102,29 +99,42 @@ We classify all content strictly according to these definitions:
     sample **disables the export button** (asserted on `onPressed == null`, not
     just on the warning text — a gate that only warns isn't a gate).
     **⇒ For the Audio Editor, the SA-propagation requirement is met.**
-  - ✅ **All three editors gated (2026-07-26)** through one shared mechanism,
-    `lib/shared/music_io/license_gate.dart` → `confirmLicenseObligations()`, so
-    they can't drift into three different answers about the same licence. It
-    returns false when the export must not happen; nothing owed → no dialog at
-    all, because the common case must not grow a click.
-    - **Audio Editor** — full: `Clip.provenance` survives edits + `.cbdaw`
-      save/load, populated at the `addSampleClip` funnel, export refuses on
-      `hasProblem`.
-    - **Tracker** — full for instruments: provenance recorded at the
-      `_addSavedInstrument` funnel and read from the CURRENT pool (remove the
-      instrument, remove the obligation); **all five export paths gated** (audio,
-      MIDI, MusicXML, ABC, module).
-    - **Workshop** — full: gate on `_export`, populated via `noteProvenance()`
-      from the picker.
-    - **The shared picker now carries the licence.** `showMusicPickerWithLicense`
-      returns `({score, provenance})`; the catalog path builds a `LicensedWork`
-      from the item's `declaredLicense` + `composer` + `sourceUrl`, while
-      built-ins and files the user opened themselves return null (they owe
-      nothing). `showMusicPicker` stays as a thin unwrapping wrapper so callers
-      that don't export are unaffected. **All three editors record it**: the
-      Workshop via `noteProvenance`, the DAW onto the created clip, the Tracker
-      into its score-provenance list — so library music is covered as well as
-      library samples/instruments.
+  - **Export checks** use the shared license policy and the confirmation
+    dialog in `lib/shared/music_io/license_gate.dart`. Blocked sources prevent
+    export. An output with no obligations needs no confirmation.
+    - **Audio Editor** checks the credits on the current clips, including
+      scores imported from the Song Book and samples from `addSampleClip`.
+    - **Tracker** keeps imported score credits on the song because pattern
+      edits can mix channels. Its native save and share formats preserve
+      those credits. Advanced Tracker also checks the instruments currently
+      in the pool.
+    - **Tab Workshop** stores credits on each tab document. MIDI and PDF
+      check the active track. Guitar Pro and MusicXML check the whole band.
+    - **Loop Studio** assigns the selected melody's sources to the user
+      track. Song Book imports use the part with the highest mean pitch.
+      Notation checks the engraved parts, audio checks enabled tracks and
+      sharing a code checks every stored track, including muted ones.
+    - **Workshop** keeps each part's credits with its notes through undo,
+      reordering and local copy and paste. Image exports check the active
+      part. Full-score exports check all contributing works. Song Book exports
+      check the chosen part or the full score after format selection.
+    - **Saved arrangements.** `ScoreCredits` uses the same source table for
+      Song Book entries and DAW clips. When parts have different sources,
+      `partCredits` records one row per part in score order. Each row lists
+      zero-based indices into the source table. An empty row represents a
+      part without credits. If the mapping is missing, invalid or has a
+      different number of rows than the score has parts, each part inherits
+      the full source list. This also covers files saved by older releases.
+    - **Shared picker.** `showMusicPickerWithLicense` returns a `PickedMusic`
+      with a score and its `scoreCredits`. Catalog entries supply the declared
+      license, creator, source and URL. The Song Book returns its saved credits.
+      Older display-only credits keep their original text and use an unknown
+      license, which the export dialog blocks. Built-ins and local files
+      supply an empty list. Use the credit-aware picker for editable music.
+    - **Transfers.** The clipboard and shared tune carry credits. Project
+      tracks store the source mapping beside a notation score. Tab, Tracker
+      and Loop Studio store credits inside their native documents. Missing
+      credit fields in older native documents default to an empty list.
   - 📎 Also unified on the way: `SavedInstrument.needsAttribution` was a third
     hand-rolled copy of the rule (`license.contains('by')`), which also fired on
     CC BY-**NC** — material that must be BLOCKED, not merely credited. It now

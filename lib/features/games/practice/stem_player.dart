@@ -12,11 +12,10 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:comet_beat/core/audio/play_along_backing.dart';
 import 'package:comet_beat/core/audio/practice/practice_mix.dart';
 import 'package:comet_beat/core/audio/transcription/separated_stem.dart';
 import 'package:comet_beat/core/services/band_stream_player.dart';
-import 'package:comet_beat/features/games/playalong/play_along_screen.dart'
-    show PlayAlongAudioBacking;
 
 class StemPlayer {
   StemPlayer(List<SeparatedStem> stems, {bool loop = false})
@@ -24,19 +23,21 @@ class StemPlayer {
 
   /// Plays [source] — a loop region or a slowed song is rendered window by
   /// window as it is fed, never whole.
-  StemPlayer.source(this.source, {this.loop = false})
-      : _volumes = List.filled(source.count, 1);
+  StemPlayer.source(this.source, {this.loop = false, BandStreamPlayer? band})
+      : _band = band ?? BandStreamPlayer(),
+        _volumes = List.filled(source.count, 1);
 
   final StemSource source;
 
   /// Repeat the whole buffer seamlessly (a practice loop) instead of ending.
   final bool loop;
-  final BandStreamPlayer _band = BandStreamPlayer();
+  final BandStreamPlayer _band;
   List<double> _volumes;
 
   Timer? _feeder;
   int _fedTo = 0;
   int _startFrame = 0;
+  late int _endFrame = frames;
   final Stopwatch _clock = Stopwatch();
   bool _playing = false;
 
@@ -51,7 +52,7 @@ class StemPlayer {
   /// Where playback is (stopped: where it would resume). Looping, it wraps.
   Duration get position {
     final f = _startFrame + _clock.elapsedMicroseconds * sampleRate ~/ 1000000;
-    final at = loop ? f % frames : math.min(f, frames);
+    final at = loop ? f % frames : math.min(f, _endFrame);
     return Duration(microseconds: at * 1000000 ~/ sampleRate);
   }
 
@@ -63,15 +64,19 @@ class StemPlayer {
     }
   }
 
-  /// Starts at [from] (default: the current position). False when audio
-  /// streaming is unavailable here.
-  Future<bool> play({Duration? from}) async {
+  /// Stream from the current position or [from]. A linear player may stop
+  /// at [until] to keep even its prefetched windows inside a practice loop.
+  Future<bool> play({Duration? from, Duration? until}) async {
+    assert(!loop || until == null);
     await _halt();
+    _endFrame = until == null || loop
+        ? frames
+        : (until.inMicroseconds * sampleRate ~/ 1000000).clamp(0, frames);
     final start = from == null
         ? _startFrame
         : (from.inMicroseconds * sampleRate ~/ 1000000).clamp(0, frames);
     _startFrame = start;
-    if (start >= frames) return false;
+    if (start >= _endFrame) return false;
     _band.onBuffering = (b) => b ? _clock.stop() : _clock.start();
     if (!await _band.start(sampleRate, voices: source.count, stereo: true)) {
       return false;
@@ -93,12 +98,11 @@ class StemPlayer {
     // [_fedTo] and the playhead count frames WITHOUT wrapping; a loop wraps
     // only where the windows are cut.
     final ahead = playhead + (_aheadSeconds * sampleRate).round();
-    final want = loop ? ahead : math.min(frames, ahead);
+    final want = loop ? ahead : math.min(_endFrame, ahead);
     if (want <= _fedTo) {
-      if (!loop && _fedTo >= frames) {
-        _band.end();
+      if (!loop && playhead >= _endFrame) {
         _feeder?.cancel();
-        if (playhead >= frames) _playing = false;
+        _playing = false;
       }
       return;
     }
@@ -110,6 +114,9 @@ class StemPlayer {
       ]);
       _fedTo += chunk;
     }
+    // Signal EOF immediately. A short loop can be shorter than the mixer's
+    // buffering threshold and the 500 ms interval between feeds.
+    if (!loop && _fedTo == _endFrame) _band.end();
   }
 
   /// Stops and remembers the position for the next [play].
@@ -144,8 +151,8 @@ class StemBacking implements PlayAlongAudioBacking {
   final StemPlayer _player;
 
   @override
-  Future<void> start() async {
-    await _player.play(from: Duration.zero);
+  Future<void> start({required Duration from, Duration? until}) async {
+    await _player.play(from: from, until: until);
   }
 
   @override

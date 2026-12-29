@@ -14,7 +14,9 @@
 // handler.
 library;
 
-import 'package:comet_beat/core/audio/loop_engine.dart' show GrooveSpec;
+import 'package:comet_beat/core/audio/fx/fx_spec.dart' show FxSpec;
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show GrooveSpec, loopMasterFxKey;
 
 /// A run of identical loop passes.
 class RecordedRun {
@@ -22,10 +24,12 @@ class RecordedRun {
     required this.spec,
     required this.passes,
     required this.passMs,
+    this.masterFxChain = const [],
   });
 
   /// The mix that played.
   final GrooveSpec spec;
+  final List<FxSpec> masterFxChain;
 
   /// How many times through, back to back.
   final int passes;
@@ -35,8 +39,12 @@ class RecordedRun {
 
   int get durationMs => passes * passMs;
 
-  RecordedRun plusOne() =>
-      RecordedRun(spec: spec, passes: passes + 1, passMs: passMs);
+  RecordedRun plusOne() => RecordedRun(
+        spec: spec,
+        passes: passes + 1,
+        passMs: passMs,
+        masterFxChain: masterFxChain,
+      );
 }
 
 class ArrangementRecorder {
@@ -63,15 +71,27 @@ class ArrangementRecorder {
   void stop() => _recording = false;
 
   /// A pass of [spec], [passMs] long, just finished. Ignored unless recording.
-  void passEnded(GrooveSpec spec, int passMs) {
+  void passEnded(
+    GrooveSpec spec,
+    int passMs, {
+    List<FxSpec> masterFxChain = const [],
+  }) {
     if (!_recording || passMs <= 0) return;
     final last = _runs.isEmpty ? null : _runs.last;
     if (last != null &&
         last.passMs == passMs &&
-        last.spec.cacheKey == spec.cacheKey) {
+        last.spec.cacheKey == spec.cacheKey &&
+        loopMasterFxKey(last.masterFxChain) == loopMasterFxKey(masterFxChain)) {
       _runs[_runs.length - 1] = last.plusOne();
     } else {
-      _runs.add(RecordedRun(spec: spec, passes: 1, passMs: passMs));
+      _runs.add(
+        RecordedRun(
+          spec: spec,
+          passes: 1,
+          passMs: passMs,
+          masterFxChain: List.unmodifiable(masterFxChain),
+        ),
+      );
     }
   }
 }

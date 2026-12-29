@@ -38,6 +38,7 @@ import 'package:comet_beat/core/audio/daw_timeline.dart'
 import 'package:comet_beat/core/audio/fx/fx_chain.dart' show applyFxChain;
 import 'package:comet_beat/core/audio/fx/fx_chain_codec.dart' show parseFxChain;
 import 'package:comet_beat/core/audio/loop_engine.dart' show GrooveSpec;
+import 'package:comet_beat/core/audio/synth.dart' show wavBytesStereo;
 import 'package:comet_beat/core/audio/tracker_song.dart' show TrackerSong;
 import 'package:comet_beat/core/interop/app_mode.dart';
 import 'package:comet_beat/core/project/project.dart';
@@ -82,10 +83,25 @@ class ProjectMixdown {
   /// Whether anything at all was rendered — false for an empty project, a
   /// fully-muted one, or one where nothing could be rendered.
   bool get isSilent => left.isEmpty;
+
+  /// Use exactly the console's clipping and quantisation for editor playback.
+  /// Slice after processing so a seek retains the state of delays and filters.
+  Uint8List toWav({int fromSample = 0}) {
+    final start = fromSample.clamp(0, lengthInSamples);
+    final out = Int16List((lengthInSamples - start) * 2);
+    for (var i = start; i < lengthInSamples; i++) {
+      final j = (i - start) * 2;
+      out[j] = (left[i].clamp(-1.0, 1.0) * 32767).round();
+      out[j + 1] = (right[i].clamp(-1.0, 1.0) * 32767).round();
+    }
+    return wavBytesStereo(out, sampleRate: sampleRate);
+  }
 }
 
 /// Renders [project] to a stereo mix, honouring each track's
-/// [ProjectTrackMix].
+/// [ProjectTrackMix]. Pass [performance] to monitor just that editor's
+/// current playback through its project strip. Other tracks still determine
+/// solo eligibility, but do not feed the buses during isolated playback.
 ///
 /// Solo wins over mute in the usual way: if ANY track is soloed, only soloed
 /// tracks are heard, and a soloed track that is also muted stays silent —
@@ -97,6 +113,7 @@ class ProjectMixdown {
 /// the user set would make the fader a lie.
 ProjectMixdown renderProject(
   Project project, {
+  ProjectPerformance? performance,
   int sampleRate = kDawSampleRate,
 }) {
   final skipped = <SkippedTrack>[];
@@ -105,39 +122,61 @@ ProjectMixdown renderProject(
   final anySolo = project.tracks.any((t) => t.mix.soloed);
 
   for (final track in project.tracks) {
-    if (anySolo && !track.mix.soloed) continue;
-    if (track.mix.muted) continue;
-    if (track.mix.level <= 0) continue;
+    if (performance != null && performance.trackId != track.id) continue;
+    if (!projectTrackAudible(track.mix, anySolo: anySolo)) continue;
+    if (performance != null) {
+      rendered.add((performance._samples(track.mix, sampleRate), track.mix));
+      continue;
+    }
 
     final source = _sourceFor(track);
     if (source == null) {
       skipped.add(SkippedTrack(track.id, _whyNoSound(track)));
       continue;
     }
-    var pcm = source.render(sampleRate);
+    final pcm = source.render(sampleRate);
     if (pcm.isEmpty) continue;
-    // WS-W5: the track's inserts, before level and pan — where an insert sits
-    // on a console strip. No chain, no change: an untouched project renders
-    // exactly as before.
-    if (track.mix.fxChain.isNotEmpty) {
-      pcm = applyFxChain(
-        pcm,
-        parseFxChain(track.mix.fxChain).chain,
-        sampleRate,
-      );
+    rendered.add((_insert(pcm, track.mix, sampleRate), track.mix));
+  }
+  return _sum(rendered, project.buses, sampleRate, skipped);
+}
+
+bool projectTrackAudible(ProjectTrackMix mix, {required bool anySolo}) =>
+    !mix.muted && mix.level > 0 && (!anySolo || mix.soloed);
+
+Float64List _insert(Float64List pcm, ProjectTrackMix mix, int sampleRate) =>
+    mix.fxChain.isEmpty
+        ? pcm
+        : applyFxChain(pcm, parseFxChain(mix.fxChain).chain, sampleRate);
+
+/// One editor playback buffer at the project input. Create a fresh instance
+/// whenever the editor changes the audio. Faders and sends sit after the track
+/// inserts, so changing them can reuse the processed samples.
+class ProjectPerformance {
+  ProjectPerformance(this.trackId, this._pcm);
+
+  final String trackId;
+  final Float64List _pcm;
+  String? _chain;
+  int? _rate;
+  Float64List? _processed;
+
+  Float64List _samples(ProjectTrackMix mix, int sampleRate) {
+    if (_chain != mix.fxChain || _rate != sampleRate) {
+      _processed = _insert(_pcm, mix, sampleRate);
+      _chain = mix.fxChain;
+      _rate = sampleRate;
     }
-    rendered.add((pcm, track.mix));
+    return _processed!;
   }
+}
 
-  if (rendered.isEmpty) {
-    return ProjectMixdown(
-      left: Float64List(0),
-      right: Float64List(0),
-      sampleRate: sampleRate,
-      skipped: skipped,
-    );
-  }
-
+ProjectMixdown _sum(
+  List<(Float64List, ProjectTrackMix)> rendered,
+  List<ProjectBus> buses,
+  int sampleRate,
+  List<SkippedTrack> skipped,
+) {
   var length = 0;
   for (final (pcm, _) in rendered) {
     if (pcm.length > length) length = pcm.length;
@@ -161,7 +200,7 @@ ProjectMixdown renderProject(
   // to the mix at the centre with the same constant-power law as a centred
   // track. No bus, or no sends: nothing is added, so the mixdown is exactly
   // what it was.
-  for (final bus in project.buses) {
+  for (final bus in buses) {
     if (bus.muted || bus.level <= 0) continue;
     Float64List? input;
     for (final (pcm, mix) in rendered) {

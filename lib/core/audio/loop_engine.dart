@@ -21,9 +21,12 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:characters/characters.dart';
 import 'package:comet_beat/core/audio/crisp_dsp/biquad.dart';
 import 'package:comet_beat/core/audio/crisp_dsp/modulated_delay.dart';
 import 'package:comet_beat/core/audio/crisp_dsp/reverb.dart';
+import 'package:comet_beat/core/audio/crisp_dsp/sample_edit.dart'
+    show peakMagnitude;
 import 'package:comet_beat/core/audio/fx/fx_chain.dart';
 import 'package:comet_beat/core/audio/fx/fx_spec.dart';
 import 'package:comet_beat/core/audio/loop_audio_fit.dart';
@@ -31,6 +34,7 @@ import 'package:comet_beat/core/audio/loop_automation.dart';
 import 'package:comet_beat/core/audio/loop_instrument_render.dart'
     show renderCellsWithInstrument;
 import 'package:comet_beat/core/audio/loop_style_recipes.dart';
+import 'package:comet_beat/core/audio/loop_timing.dart';
 import 'package:comet_beat/core/audio/loop_track_length.dart';
 import 'package:comet_beat/core/audio/synth.dart';
 import 'package:comet_beat/core/audio/tracker_engine.dart'
@@ -38,6 +42,9 @@ import 'package:comet_beat/core/audio/tracker_engine.dart'
 import 'package:comet_beat/core/audio/tracker_instrument_codec.dart'
     show instrumentFromJson, instrumentToJson, isSerializableInstrument;
 import 'package:comet_beat/core/audio/wav_io.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
+
+export 'package:comet_beat/core/audio/loop_timing.dart';
 
 /// An optional master send effect on the whole Loop Mixer output.
 enum LoopSend { none, reverb, delay }
@@ -63,52 +70,6 @@ FxSpec? fxForLoopSend(LoopSend send) => switch (send) {
           params: {'delayMs': 300, 'feedback': 0.3, 'mix': 0.28},
         ),
     };
-
-/// The musical clock the patterns render against: [bars] bars of 4/4 on an
-/// eighth-note step grid (2 bars for the free vamp, 4 with a progression).
-/// Supported tempos keep the step length an integral number of ms (and of
-/// samples at 44.1 kHz), so every track's segments sum to exactly the same
-/// sample count and the loop seam stays click-free.
-///
-/// [swing] (0..0.6) delays every off-eighth by that fraction of a step —
-/// even steps lengthen, odd steps shorten, the loop length is unchanged.
-class LoopTiming {
-  const LoopTiming({required this.tempoBpm, this.swing = 0, this.bars = 2});
-
-  final int tempoBpm;
-  final double swing;
-  final int bars;
-
-  static const beatsPerBar = 4;
-
-  /// Steps are eighths: 8 per bar.
-  static const stepsPerBar = beatsPerBar * 2;
-
-  int get totalSteps => stepsPerBar * bars;
-  int get beatMs => 60000 ~/ tempoBpm;
-  int get stepMs => beatMs ~/ 2;
-  int get totalMs => stepMs * totalSteps;
-  int get totalSamples => (totalMs * kSampleRate) ~/ 1000;
-  Duration get loopLength => Duration(milliseconds: totalMs);
-
-  // Snapped to the 10 ms grid: at 44.1 kHz a duration is a whole number of
-  // samples iff its ms value is a multiple of 10 (ms × 44.1), and stepMs
-  // (300/250/400) already is. Keeping the swing offset on the same grid makes
-  // EVERY boundary land on an exact sample — otherwise a swung eighth truncates
-  // up to one sample in renderSegmentsRaw and stems of different patterns drift
-  // apart (measured ≤8 samples), breaking the sample-integrality invariant this
-  // class promises. The ≤5 ms snap of the swing amount is imperceptible.
-  int get _swingMs => (stepMs * swing / 10).round() * 10;
-
-  /// Millisecond onset of [step] (0..[totalSteps] inclusive): odd eighths
-  /// start late by the swing amount. Durations derived from boundary
-  /// differences always sum back to [totalMs], and every boundary is an exact
-  /// sample (see [_swingMs]).
-  int boundaryMs(int step) => step * stepMs + (step.isOdd ? _swingMs : 0);
-}
-
-/// The step length every authored [LoopPattern] fills: the 2-bar vamp grid.
-const kPatternSteps = LoopTiming.stepsPerBar * 2;
 
 /// One melodic pattern cell: [midis] sounding for [steps] eighth-steps
 /// (null or empty = rest). [velocity] is per-note dynamics 0..1 (1 = normal) —
@@ -181,8 +142,8 @@ class MelodicPattern extends LoopPattern {
     DrumKit kit = kDrumKitClean,
   }) {
     assert(
-      cells.fold<int>(0, (sum, c) => sum + c.steps) == kPatternSteps,
-      'pattern must fill the 2-bar grid exactly',
+      cells.fold<int>(0, (sum, c) => sum + c.steps) == timing.totalSteps,
+      'pattern must fill its timing grid exactly',
     );
     return renderCells(cells, instrument, timing, transpose: transpose);
   }
@@ -272,7 +233,7 @@ class AudioPattern extends LoopPattern {
 class DrumRowsPattern extends LoopPattern {
   const DrumRowsPattern(this.rows, {this.velocities});
 
-  /// Each row has [kPatternSteps] entries.
+  /// One entry per eighth note, for the full length of this pattern.
   final Map<Drum, List<bool>> rows;
 
   /// Optional per-hit dynamics 0..1 (1 = normal, lower = ghost), parallel to
@@ -532,6 +493,9 @@ class LoopTrack {
   final List<LoopPattern> variants;
 
   final ChordFollower? chordFollower;
+
+  bool get isPitched =>
+      chordFollower != null || variants.any((v) => v is MelodicPattern);
 }
 
 /// The whole groove as one small serializable value: what's enabled, which
@@ -558,7 +522,10 @@ const kMaxTempoBpm = 240;
 enum GrooveScale { majorPentatonic, minorPentatonic }
 
 class GrooveSpec {
+  final LoopMeter meter;
+
   const GrooveSpec({
+    this.meter = LoopMeter.fourFour,
     this.enabled = const {},
     this.variants = const {},
     this.levels = const {},
@@ -569,6 +536,7 @@ class GrooveSpec {
     this.automation = const {},
     this.extraTracks = const {},
     this.trackNames = const {},
+    this.trackCredits = const {},
     this.tempoBpm = 100,
     this.swing = 0,
     this.progressionId,
@@ -634,10 +602,15 @@ class GrooveSpec {
   /// groove using only the base band tokenises exactly as it did before.
   final Map<String, String> extraTracks;
 
-  /// Player-given names, id → name. Only added tracks are ever renamed (the
-  /// base band is named by the app in the player's language), so this is empty
-  /// for almost every groove.
+  /// Player-given names override localized labels without changing track ids.
   final Map<String, String> trackNames;
+
+  /// Save slots and share codes include muted material too.
+  final Map<String, ScoreCredits> trackCredits;
+
+  ScoreCredits get credits => ScoreCredits.shared(
+        trackCredits.values.expand((credits) => credits.all),
+      );
 
   final int tempoBpm;
   final double swing;
@@ -702,73 +675,185 @@ class GrooveSpec {
   /// intentionally omitted because their source file is not embedded here.
   final Map<String, TrackerInstrument>? trackVoices;
 
-  factory GrooveSpec.fromJson(Map<String, dynamic> json) => GrooveSpec(
-        enabled: {...(json['e'] as List? ?? const []).cast<String>()},
-        variants: {
-          ...(json['v'] as Map? ?? const {})
-              .cast<String, num>()
-              .map((k, v) => MapEntry(k, v.toInt())),
-        },
-        levels: {
-          ...(json['l'] as Map? ?? const {})
-              .cast<String, num>()
-              .map((k, v) => MapEntry(k, v.toDouble())),
-        },
-        pans: {
-          ...(json['pn'] as Map? ?? const {})
-              .cast<String, num>()
-              .map((k, v) => MapEntry(k, v.toDouble().clamp(-1.0, 1.0))),
-        },
-        filters: {
-          ...(json['fl'] as Map? ?? const {})
-              .cast<String, num>()
-              .map((k, v) => MapEntry(k, v.toDouble().clamp(-1.0, 1.0))),
-        },
-        trackSteps: _trackStepsFromJson(json['ts']),
-        trackSwings: {
-          ...(json['tw'] as Map? ?? const {})
-              .cast<String, num>()
-              .map((k, v) => MapEntry(k, v.toDouble().clamp(0.0, 0.6))),
-        },
-        automation: automationFromJson(json['au']),
-        extraTracks: _extraTracksFromJson(json['xt']),
-        trackNames: _trackNamesFromJson(json['xn']),
-        // Untrusted: a hand-edited token must not divide the timing math by 0
-        // (or by a negative). Clamped like `levels`/`swing` already are.
-        tempoBpm: (json['t'] as num? ?? 100)
-            .toInt()
-            .clamp(kMinTempoBpm, kMaxTempoBpm),
-        swing: (json['s'] as num? ?? 0).toDouble(),
-        progressionId: json['p'] as String?,
-        // Untrusted token: wrap the root into 0..11 rather than trust it.
-        key: (((json['k'] as num? ?? 0).toInt() % 12) + 12) % 12,
-        scale: json['sc'] == 'min'
-            ? GrooveScale.minorPentatonic
-            : GrooveScale.majorPentatonic,
-        kitId: json['kt'] as String? ?? 'clean',
-        styleId: json['st'] as String? ?? 'default',
-        // Untrusted: an unknown recipe (a newer build's) falls back to the
-        // style band rather than failing the whole token.
-        recipeId: styleRecipeById(json['rc'] as String?)?.id,
-        recipeSeed: switch (json['rs']) {
-          final num n => n.toInt().clamp(0, kMaxRecipeSeed),
-          _ => 0,
-        },
-        trackPins: _trackPinsFromJson(json['rp']),
-        userCells:
-            json['u'] is Map ? _cellsFromJson((json['u'] as Map)['c']) : null,
-        userInstrument:
-            json['u'] is Map ? (json['u'] as Map)['i'] as String? : null,
-        beatRows: _beatRowsFromJson(json['b']),
-        beatVels: _drumVelsFromJson(json['bv']),
-        trackOverrides: _trackOverridesFromJson(json['o']),
-        drumOverrides: _drumOverridesFromJson(json['dr']),
-        drumOverrideVels: _drumOverrideVelsFromJson(json['drv']),
-        trackVoices: _trackVoicesFromJson(json['iv']),
-      );
+  /// The envelope (token prefix or project kind) must agree with the grid.
+  /// Legacy readers cannot safely interpret a shorter pattern as 4/4.
+  static GrooveSpec? fromEnvelope(
+    Map<dynamic, dynamic> data, {
+    required bool metered,
+  }) {
+    if (data.containsKey('meter') != metered) return null;
+    final spec = GrooveSpec.fromJson(Map<String, dynamic>.from(data));
+    return (spec.meter != LoopMeter.fourFour) == metered ? spec : null;
+  }
+
+  factory GrooveSpec.fromJson(Map<String, dynamic> json) {
+    final meter = json.containsKey('meter')
+        ? LoopMeter.fromSignature(json['meter'])
+        : LoopMeter.fourFour;
+    if (meter == null) throw const FormatException('Unknown groove meter');
+    final width = meter.patternSteps;
+    final spec = GrooveSpec(
+      meter: meter,
+      enabled: {...(json['e'] as List? ?? const []).cast<String>()},
+      variants: {
+        ...(json['v'] as Map? ?? const {})
+            .cast<String, num>()
+            .map((k, v) => MapEntry(k, v.toInt())),
+      },
+      levels: {
+        ...(json['l'] as Map? ?? const {})
+            .cast<String, num>()
+            .map((k, v) => MapEntry(k, v.toDouble())),
+      },
+      pans: {
+        ...(json['pn'] as Map? ?? const {})
+            .cast<String, num>()
+            .map((k, v) => MapEntry(k, v.toDouble().clamp(-1.0, 1.0))),
+      },
+      filters: {
+        ...(json['fl'] as Map? ?? const {})
+            .cast<String, num>()
+            .map((k, v) => MapEntry(k, v.toDouble().clamp(-1.0, 1.0))),
+      },
+      trackSteps: _trackStepsFromJson(json['ts'], width),
+      trackSwings: {
+        ...(json['tw'] as Map? ?? const {})
+            .cast<String, num>()
+            .map((k, v) => MapEntry(k, v.toDouble().clamp(0.0, 0.6))),
+      },
+      automation: automationFromJson(json['au']),
+      extraTracks: _extraTracksFromJson(json['xt']),
+      trackNames: _trackNamesFromJson(json['xn']),
+      trackCredits: {
+        if (json['trackCredits'] case final Map<dynamic, dynamic> entries)
+          for (final entry in entries.entries)
+            if (entry.key is String && entry.value is Map)
+              entry.key as String: ScoreCredits.fromJson(entry.value as Map),
+      },
+      // Untrusted: a hand-edited token must not divide the timing math by 0
+      // (or by a negative). Clamped like `levels`/`swing` already are.
+      tempoBpm:
+          (json['t'] as num? ?? 100).toInt().clamp(kMinTempoBpm, kMaxTempoBpm),
+      swing: (json['s'] as num? ?? 0).toDouble(),
+      progressionId: json['p'] as String?,
+      // Untrusted token: wrap the root into 0..11 rather than trust it.
+      key: (((json['k'] as num? ?? 0).toInt() % 12) + 12) % 12,
+      scale: json['sc'] == 'min'
+          ? GrooveScale.minorPentatonic
+          : GrooveScale.majorPentatonic,
+      kitId: json['kt'] as String? ?? 'clean',
+      styleId: json['st'] as String? ?? 'default',
+      // Untrusted: an unknown recipe (a newer build's) falls back to the
+      // style band rather than failing the whole token.
+      recipeId: styleRecipeById(json['rc'] as String?)?.id,
+      recipeSeed: switch (json['rs']) {
+        final num n => n.toInt().clamp(0, kMaxRecipeSeed),
+        _ => 0,
+      },
+      trackPins: _trackPinsFromJson(json['rp']),
+      userCells: json['u'] is Map
+          ? _cellsFromJson((json['u'] as Map)['c'], width)
+          : null,
+      userInstrument:
+          json['u'] is Map ? (json['u'] as Map)['i'] as String? : null,
+      beatRows: _beatRowsFromJson(json['b'], width),
+      beatVels: _drumVelsFromJson(json['bv']),
+      trackOverrides: _trackOverridesFromJson(json['o'], width),
+      drumOverrides: _drumOverridesFromJson(json['dr'], width),
+      drumOverrideVels: _drumOverrideVelsFromJson(json['drv']),
+      trackVoices: _trackVoicesFromJson(json['iv']),
+    );
+
+    // Keep KU1's tolerant recovery of optional edits. KU2 must never turn
+    // an incompatible edit into an empty track or a different preset.
+    if (meter != LoopMeter.fourFour) {
+      void checkMap(String key, Map<dynamic, dynamic>? decoded) {
+        if (!json.containsKey(key)) return;
+        final raw = json[key];
+        if (raw is! Map || raw.length != (decoded?.length ?? 0)) {
+          throw FormatException('Invalid groove field $key');
+        }
+      }
+
+      if ((json.containsKey('u') && spec.userCells == null) ||
+          (spec.recipeId == null &&
+              (json.containsKey('rc') ||
+                  json.containsKey('rp') ||
+                  json.containsKey('rs'))) ||
+          (spec.recipeId != null &&
+              (json['rs'] is! int || json['rs'] != spec.recipeSeed))) {
+        throw const FormatException('Incompatible groove data');
+      }
+      checkMap('rp', spec.trackPins);
+      checkMap('b', spec.beatRows);
+      checkMap('bv', spec.beatVels);
+      checkMap('o', spec.trackOverrides);
+      checkMap('dr', spec.drumOverrides);
+      checkMap('drv', spec.drumOverrideVels);
+      checkMap('au', spec.automation);
+      for (final entry in spec.automation.entries) {
+        final raw = (json['au'] as Map)[entry.key] as Map;
+        if (raw.length != entry.value.length) {
+          throw const FormatException('Invalid automation');
+        }
+      }
+    }
+    spec._validateGrid();
+    return spec;
+  }
+
+  void _validateGrid() {
+    final recipe = styleRecipeById(recipeId);
+    if ((recipe != null && recipe.meter != meter) ||
+        trackPins.values
+            .any((pin) => styleRecipeById(pin.recipeId)?.meter != meter)) {
+      throw const FormatException('Recipe or pin belongs to another meter');
+    }
+    if (meter == LoopMeter.fourFour) return;
+    final width = meter.patternSteps;
+    bool badCells(List<PatternCell> cells) =>
+        cells.any((c) => c.steps <= 0) ||
+        cells.fold<int>(0, (n, cell) => n + cell.steps) != width;
+    if (styleId != 'default' ||
+        (recipeId != null && recipe == null) ||
+        (recipe == null && trackPins.isNotEmpty) ||
+        (userCells != null && badCells(userCells!)) ||
+        (trackOverrides?.values.any(badCells) ?? false) ||
+        trackSteps.values.any((n) => n > width || !isLoopTrackLength(n))) {
+      throw const FormatException('Incompatible groove grid');
+    }
+
+    void checkDrums(
+      Map<Drum, List<bool>>? rows,
+      Map<Drum, List<double>>? velocities,
+    ) {
+      if ((rows?.values.any((row) => row.length != width) ?? false) ||
+          (velocities?.entries.any(
+                (e) => rows?[e.key] == null || e.value.length != width,
+              ) ??
+              false)) {
+        throw const FormatException('Incompatible drum grid');
+      }
+    }
+
+    checkDrums(beatRows, beatVels);
+    for (final id in {...?drumOverrides?.keys, ...?drumOverrideVels?.keys}) {
+      checkDrums(drumOverrides?[id], drumOverrideVels?[id]);
+    }
+    for (final lanes in automation.values) {
+      for (final lane in lanes.values) {
+        if (lane.values.isEmpty ||
+            lane.values.length > width * 2 ||
+            lane.values.any((v) => !v.isFinite)) {
+          throw const FormatException('Invalid automation lane');
+        }
+      }
+    }
+  }
 
   /// Compact json (defaults omitted) — the share token payload.
   Map<String, dynamic> toJson() => {
+        if (meter != LoopMeter.fourFour) 'meter': meter.signature,
         'e': enabled.toList()..sort(),
         if (variants.values.any((v) => v != 0))
           'v': {
@@ -795,10 +880,10 @@ class GrooveSpec {
               if (e.value != 0.0)
                 e.key: double.parse(e.value.toStringAsFixed(2)),
           },
-        if (trackSteps.values.any((s) => s != kPatternSteps))
+        if (trackSteps.values.any((s) => s != meter.patternSteps))
           'ts': {
             for (final id in trackSteps.keys.toList()..sort())
-              if (trackSteps[id] != kPatternSteps) id: trackSteps[id],
+              if (trackSteps[id] != meter.patternSteps) id: trackSteps[id],
           },
         if (trackSwings.isNotEmpty)
           'tw': {
@@ -815,6 +900,11 @@ class GrooveSpec {
           'xt': {
             for (final id in extraTracks.keys.toList()..sort())
               id: extraTracks[id],
+          },
+        if (trackCredits.isNotEmpty)
+          'trackCredits': {
+            for (final id in trackCredits.keys.toList()..sort())
+              id: trackCredits[id]!.toJson(),
           },
         if (trackNames.isNotEmpty)
           'xn': {
@@ -892,7 +982,7 @@ List<dynamic> _cellsToJson(List<PatternCell> cells) => [
 
 /// Parses cells from token json; null on any structural violation (foreign
 /// tokens must never crash or smuggle absurd data in).
-List<PatternCell>? _cellsFromJson(dynamic json) {
+List<PatternCell>? _cellsFromJson(dynamic json, int width) {
   if (json is! List) return null;
   final cells = <PatternCell>[];
   var total = 0;
@@ -918,17 +1008,20 @@ List<PatternCell>? _cellsFromJson(dynamic json) {
     cells.add(PatternCell(midis: midis, steps: steps, velocity: velocity));
     total += steps;
   }
-  return total == kPatternSteps ? cells : null;
+  return total == width ? cells : null;
 }
 
 /// Parses built-in track overrides; malformed individual entries are ignored
 /// so a damaged optional edit cannot invalidate an otherwise usable token.
-Map<String, List<PatternCell>>? _trackOverridesFromJson(dynamic json) {
+Map<String, List<PatternCell>>? _trackOverridesFromJson(
+  dynamic json,
+  int width,
+) {
   if (json is! Map) return null;
   final overrides = <String, List<PatternCell>>{};
   for (final MapEntry(:key, :value) in json.entries) {
     if (key is! String || key.isEmpty) continue;
-    final cells = _cellsFromJson(value);
+    final cells = _cellsFromJson(value, width);
     if (cells != null) overrides[key] = cells;
   }
   return overrides.isEmpty ? null : overrides;
@@ -936,19 +1029,26 @@ Map<String, List<PatternCell>>? _trackOverridesFromJson(dynamic json) {
 
 /// Parses per-track pattern lengths.
 ///
-/// A length outside [kLoopTrackLengths] is DROPPED rather than clamped: the
-/// allowed set is what bounds the render buffer (every entry divides 48, so the
-/// loop never has to span more than 6 bars), and quietly rounding a pasted 5 to
-/// 4 would be a lie about what is playing. [LoopEngine.setTrackSteps] refuses
-/// the same values for the same reason.
-Map<String, int> _trackStepsFromJson(dynamic json) {
-  if (json is! Map) return const {};
+/// Only lengths in [kLoopTrackLengths] up to the pattern width keep the
+/// rendered loop bounded. KU1 drops invalid lengths. KU2 rejects the token.
+Map<String, int> _trackStepsFromJson(dynamic json, int width) {
+  if (json == null) return const {};
+  if (json is! Map) {
+    if (width != kPatternSteps) {
+      throw const FormatException('Invalid track lengths');
+    }
+    return const {};
+  }
   final out = <String, int>{};
   for (final MapEntry(:key, :value) in json.entries) {
     if (key is! String || key.isEmpty) continue;
+    if (width != kPatternSteps &&
+        (value is! int || value > width || !isLoopTrackLength(value))) {
+      throw const FormatException('Invalid track length');
+    }
     if (value is! num) continue;
     final steps = value.toInt();
-    if (steps != kPatternSteps && isLoopTrackLength(steps)) out[key] = steps;
+    if (steps != width && isLoopTrackLength(steps)) out[key] = steps;
   }
   return out;
 }
@@ -993,7 +1093,10 @@ Map<String, String> _trackNamesFromJson(dynamic json) {
     if (key is! String || key.isEmpty || key.length > 64) continue;
     if (value is! String) continue;
     final name = value.trim();
-    if (name.isEmpty || name.length > 40) continue;
+    if (name.isEmpty ||
+        name.characters.length > LoopEngine.maxTrackNameLength) {
+      continue;
+    }
     out[key] = name;
   }
   return out;
@@ -1060,12 +1163,12 @@ Map<String, Map<Drum, List<double>>>? _drumOverrideVelsFromJson(dynamic json) {
 }
 
 /// Parses beat rows from token json; null on any structural violation.
-Map<Drum, List<bool>>? _beatRowsFromJson(dynamic json) {
+Map<Drum, List<bool>>? _beatRowsFromJson(dynamic json, int width) {
   if (json is! Map) return null;
   final rows = <Drum, List<bool>>{};
   for (final MapEntry(:key, :value) in json.entries) {
     final drum = Drum.values.asNameMap()[key];
-    if (drum == null || value is! String || value.length != kPatternSteps) {
+    if (drum == null || value is! String || value.length != width) {
       return null;
     }
     rows[drum] = stepRow(value);
@@ -1075,34 +1178,40 @@ Map<Drum, List<bool>>? _beatRowsFromJson(dynamic json) {
 
 /// Per-track drum overrides from token json (id → {drum: stepString}); null on
 /// any structural violation (a foreign token must never crash or smuggle data).
-Map<String, Map<Drum, List<bool>>>? _drumOverridesFromJson(dynamic json) {
+Map<String, Map<Drum, List<bool>>>? _drumOverridesFromJson(
+  dynamic json,
+  int width,
+) {
   if (json is! Map) return null;
   final out = <String, Map<Drum, List<bool>>>{};
   for (final MapEntry(:key, :value) in json.entries) {
     if (key is! String) return null;
-    final rows = _beatRowsFromJson(value);
+    final rows = _beatRowsFromJson(value, width);
     if (rows != null) out[key] = rows;
   }
   return out.isEmpty ? null : out;
 }
 
-/// Groove share token: `KU1.` + url-safe base64 of the spec's compact json.
+/// Groove share token: `KU1.` (4/4) or `KU2.` (explicit meter) + url-safe base64 of the spec's compact json.
 /// Small enough to paste into any chat, fully serverless (matches the app's
 /// everything-on-device stance).
-String encodeGrooveToken(GrooveSpec spec) =>
-    'KU1.${base64UrlEncode(utf8.encode(jsonEncode(spec.toJson())))}';
+String encodeGrooveToken(GrooveSpec spec) {
+  final prefix = spec.meter == LoopMeter.fourFour ? 'KU1.' : 'KU2.';
+  return '$prefix${base64UrlEncode(utf8.encode(jsonEncode(spec.toJson())))}';
+}
 
 /// Parses a share token back to a [GrooveSpec]; null for anything invalid
 /// (wrong prefix, broken base64/json) — never throws on foreign input.
 GrooveSpec? decodeGrooveToken(String token) {
   final trimmed = token.trim();
-  if (!trimmed.startsWith('KU1.')) return null;
+  final metered = trimmed.startsWith('KU2.');
+  if (!metered && !trimmed.startsWith('KU1.')) return null;
   try {
     final json = jsonDecode(
       utf8.decode(base64Url.decode(base64Url.normalize(trimmed.substring(4)))),
     );
     if (json is! Map<String, dynamic>) return null;
-    return GrooveSpec.fromJson(json);
+    return GrooveSpec.fromEnvelope(json, metered: metered);
   } catch (_) {
     return null;
   }
@@ -1660,6 +1769,29 @@ final List<LoopTrack> _chillTracks = [
   ),
 ];
 
+/// Master inserts are saved alongside the groove on the timeline. They
+/// stay outside the share token and must still distinguish cached audio,
+/// undo states and consecutive recorded passes.
+String loopMasterFxKey(List<FxSpec> chain) =>
+    chain.isEmpty ? '' : jsonEncode([for (final fx in chain) fx.toJson()]);
+
+/// Undo keeps references to the original tracks, including session-only PCM.
+/// Saving or sharing still uses [LoopEngine.spec] without those recordings.
+class LoopSnapshot {
+  LoopSnapshot._(
+    this.spec,
+    this._extras,
+    this._voices,
+    this.masterFxChain,
+  );
+
+  final List<FxSpec> masterFxChain;
+
+  final GrooveSpec spec;
+  final List<LoopTrack> _extras;
+  final Map<String, TrackerInstrument> _voices;
+}
+
 /// A section/scene snapshot for the arrangement grid (§G-1): just which layers
 /// are on and their variants, so tapping a scene relaunches that whole layer
 /// set at once.
@@ -1715,26 +1847,69 @@ final DrumRowsPattern kDrumFillPattern = DrumRowsPattern({
   Drum.hat: stepRow('.x.x.x.x.x.x....'),
 });
 
+final _waltzFill = DrumRowsPattern({
+  Drum.kick: stepRow('x.....x.....'),
+  Drum.snare: stepRow('..x.x...xxxx'),
+  Drum.hat: stepRow('x.x.x.x.....'),
+});
+
+final _jigFill = DrumRowsPattern({
+  Drum.kick: stepRow('x.....x..x..'),
+  Drum.snare: stepRow('...x...xxxxx'),
+  Drum.hat: stepRow('x..x..x.....'),
+});
+
 /// How a live note relates to the groove's harmony (jam mode feedback).
 enum JamFit { chordTone, scaleTone, outside }
 
 /// Holds the groove state and renders the current spec to a loopable WAV.
 class LoopEngine {
-  LoopEngine({List<LoopTrack>? tracks, int tempoBpm = 100})
-      : _baseTracks = tracks ?? kLoopMixerTracks,
+  LoopEngine({
+    List<LoopTrack>? tracks,
+    int tempoBpm = 100,
+    LoopMeter meter = LoopMeter.fourFour,
+  })  : _meter = meter,
+        _baseTracks = tracks ?? kLoopMixerTracks,
         // The field initializer bypasses the clamping setter, so clamp here too.
         _tempoBpm = tempoBpm < kMinTempoBpm
             ? kMinTempoBpm
-            : (tempoBpm > kMaxTempoBpm ? kMaxTempoBpm : tempoBpm);
+            : (tempoBpm > kMaxTempoBpm ? kMaxTempoBpm : tempoBpm) {
+    if (tracks == null && meter != LoopMeter.fourFour) {
+      _baseTracks = _blankTracks();
+    }
+  }
 
   /// The sung layer's track id.
   static const userTrackId = 'voice';
+  static const _voiceCopyPrefix = 'voice:';
 
   /// The beatboxed layer's track id.
   static const beatTrackId = 'beat';
 
   List<LoopTrack> _baseTracks;
   String _styleId = 'default';
+  LoopMeter _meter;
+  LoopMeter get meter => _meter;
+  int get patternSteps => meter.patternSteps;
+
+  // New meters start with silent roles. Playing a 4/4 preset here would
+  // silently displace notes when the bar length changes.
+  List<LoopTrack> _blankTracks() => [
+        for (final role in kLoopMixerTracks)
+          LoopTrack(
+            id: role.id,
+            gain: role.gain,
+            variants: [
+              if (role.variants.first case final MelodicPattern tune)
+                MelodicPattern(tune.instrument, _emptyPattern.cells)
+              else
+                DrumRowsPattern(
+                  {Drum.kick: List<bool>.filled(patternSteps, false)},
+                ),
+            ],
+          ),
+      ];
+
   LoopTrack? _userTrack;
   LoopTrack? _userBeatTrack;
 
@@ -1754,6 +1929,7 @@ class LoopEngine {
   /// the override and restores the preset — see [clearTrackCells].
   void setTrackCells(String id, List<PatternCell> cells) {
     if (cells.isEmpty) {
+      _trackCredits.remove(id);
       _cellOverrides.remove(id);
     } else {
       _cellOverrides[id] = List.of(cells);
@@ -1762,7 +1938,10 @@ class LoopEngine {
   }
 
   void clearTrackCells(String id) {
-    if (_cellOverrides.remove(id) != null) _clearRenderCaches();
+    if (_cellOverrides.remove(id) != null) {
+      _trackCredits.remove(id);
+      _clearRenderCaches();
+    }
   }
 
   /// Per-track DRUM-row overrides: when set, a built-in drum stem (e.g. the
@@ -1805,6 +1984,7 @@ class LoopEngine {
   /// toward the flavour; enabled/variant/level state carries across (same ids).
   String get styleId => _styleId;
   set styleId(String id) {
+    if (meter != LoopMeter.fourFour) return;
     final style = grooveStyleById(id);
     // Picking a hand-authored style while a generated one plays must swap the
     // band back even when the style id itself is unchanged.
@@ -1846,7 +2026,12 @@ class LoopEngine {
     bool bias = true,
   }) {
     final recipe = styleRecipeById(recipeId);
-    if (recipe == null) return false;
+    if (recipe == null ||
+        recipe.meter != meter ||
+        pins.values
+            .any((pin) => styleRecipeById(pin.recipeId)?.meter != meter)) {
+      return false;
+    }
     _recipeId = recipe.id;
     _recipeSeed = seed.clamp(0, kMaxRecipeSeed);
     _trackPins
@@ -1888,6 +2073,7 @@ class LoopEngine {
   /// and their variant. Everything else — including old per-track pins — is
   /// fresh.
   void rollGroove(String recipeId, int seed) {
+    if (styleRecipeById(recipeId)?.meter != meter) return;
     final keep = <String, RecipePin>{
       for (final id in lockedTracks)
         if (effectivePin(id) case final pin?) id: pin,
@@ -1958,10 +2144,10 @@ class LoopEngine {
 
   /// What an empty track plays: one rest filling the grid. It renders silence,
   /// which is what makes the FIRST note drawn into it audible on its own.
-  static const _emptyPattern = MelodicPattern(
-    emptyTrackInstrument,
-    [PatternCell(steps: kPatternSteps)],
-  );
+  MelodicPattern get _emptyPattern => MelodicPattern(
+        emptyTrackInstrument,
+        [PatternCell(steps: patternSteps)],
+      );
 
   /// Whether [id] is a copy, and so may be removed again.
   bool isExtraTrack(String id) => _extraTracks.any((t) => t.id == id);
@@ -1975,27 +2161,47 @@ class LoopEngine {
 
   /// Player-given track names, id → name. Empty for a groove nobody renamed.
   final Map<String, String> _trackNames = {};
+  final Map<String, ScoreCredits> _trackCredits = {};
+
+  ScoreCredits creditsFor(String id) =>
+      _trackCredits[id] ?? const ScoreCredits.empty();
+
+  ScoreCredits creditsForParts(Iterable<String> ids) =>
+      ScoreCredits.byPart(ids.map((id) => creditsFor(id).all));
+
+  void _setCredits(String id, ScoreCredits credits) {
+    if (credits.all.isEmpty) {
+      _trackCredits.remove(id);
+    } else {
+      _trackCredits[id] = credits;
+    }
+  }
 
   /// [id]'s player-given name, or null when it still uses the app's own.
   String? trackName(String id) => _trackNames[id];
 
+  static const maxTrackNameLength = 40;
+
   /// Names [id], or clears the name with null / blank. A name is trimmed and
   /// capped at 40 characters — the label it lands in is one line on a chip.
   void setTrackName(String id, String? name) {
+    if (!tracks.any((t) => t.id == id)) return;
     final trimmed = name?.trim() ?? '';
     if (trimmed.isEmpty) {
       _trackNames.remove(id);
     } else {
       _trackNames[id] =
-          trimmed.length > 40 ? trimmed.substring(0, 40) : trimmed;
+          trimmed.characters.take(maxTrackNameLength).toString().trimRight();
     }
   }
 
   /// An id like `bass-2` that nothing is using yet.
   String _freeTrackId(String from) {
+    // Keep repeated copies within the token's 64-character id budget.
     final taken = {for (final t in tracks) t.id};
     for (var n = 2;; n++) {
-      if (!taken.contains('$from-$n')) return '$from-$n';
+      final id = '$from-$n'.length <= 64 ? '$from-$n' : 'track-$n';
+      if (!taken.contains(id)) return id;
     }
   }
 
@@ -2014,18 +2220,41 @@ class LoopEngine {
     if (source == null) return null;
     final copy = _freeTrackId(id);
 
+    // A recorded/imported tune has no permanent preset. Give the copy a
+    // silent base in the same instrument and save its notes as an override,
+    // so clearing or replacing the original cannot change the saved copy.
+    final tune =
+        id == userTrackId ? source.variants.first as MelodicPattern : null;
     _extraTracks.add(
       LoopTrack(
         id: copy,
         gain: source.gain,
-        variants: source.variants,
+        variants: tune == null
+            ? source.variants
+            : [MelodicPattern(tune.instrument, _emptyPattern.cells)],
         chordFollower: source.chordFollower,
       ),
     );
 
     // A copy of a copy still records the ROLE, not the copy it came from, so a
     // restored groove rebuilds it from a pattern set that will still exist.
-    _extraRoles[copy] = _extraRoles[id] ?? id;
+    _extraRoles[copy] = tune == null
+        ? _extraRoles[id] ?? id
+        : '$_voiceCopyPrefix${tune.instrument.name}';
+    _setCredits(copy, creditsFor(id));
+    final name = trackName(id);
+    if (name != null) {
+      final taken = _trackNames.values.toSet();
+      for (var n = 2;; n++) {
+        final suffix = ' $n';
+        final stem = name.characters.take(maxTrackNameLength - suffix.length);
+        final candidate = stem.toString().trimRight() + suffix;
+        if (!taken.contains(candidate)) {
+          _trackNames[copy] = candidate;
+          break;
+        }
+      }
+    }
 
     levels[copy] = levels[id] ?? 1.0;
     pans[copy] = pans[id] ?? 0.0;
@@ -2037,10 +2266,13 @@ class LoopEngine {
     if (lanes != null) {
       _automation[copy] = <AutomationParam, AutomationLane>{...lanes};
     }
-    final cells = _cellOverrides[id];
+    final cells = _cellOverrides[id] ?? tune?.cells;
     if (cells != null) _cellOverrides[copy] = List<PatternCell>.of(cells);
-    final drums = _drumOverrides[id];
+    final drums =
+        _drumOverrides[id] ?? (id == beatTrackId ? userBeatPattern : null);
     if (drums != null) _drumOverrides[copy] = drums;
+    // The captured layer might no longer exist when this copy is loaded.
+    if (id == beatTrackId) _extraRoles[copy] = 'drums';
     final voice = _trackVoices[id];
     if (voice != null) _trackVoices[copy] = voice;
 
@@ -2168,7 +2400,7 @@ class LoopEngine {
       LoopTrack(
         id: id,
         gain: 0.5,
-        variants: const [_emptyPattern],
+        variants: [_emptyPattern],
       ),
     );
     _extraRoles[id] = emptyTrackRole;
@@ -2183,7 +2415,13 @@ class LoopEngine {
     if (!isExtraTrack(id)) return false;
     _extraTracks.removeWhere((t) => t.id == id);
     _extraRoles.remove(id);
+    _clearTrackSettings(id);
+    return true;
+  }
+
+  void _clearTrackSettings(String id) {
     _trackNames.remove(id);
+    _trackCredits.remove(id);
     enabled.remove(id);
     levels.remove(id);
     pans.remove(id);
@@ -2196,7 +2434,6 @@ class LoopEngine {
     _drumOverrides.remove(id);
     _trackVoices.remove(id);
     _clearRenderCaches();
-    return true;
   }
 
   /// Installs (or replaces) the beatboxed layer from a captured pattern
@@ -2212,8 +2449,7 @@ class LoopEngine {
 
   void clearUserBeatTrack() {
     _userBeatTrack = null;
-    enabled.remove(beatTrackId);
-    _clearRenderCaches();
+    _clearTrackSettings(beatTrackId);
   }
 
   /// The user beat track's pattern, if one is installed — so a caller can share
@@ -2233,7 +2469,9 @@ class LoopEngine {
   void setUserTrack(
     List<PatternCell> cells, {
     Instrument instrument = Instrument.flute,
+    ScoreCredits credits = const ScoreCredits.empty(),
   }) {
+    _setCredits(userTrackId, credits);
     _userTrack = LoopTrack(
       id: userTrackId,
       gain: 0.5,
@@ -2244,8 +2482,7 @@ class LoopEngine {
 
   void clearUserTrack() {
     _userTrack = null;
-    enabled.remove(userTrackId);
-    _clearRenderCaches();
+    _clearTrackSettings(userTrackId);
   }
 
   final Set<String> enabled = {};
@@ -2292,7 +2529,7 @@ class LoopEngine {
   double _swing = 0;
   double get swing => _swing;
   set swing(double value) {
-    final clamped = value.clamp(0.0, 0.6);
+    final clamped = meter == LoopMeter.sixEight ? 0.0 : value.clamp(0.0, 0.6);
     if (clamped == _swing) return;
     _swing = clamped;
     _clearRenderCaches();
@@ -2549,6 +2786,7 @@ class LoopEngine {
 
   /// Sets [id]'s swing, or clears it back to the global value with null.
   void setTrackSwing(String id, double? value) {
+    if (meter == LoopMeter.sixEight) return;
     if (value == null) {
       if (_trackSwing.remove(id) == null) return;
     } else {
@@ -2572,6 +2810,7 @@ class LoopEngine {
     if (own == _swing) return timing;
     return LoopTiming(
       tempoBpm: _tempoBpm,
+      meter: meter,
       swing: own,
       bars: timing.bars,
     );
@@ -2584,15 +2823,15 @@ class LoopEngine {
   final Map<String, int> _trackSteps = {};
 
   /// [id]'s loop length in steps, or the full grid.
-  int trackSteps(String id) => _trackSteps[id] ?? kPatternSteps;
+  int trackSteps(String id) => _trackSteps[id] ?? patternSteps;
 
   /// Sets [id]'s loop length. A value outside [kLoopTrackLengths] is refused
   /// rather than clamped: the allowed set is what bounds the render buffer, and
   /// quietly rounding 5 to 4 would be a lie about what is playing.
   bool setTrackSteps(String id, int steps) {
-    if (!isLoopTrackLength(steps)) return false;
+    if (steps > patternSteps || !isLoopTrackLength(steps)) return false;
     if (trackSteps(id) == steps) return true;
-    if (steps == kPatternSteps) {
+    if (steps == patternSteps) {
       _trackSteps.remove(id);
     } else {
       _trackSteps[id] = steps;
@@ -2604,20 +2843,20 @@ class LoopEngine {
   /// Steps the loop must span for every track length to land whole — see
   /// [loopRenderSteps]. With no shortened track this is the 2-bar grid, so an
   /// ordinary groove is unchanged.
-  int get _loopSteps => loopRenderSteps(kPatternSteps, _trackSteps.values);
+  int get _loopSteps => loopRenderSteps(patternSteps, _trackSteps.values);
 
   /// [cells] cut to this track's length and repeated across the loop.
   /// Returns the input untouched when nothing is shortened.
   List<PatternCell> _fitCells(String id, List<PatternCell> cells) {
     final len = trackSteps(id);
-    if (len == kPatternSteps && _loopSteps == kPatternSteps) return cells;
+    if (len == patternSteps && _loopSteps == patternSteps) return cells;
     return tileCellsTo(takeSteps(cells, len), _loopSteps);
   }
 
   /// The drum-row equivalent of [_fitCells].
   DrumRowsPattern _fitRows(String id, DrumRowsPattern pattern) {
     final len = trackSteps(id);
-    if (len == kPatternSteps && _loopSteps == kPatternSteps) return pattern;
+    if (len == patternSteps && _loopSteps == patternSteps) return pattern;
     final vels = pattern.velocities;
     return DrumRowsPattern(
       {
@@ -2634,18 +2873,20 @@ class LoopEngine {
   }
 
   LoopTiming get timing => LoopTiming(
+        meter: meter,
         tempoBpm: _tempoBpm,
         swing: _swing,
         // Polymeter lengthens the rendered loop so a short track is never cut
         // off at the seam. Under a progression the loop is the progression's,
         // and per-track lengths do not apply (yet).
         bars: _progression == null
-            ? _loopSteps ~/ LoopTiming.stepsPerBar
+            ? _loopSteps ~/ meter.stepsPerBar
             : _progression!.degrees.length,
       );
 
   /// The 2-bar grid authored patterns render on (tiled in progression mode).
-  LoopTiming get _vampTiming => LoopTiming(tempoBpm: _tempoBpm, swing: _swing);
+  LoopTiming get _vampTiming =>
+      LoopTiming(meter: meter, tempoBpm: _tempoBpm, swing: _swing);
 
   /// The ids of tracks that cannot be serialised at all.
   ///
@@ -2691,6 +2932,7 @@ class LoopEngine {
   }
 
   GrooveSpec _specWithout(Set<String> skip) => GrooveSpec(
+        meter: meter,
         enabled: {
           for (final id in enabled)
             if (!skip.contains(id)) id,
@@ -2729,6 +2971,10 @@ class LoopEngine {
         },
         extraTracks: {
           for (final e in _extraRoles.entries)
+            if (!skip.contains(e.key)) e.key: e.value,
+        },
+        trackCredits: {
+          for (final e in _trackCredits.entries)
             if (!skip.contains(e.key)) e.key: e.value,
         },
         trackNames: {
@@ -2778,8 +3024,37 @@ class LoopEngine {
         },
       );
 
-  /// Restores a snapshot (unknown track ids are dropped defensively).
-  void applySpec(GrooveSpec next) {
+  LoopSnapshot snapshot() => LoopSnapshot._(
+        _specWithout(const {}),
+        List.of(_extraTracks),
+        Map.of(_trackVoices),
+        List.unmodifiable(masterFxChain),
+      );
+
+  void restoreSnapshot(LoopSnapshot snapshot) {
+    _applySpec(snapshot.spec, snapshot: snapshot);
+    masterFxChain = List.of(snapshot.masterFxChain);
+  }
+
+  /// Restores a saved groove, dropping unknown track ids.
+  void applySpec(GrooveSpec next) => _applySpec(next);
+
+  void _applySpec(GrooveSpec next, {LoopSnapshot? snapshot}) {
+    next._validateGrid();
+    // Loading an authored grid over a generated one must remove the old
+    // band even if the two grooves share a meter.
+    if (next.meter != meter ||
+        (meter != LoopMeter.fourFour &&
+            _recipeId != null &&
+            next.recipeId == null)) {
+      _meter = next.meter;
+      _styleId = 'default';
+      _recipeId = null;
+      _trackPins.clear();
+      _baseTracks =
+          meter == LoopMeter.fourFour ? kLoopMixerTracks : _blankTracks();
+      _clearRenderCaches();
+    }
     // Select the style FIRST (swaps the pattern set + applies its tempo/swing/
     // kit/scale bias); the explicit fields below then override that bias, so a
     // saved groove restores its exact tempo/kit/etc. rather than the default.
@@ -2817,36 +3092,19 @@ class LoopEngine {
     // is gone, and its settings go with it.
     _extraTracks.clear();
     _extraRoles.clear();
-    for (final id in next.extraTracks.keys.toList()..sort()) {
-      final role = next.extraTracks[id]!;
-      if (id.isEmpty || _baseTracks.any((t) => t.id == id)) continue;
-      if (role == emptyTrackRole) {
-        _extraTracks.add(
-          LoopTrack(
-            id: id,
-            gain: 0.5,
-            variants: const [_emptyPattern],
-          ),
-        );
-        _extraRoles[id] = emptyTrackRole;
-        continue;
-      }
-      final source = _baseTracks.where((t) => t.id == role).firstOrNull ??
-          (role == userTrackId ? _userTrack : null) ??
-          (role == beatTrackId ? _userBeatTrack : null);
-      if (source == null) continue;
-      _extraTracks.add(
-        LoopTrack(
-          id: id,
-          gain: source.gain,
-          variants: source.variants,
-          chordFollower: source.chordFollower,
-        ),
-      );
-      _extraRoles[id] = role;
+    if (snapshot != null) {
+      _extraTracks.addAll(snapshot._extras);
+      _extraRoles.addAll(next.extraTracks);
+    } else {
+      _restoreExtraTracks(next);
     }
+    _clearRenderCaches();
 
     final known = tracks.map((t) => t.id).toSet();
+    _trackCredits.clear();
+    for (final entry in next.trackCredits.entries) {
+      if (known.contains(entry.key)) _setCredits(entry.key, entry.value);
+    }
     _trackNames
       ..clear()
       ..addAll({
@@ -2883,7 +3141,8 @@ class LoopEngine {
     _trackVoices
       ..clear()
       ..addAll({
-        for (final entry in next.trackVoices?.entries ??
+        for (final entry in snapshot?._voices.entries ??
+            next.trackVoices?.entries ??
             const <MapEntry<String, TrackerInstrument>>[])
           if (known.contains(entry.key) && entry.key != beatTrackId)
             entry.key: entry.value,
@@ -2925,15 +3184,16 @@ class LoopEngine {
       ..addAll({
         for (final e in next.trackSteps.entries)
           if (known.contains(e.key) &&
-              e.value != kPatternSteps &&
+              e.value < patternSteps &&
               isLoopTrackLength(e.value))
             e.key: e.value,
       });
     _trackSwing
       ..clear()
       ..addAll({
-        for (final e in next.trackSwings.entries)
-          if (known.contains(e.key)) e.key: e.value.clamp(0.0, 0.6),
+        if (meter != LoopMeter.sixEight)
+          for (final e in next.trackSwings.entries)
+            if (known.contains(e.key)) e.key: e.value.clamp(0.0, 0.6),
       });
     _automation
       ..clear()
@@ -2952,6 +3212,48 @@ class LoopEngine {
       if (p.id == next.progressionId) found = p;
     }
     progression = found;
+  }
+
+  void _restoreExtraTracks(GrooveSpec next) {
+    for (final id in next.extraTracks.keys.toList()..sort()) {
+      final role = next.extraTracks[id]!;
+      if (id.isEmpty ||
+          id == userTrackId ||
+          id == beatTrackId ||
+          _baseTracks.any((t) => t.id == id)) {
+        continue;
+      }
+      final copiedVoice = role.startsWith(_voiceCopyPrefix)
+          ? Instrument.values
+              .asNameMap()[role.substring(_voiceCopyPrefix.length)]
+          : null;
+      if (role == emptyTrackRole || copiedVoice != null) {
+        _extraTracks.add(
+          LoopTrack(
+            id: id,
+            gain: 0.5,
+            variants: copiedVoice == null
+                ? [_emptyPattern]
+                : [MelodicPattern(copiedVoice, _emptyPattern.cells)],
+          ),
+        );
+        _extraRoles[id] = role;
+        continue;
+      }
+      final source = _baseTracks.where((t) => t.id == role).firstOrNull ??
+          (role == userTrackId ? _userTrack : null) ??
+          (role == beatTrackId ? _userBeatTrack : null);
+      if (source == null) continue;
+      _extraTracks.add(
+        LoopTrack(
+          id: id,
+          gain: source.gain,
+          variants: source.variants,
+          chordFollower: source.chordFollower,
+        ),
+      );
+      _extraRoles[id] = role;
+    }
   }
 
   // Rendered stems per (track, variant) at the current tempo/swing, and
@@ -3158,20 +3460,23 @@ class LoopEngine {
     final sections = <({Float64List left, Float64List? right})>[];
     var total = 0;
     var stereo = false;
-    for (var s = 0; s < scenes.length; s++) {
-      final scene = scenes[s];
-      applyScene(scene);
-      final section = wavToChannels(readWavPcm16(renderLoop()));
-      if (section.right != null) stereo = true;
-      final passes = (repeats != null && s < repeats.length)
-          ? (repeats[s] < 1 ? 1 : repeats[s])
-          : loopsPerScene;
-      for (var i = 0; i < passes; i++) {
-        sections.add(section);
-        total += section.left.length;
+    try {
+      for (var s = 0; s < scenes.length; s++) {
+        final scene = scenes[s];
+        applyScene(scene);
+        final section = wavToChannels(readWavPcm16(renderLoop()));
+        if (section.right != null) stereo = true;
+        final passes = (repeats != null && s < repeats.length)
+            ? (repeats[s] < 1 ? 1 : repeats[s])
+            : loopsPerScene;
+        for (var i = 0; i < passes; i++) {
+          sections.add(section);
+          total += section.left.length;
+        }
       }
+    } finally {
+      applyScene(saved);
     }
-    applyScene(saved);
     final left = Float64List(total);
     final right = stereo ? Float64List(total) : null;
     var offset = 0;
@@ -3280,6 +3585,11 @@ class LoopEngine {
   Instrument? instrumentFor(String id) {
     final track = tracks.where((t) => t.id == id).firstOrNull;
     if (track == null) return null;
+    final follower = track.chordFollower;
+    if (follower != null &&
+        (_progression != null || _cellOverrides.containsKey(id))) {
+      return follower.instrument;
+    }
     final pattern = track.variants[_variantOf(track)];
     return pattern is MelodicPattern ? pattern.instrument : null;
   }
@@ -3347,7 +3657,16 @@ class LoopEngine {
     }
     final cells = _authoredCells(from);
     if (cells == null) return false;
-    setTrackCells(to, List<PatternCell>.of(cells));
+    if (to == userTrackId) {
+      setUserTrack(
+        List.of(cells),
+        instrument: instrumentFor(to) ?? Instrument.flute,
+        credits: creditsFor(from),
+      );
+    } else {
+      setTrackCells(to, cells);
+      _setCredits(to, creditsFor(from));
+    }
     return true;
   }
 
@@ -3362,12 +3681,22 @@ class LoopEngine {
   /// export use this so the written notes match the heard ones. ([cellsFor]
   /// itself stays authored-C, since the render paths transpose at synthesis.)
   List<PatternCell>? engravedCellsFor(String id) {
-    final cells = cellsFor(id);
+    final authored = cellsFor(id);
+    if (authored == null) return null;
+    // Keep editors on the authored grid. Exports follow the repetitions
+    // heard in playback, including overrides under a progression.
+    final cells = _progression == null
+        ? _fitCells(id, authored)
+        : tileCellsTo(authored, timing.totalSteps);
     final t = pitchTranspose;
-    if (cells == null || t == 0) return cells;
+    if (t == 0) return cells;
     return [
       for (final c in cells)
-        PatternCell(midis: c.midis?.map((m) => m + t).toList(), steps: c.steps),
+        PatternCell(
+          midis: c.midis?.map((m) => m + t).toList(),
+          steps: c.steps,
+          velocity: c.velocity,
+        ),
     ];
   }
 
@@ -3467,8 +3796,7 @@ class LoopEngine {
       // grid exactly, which is the very thing polymeter breaks. Render the
       // fitted cells directly instead; an untouched track still takes the
       // original path and is byte-identical.
-      if (trackSteps(track.id) != kPatternSteps ||
-          _loopSteps != kPatternSteps) {
+      if (trackSteps(track.id) != patternSteps || _loopSteps != patternSteps) {
         if (pat is MelodicPattern) {
           return renderCells(
             _fitCells(track.id, pat.cells),
@@ -3515,12 +3843,21 @@ class LoopEngine {
     return out;
   }
 
+  /// Authored parts on a blank grid have no generated backing to vary.
+  bool get supportsVariations =>
+      meter == LoopMeter.fourFour || _recipeId != null;
+
+  bool get _hasFill =>
+      supportsVariations &&
+      enabled.contains('drums') &&
+      (meter == LoopMeter.fourFour || !_drumOverrides.containsKey('drums'));
+
   /// The current groove as one loop-ready WAV (an empty enabled set renders
   /// silence of the full loop length). With [fill], the drum track (if
-  /// enabled) plays [kDrumFillPattern] instead of its variant — the seam
+  /// enabled) plays the meter’s fill instead of its variant — the seam
   /// scheduler uses this every 4th loop.
   Uint8List renderLoop({bool fill = false}) {
-    final filling = fill && enabled.contains('drums');
+    final filling = fill && _hasFill;
     final key = '$renderIdentity${filling ? '#fill' : ''}$_masterBusKey';
     return _wavCache[key] ??= _renderMix(
       stem: (track) => filling && track.id == 'drums'
@@ -3640,9 +3977,9 @@ class LoopEngine {
   /// bass/chords/sparkle reuse their cached stems, so the per-seam cost is
   /// one drum placement + at most one melody render.
   Uint8List renderVariedLoop(int iteration, {bool fill = false}) {
-    if (enabled.isEmpty) return renderLoop();
+    if (enabled.isEmpty || !supportsVariations) return renderLoop();
     final rng = Random(spec.cacheKey.hashCode ^ (iteration * 2654435761));
-    final filling = fill && enabled.contains('drums');
+    final filling = fill && _hasFill;
     return _renderMix(
       stem: (track) => switch (track.id) {
         'drums' => filling ? _fillStemFor(track) : _variedDrumStem(track, rng),
@@ -3653,6 +3990,9 @@ class LoopEngine {
   }
 
   Float64List _variedDrumStem(LoopTrack track, Random rng) {
+    if (meter != LoopMeter.fourFour && _drumOverrides.containsKey(track.id)) {
+      return _stemFor(track);
+    }
     final pattern = track.variants[_variantOf(track)];
     if (pattern is! DrumRowsPattern) return _stemFor(track);
     final varied = <Drum, List<bool>>{
@@ -3665,10 +4005,10 @@ class LoopEngine {
               // Hats breathe: drop some, sprinkle new ones on off-eighths.
               Drum.hat => row[step]
                   ? rng.nextDouble() > 0.18
-                  : step.isOdd && rng.nextDouble() < 0.12,
+                  : step % meter.stepsPerPulse != 0 && rng.nextDouble() < 0.12,
               // Occasional snare ghosts on the bar's back half.
               Drum.snare => row[step] ||
-                  (step % LoopTiming.stepsPerBar >= 5 &&
+                  (step % meter.stepsPerBar > meter.stepsPerBar ~/ 2 &&
                       !row[step] &&
                       rng.nextDouble() < 0.06),
               // Extended kit voices (open hat, clap, tom, rim, cowbell) pass
@@ -3677,9 +4017,15 @@ class LoopEngine {
             },
         ],
     };
-    final stem = DrumRowsPattern(varied).render(_vampTiming, kit: _kit);
+    final drums = DrumRowsPattern(
+      varied,
+      velocities: meter == LoopMeter.fourFour ? null : pattern.velocities,
+    );
     final prog = _progression;
-    if (prog == null) return stem;
+    if (prog == null) {
+      return _fitRows(track.id, drums).render(_timingFor(track.id), kit: _kit);
+    }
+    final stem = drums.render(_vampTiming, kit: _kit);
     final reps = prog.degrees.length ~/ 2;
     final out = Float64List(stem.length * reps);
     for (var r = 0; r < reps; r++) {
@@ -3702,6 +4048,11 @@ class LoopEngine {
   }
 
   Float64List _variedMelodyStem(LoopTrack track, Random rng) {
+    if (meter != LoopMeter.fourFour &&
+        (_cellOverrides.containsKey(track.id) ||
+            _trackVoices.containsKey(track.id))) {
+      return _stemFor(track);
+    }
     final cells = cellsFor(track.id);
     final pattern = track.variants[_variantOf(track)];
     if (cells == null || pattern is! MelodicPattern) return _stemFor(track);
@@ -3720,31 +4071,34 @@ class LoopEngine {
           cell,
     ];
     return renderCells(
-      varied,
+      _progression == null ? _fitCells(track.id, varied) : varied,
       pattern.instrument,
-      timing,
+      _timingFor(track.id),
       transpose: pitchTranspose,
     );
   }
 
-  /// The drum stem for a fill iteration. Vamp mode: the 2-bar fill pattern.
-  /// Progression mode: bars 1–2 keep the groove, bars 3–4 play the fill —
-  /// a real mini-arrangement instead of filling every other bar.
+  /// Replace only the final two bars, including on longer polymetric loops.
   Float64List _fillStemFor(LoopTrack track) {
-    final prog = _progression;
-    if (prog == null) {
-      return _stemCache['drums#fill#vamp'] ??=
-          kDrumFillPattern.render(timing, kit: _kit);
+    final fill = switch (meter) {
+      LoopMeter.fourFour => kDrumFillPattern,
+      LoopMeter.threeFour => _waltzFill,
+      LoopMeter.sixEight => _jigFill,
+    };
+    final ending =
+        _stemCache['drums#fill'] ??= fill.render(_vampTiming, kit: _kit);
+    if (ending.length == timing.totalSamples) return ending;
+    // mixStems normalizes each entire stem. Match the peak before splicing
+    // so the fill cannot turn earlier bars up or down. Leave both caches intact.
+    final original = _stemFor(track);
+    final peak = peakMagnitude(original);
+    final fillPeak = peakMagnitude(ending);
+    if (peak == 0 || fillPeak == 0) return original;
+    final start = original.length - ending.length;
+    final stem = Float64List(original.length)..setRange(0, start, original);
+    for (var i = 0; i < ending.length; i++) {
+      stem[start + i] = ending[i] / fillPeak * peak;
     }
-    final variant = _variantOf(track);
-    return _stemCache['drums#fill#$variant#${prog.id}'] ??= () {
-      final groove = track.variants[variant].render(_vampTiming, kit: _kit);
-      final fill = kDrumFillPattern.render(_vampTiming, kit: _kit);
-      final out = Float64List(groove.length + fill.length);
-      out
-        ..setAll(0, groove)
-        ..setAll(groove.length, fill);
-      return out;
-    }();
+    return stem;
   }
 }

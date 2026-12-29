@@ -83,6 +83,40 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets(
+    'iOS presents a document once and falls back when the channel is absent',
+    (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('deliver-ios');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final shared = _mockShareSheet(tmp);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel =
+          MethodChannel('com.crispstrobe.cometbeat/document_export');
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'present');
+        expect((call.arguments as Map)['name'], 'song.mid');
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      Future<DeliveryKind> send() async => (await deliverBytes(
+            bytes: Uint8List.fromList([1, 2, 3]),
+            suggestedName: 'song.mid',
+            label: 'MIDI',
+            extension: 'mid',
+            mimeType: 'audio/midi',
+            openInApps: true,
+          ))
+              .kind;
+      expect(await tester.runAsync(send), DeliveryKind.presented);
+      expect(shared, isEmpty);
+      messenger.setMockMethodCallHandler(channel, null);
+      expect(await tester.runAsync(send), DeliveryKind.shared);
+      expect(shared, hasLength(1));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
     'desktop: a Save dialog, and the saved path is reported',
     (tester) async {
       final dir = Directory.systemTemp.createTempSync('deliver-export');

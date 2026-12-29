@@ -58,9 +58,12 @@ Future<SavedInstrument?> persistSoundFontPreset({
 /// font file and rebuilds the preset; any other voice decodes its embedded JSON.
 /// Returns null if the font file is gone or the preset can't be rebuilt.
 Future<TrackerInstrument?> resolveSavedVoice(SavedInstrument saved) async {
-  if (!saved.isReference) return saved.instrument;
+  if (!saved.isReference) return saved.playbackInstrument;
   try {
     final json = jsonDecode(saved.json) as Map<String, dynamic>;
+    if (json['path'] is! String || (json['path'] as String).isEmpty) {
+      return null;
+    }
     return await resolveInstrumentJson(
       json,
       loadBytes: (path) => File(path).readAsBytes(),

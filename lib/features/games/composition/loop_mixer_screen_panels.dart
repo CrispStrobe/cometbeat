@@ -159,7 +159,8 @@ extension _LoopMixerPanels on _LoopMixerScreenState {
         _menuSectionHeader(l10n.loopMixerGroupPerform),
         CheckedPopupMenuItem<String>(
           value: 'infinite',
-          checked: _infinite,
+          enabled: _engine.supportsVariations,
+          checked: isInfinite,
           child: Text(l10n.loopMixerInfinite),
         ),
         CheckedPopupMenuItem<String>(
@@ -217,6 +218,7 @@ extension _LoopMixerPanels on _LoopMixerScreenState {
         // route to the Song Book or the catalog at all, only to instruments.
         PopupMenuItem<String>(
           value: 'songbook',
+          enabled: _fourFour,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -294,7 +296,7 @@ extension _LoopMixerPanels on _LoopMixerScreenState {
         IconButton(
           icon: const Icon(Icons.casino),
           tooltip: l10n.loopMixerRoll,
-          onPressed: _roll,
+          onPressed: _engine.supportsVariations ? _roll : null,
           visualDensity: VisualDensity.compact,
         ),
       IconButton(
@@ -562,15 +564,18 @@ extension _LoopMixerPanels on _LoopMixerScreenState {
             ],
           ),
         ),
-        _dropdownSection<String>(
-          l10n.loopMixerStyle,
-          _engine.styleId,
-          [
-            for (final style in kGrooveStyles)
-              (style.id, _styleLabel(l10n, style.id)),
-          ],
-          _setStyle,
-        ),
+        if (_fourFour)
+          _dropdownSection<String>(
+            l10n.loopMixerStyle,
+            _engine.styleId,
+            [
+              for (final style in kGrooveStyles)
+                (style.id, _styleLabel(l10n, style.id)),
+            ],
+            _setStyle,
+          )
+        else
+          Text(_engine.meter.signature),
         _harmonySection(l10n),
         _dropdownSection<int>(
           l10n.loopMixerKey,
@@ -596,23 +601,25 @@ extension _LoopMixerPanels on _LoopMixerScreenState {
           [for (final kit in kDrumKits) (kit.id, _kitLabel(l10n, kit.id))],
           _setKit,
         ),
-        _inspectorSection(
-          l10n.loopMixerSwing,
-          _captionedSlider(
-            low: l10n.loopMixerSwingStraight,
-            high: l10n.loopMixerSwingShuffle,
-            slider: Slider(
-              value: _engine.swing,
-              max: 0.6,
-              divisions: 12,
-              onChanged: _setSwing,
+        if (_engine.meter != LoopMeter.sixEight)
+          _inspectorSection(
+            l10n.loopMixerSwing,
+            _captionedSlider(
+              low: l10n.loopMixerSwingStraight,
+              high: l10n.loopMixerSwingShuffle,
+              slider: Slider(
+                value: _engine.swing,
+                max: 0.6,
+                divisions: 12,
+                onChanged: _setSwing,
+              ),
             ),
           ),
-        ),
-        _inspectorSection(
-          l10n.loopMixerSwingPerTrack,
-          _trackSwingRow(l10n),
-        ),
+        if (_engine.meter != LoopMeter.sixEight)
+          _inspectorSection(
+            l10n.loopMixerSwingPerTrack,
+            _trackSwingRow(l10n),
+          ),
         _projectRow(l10n),
         _inspectorSection(
           l10n.loopMixerAddTrack,
@@ -657,6 +664,13 @@ extension _LoopMixerPanels on _LoopMixerScreenState {
               _sceneRow(l10n),
               _arrangementStrip(l10n),
               _sceneGrid(l10n),
+              if (_canOpenArrangement)
+                OutlinedButton.icon(
+                  key: const Key('loop-inspector-arrangement'),
+                  onPressed: _openArrangementLoops,
+                  icon: const Icon(Icons.view_timeline_outlined),
+                  label: Text(l10n.loopArrangementLoops),
+                ),
             ],
           ),
         ),

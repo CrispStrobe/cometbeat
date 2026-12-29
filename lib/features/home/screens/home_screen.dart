@@ -66,9 +66,17 @@ class HomeScreen extends StatelessWidget {
                       : Icons.radio_button_unchecked,
                 ),
                 title: Text(learnerDisplayName(l10n, profile)),
-                onTap: () {
+                onTap: () async {
                   Navigator.of(sheet).pop();
-                  profiles.switchTo(profile.id);
+                  try {
+                    await profiles.switchTo(profile.id);
+                  } catch (error) {
+                    debugPrint('[Learners] $error');
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(l10n.learnerStorageFailed)),
+                    );
+                  }
                 },
               ),
           ],
@@ -114,14 +122,11 @@ class HomeScreen extends StatelessWidget {
           // Studio tools — off by default on a new install (Settings ▸ Studio
           // tools). Home is the learning app first.
           if (studioMode) ...[
-            // WS-W6 slice 1 — the projects browser. On the home bar rather than
-            // inside an authoring surface: a project spans all of them, so it
-            // does not belong to any one, and the alternative was editing four
-            // screens that other agents are live in.
+            // Shared project and sound browser.
             IconButton(
               key: const Key('home-projects'),
               icon: const Icon(Icons.folder_open),
-              tooltip: l10n.projectBrowser,
+              tooltip: l10n.projectBrowserTitle,
               onPressed: () => showProjectBrowserSheet(
                 context,
                 service: context.read<ProjectService>(),

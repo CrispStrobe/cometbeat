@@ -1,15 +1,7 @@
 // lib/core/notation/multi_part_export.dart
 //
-// Multi-part notation exporters that crisp_notation_core lacks: it ships
-// `multiPartToMusicXml` but its MIDI writer is single-Score / SMF format 0, and
-// its ABC writer caps at 4 voices on one staff. Real scores have many parts
-// (an orchestra = one staff per instrument, i.e. a MultiPartScore with N parts),
-// so these keep EVERY part:
-//   • multiPartToMidi  — a format-1 SMF, one MTrk per part (+ split/merge halves)
-//   • multiPartToAbc   — one ABC `V:` voice per part (unbounded, each with clef)
-//
-// Pure Dart, Flutter-free (imports crisp_notation_core only) — used by the module
-// bridge (module_notation.dart) AND the Workshop's export sheet.
+// Multi-track MIDI adapters and the shared ABC entry point for the
+// tracker, Workshop and command-line converters. All are Flutter-free.
 
 // ignore_for_file: depend_on_referenced_packages
 
@@ -149,37 +141,23 @@ MultiPartScore multiTrackMidiToMultiPart(Uint8List smf) {
   return MultiPartScore(parts);
 }
 
-// ─── Multi-voice ABC (unbounded V: voices — the orchestra case) ──────────────
+/// Keep the public adapter for module and Workshop callers. The notation
+/// writer preserves key, meter, tempo, lyrics and transposing staves.
+String multiPartToAbc(MultiPartScore multiPart, {List<String>? partNames}) =>
+    multiPart.parts.isEmpty
+        ? 'X:1\nL:1/8\nK:C\n'
+        : multiPartScoreToAbc(multiPart, partNames: partNames);
 
-/// A [multiPart] score as ONE multi-voice ABC tune — each part becomes an ABC
-/// `V:` voice. Unlike [scoreToAbc]'s 4-voices-on-one-staff cap, ABC `V:` voices
-/// are separate staves and UNBOUNDED, so this keeps every instrument. [partNames]
-/// label the voices; each voice carries its part's clef. (crisp_notation_core has
-/// no multi-part ABC writer, so we assemble it from the per-part single tunes.)
-String multiPartToAbc(MultiPartScore multiPart, {List<String>? partNames}) {
-  final parts = multiPart.parts;
-  final out = StringBuffer()
-    ..writeln('X:1')
-    ..writeln('L:1/8')
-    ..writeln('K:C');
-  if (parts.isEmpty) return out.toString();
-
-  String clefOf(Clef c) => c == Clef.bass ? 'bass' : 'treble';
-  // Declare all voices first (readers expect the V: roster before the bodies).
-  for (var i = 0; i < parts.length; i++) {
-    final name = (partNames != null && i < partNames.length)
-        ? partNames[i]
-        : 'V${i + 1}';
-    out.writeln('V:${i + 1} name="$name" clef=${clefOf(parts[i].clef)}');
-  }
-  // Then each voice's body — the per-part tune with its header fields stripped.
-  final headerField = RegExp(r'^[A-Za-z]:');
-  for (var i = 0; i < parts.length; i++) {
-    out.writeln('V:${i + 1}');
-    for (final line in scoreToAbc(parts[i]).split('\n')) {
-      if (line.trim().isEmpty || headerField.hasMatch(line)) continue;
-      out.writeln(line);
-    }
-  }
-  return out.toString();
+/// Humdrum orders staves bottom to top. The pinned multipart writer emits
+/// one spine per voice in score order, while its reader puts the rightmost
+/// spine first. Flip the emitted columns so the original leading staff
+/// still supplies global metadata, meter and repeats. Leave single-staff
+/// spine splits and global comments intact.
+String ensembleToKern(MultiPartScore score, {List<String>? partNames}) {
+  if (score.parts.length == 1) return scoreToKern(score.parts.single);
+  final kern = multiPartToKern(score, partNames: partNames);
+  return kern.split('\n').map((line) {
+    if (line.startsWith('!!') || !line.contains('\t')) return line;
+    return line.split('\t').reversed.join('\t');
+  }).join('\n');
 }

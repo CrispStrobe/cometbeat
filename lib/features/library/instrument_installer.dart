@@ -4,8 +4,8 @@
 // Downloads manager surfaces + can free), and load it into a playable voice.
 //
 // dart:io only (the cache is a real directory tree); the web stub reports
-// unsupported. NB: loadSfz decodes WAV samples; FLAC-sampled instruments still
-// download + cache but won't play until a FLAC decoder lands.
+// unsupported. Native builds can reopen installed WAV and glint-backed
+// FLAC instruments by cache ID without another catalog request.
 export 'instrument_installer_stub.dart'
     if (dart.library.io) 'instrument_installer_io.dart';
 export 'instrument_installer_types.dart';

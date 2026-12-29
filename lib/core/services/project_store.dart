@@ -1,191 +1,210 @@
-// lib/core/services/project_store.dart
-//
-// WS-W6 slice 1 — where a [Project] lives when the app is not running.
-//
-// WHY THIS EXISTS. `ProjectService` (WS-W1b) owns the app's one project and can
-// turn it into a string and back — and nothing ever called either method, so
-// closing the app lost the project. That is the same inert-container pattern
-// W1b itself described one level down ("W1 built an excellent container and
-// nothing ever made one"), repeated at the next level: W1b made one, and
-// nothing kept it. Every remaining shell item assumes projects that survive a
-// restart.
-//
-// The shape follows `GrooveSlotsService`, which has done exactly this job for
-// groove tokens since the Loop Mixer shipped: SharedPreferences, a named list,
-// newest first. Same idea, one level up — a project rather than one groove.
-//
-// TWO THINGS THIS DELIBERATELY DOES NOT DO:
-//
-//   * It does not hold the live project. `ProjectService` does, and a store
-//     that also held one would be a second source of truth for the question
-//     "what am I editing".
-//   * It does not merge. Saving under an existing name REPLACES that entry,
-//     because a project is one document and "merge two versions of it" is a
-//     question no part of this app can answer.
-
 import 'dart:convert';
 
 import 'package:comet_beat/core/project/project.dart';
 import 'package:comet_beat/core/project/project_codec.dart';
 import 'package:comet_beat/core/services/learner_scope.dart';
+import 'package:comet_beat/core/storage/learner_data.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// One saved project: a name, when it was last written, and its JSON.
-///
-/// The JSON is kept as a STRING rather than a decoded `Project` so that listing
-/// is cheap and a single unreadable entry cannot break the list. Decoding
-/// happens only when one is actually opened.
+/// Project lists contain only metadata, even for audio-heavy sessions.
 class SavedProject {
-  const SavedProject({
-    required this.name,
-    required this.savedAtMs,
-    required this.json,
-  });
-
+  const SavedProject(this.name, this.savedAtMs);
   final String name;
-
-  /// Milliseconds since the epoch, so the list can be newest-first without
-  /// storing an order that a second device would disagree with.
   final int savedAtMs;
+  Map<String, Object> toJson() => {'name': name, 'at': savedAtMs};
 
-  final String json;
-
-  Map<String, dynamic> toJson() => {
-        'name': name,
-        'at': savedAtMs,
-        'p': json,
-      };
-
-  /// Null for anything that is not an entry — a hand-edited preference, or one
-  /// written by a newer build. Skipped rather than throwing: one bad row must
-  /// not cost the whole list.
   static SavedProject? fromJson(Object? raw) {
     if (raw is! Map) return null;
     final name = raw['name'];
-    final json = raw['p'];
-    if (name is! String || name.isEmpty || json is! String) return null;
+    if (name is! String || name.isEmpty) return null;
     final at = raw['at'];
-    return SavedProject(
-      name: name,
-      savedAtMs: at is num ? at.toInt() : 0,
-      json: json,
-    );
+    return SavedProject(name, at is num && at.isFinite ? at.toInt() : 0);
   }
 }
 
-/// Saved projects, newest first.
+/// One small index and one independently replaceable document per project.
+/// Capture the scope before queueing each operation, including lazy migration.
 class ProjectStore {
   ProjectStore(this._prefs);
-
   final SharedPreferences _prefs;
-
-  /// Per learner (learner_scope.dart): the default learner keeps the original
-  /// key, so projects saved before profiles existed stay theirs. Read on every
-  /// call, so a learner switch needs no reload.
-  static String get _key => learnerKey('projects_v1');
-
-  /// How many are kept. A cap rather than unbounded growth because these live
-  /// in SharedPreferences, which is not a database — and because a list nobody
-  /// can scroll is not a browser. The OLDEST is dropped, never the newest.
   static const maxProjects = 30;
+  static String get _scope => learnerKey('');
+  static String _index(String scope) => '${scope}project_index_v2';
+  static String _key(String scope, String name) => '${scope}project_v2:$name';
+  static int _newest(SavedProject a, SavedProject b) =>
+      b.savedAtMs.compareTo(a.savedAtMs);
 
-  /// Every saved project, newest first. Never throws: a corrupt store reads as
-  /// empty, which is recoverable, where a throw at start-up is not.
-  List<SavedProject> list() {
-    final raw = _prefs.getString(_key);
-    if (raw == null || raw.isEmpty) return const [];
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! List) return const [];
-      final out = <SavedProject>[
-        for (final entry in decoded)
-          if (SavedProject.fromJson(entry) case final saved?) saved,
-      ];
-      out.sort((a, b) => b.savedAtMs.compareTo(a.savedAtMs));
-      return out;
-    } catch (_) {
-      return const [];
+  static String _encode(List<SavedProject> entries) =>
+      jsonEncode([for (final saved in entries) saved.toJson()]);
+
+  /// Restore the version-1 backup shape into a new scope in one transaction.
+  static Map<String, String> restore(String scope, List<dynamic> rows) {
+    // Preserve opaque tracks and future project versions. Only the envelope
+    // must be valid JSON. Legacy migration can still recover damaged payloads.
+    for (final row in rows) {
+      final payload = row is Map ? row['p'] : null;
+      if (payload is! String || jsonDecode(payload) is! Map) {
+        throw const FormatException('Invalid project payload');
+      }
     }
+    return _records(scope, rows);
   }
 
-  /// The entry called [name], or null.
-  SavedProject? find(String name) {
-    for (final saved in list()) {
-      if (saved.name == name) return saved;
+  static Map<String, String> _records(String scope, List<dynamic> rows) {
+    final changes = <String, String>{};
+    final entries = <SavedProject>[];
+    for (final row in rows) {
+      final saved = SavedProject.fromJson(row);
+      if (saved == null ||
+          row['p'] is! String ||
+          changes.containsKey(_key(scope, saved.name))) {
+        throw const FormatException('Invalid saved project');
+      }
+      entries.add(saved);
+      changes[_key(scope, saved.name)] = row['p'] as String;
     }
-    return null;
+    changes[_index(scope)] = _encode(entries..sort(_newest));
+    return changes;
   }
 
-  /// Writes [project] under [name], replacing any entry with that name.
-  ///
-  /// [nowMs] is injected rather than read from the clock so a test can assert
-  /// ordering without sleeping.
-  Future<List<SavedProject>> save(
-    String name,
-    Project project, {
-    int? nowMs,
+  Future<List<SavedProject>> _list(String scope) async {
+    var index = await LearnerData.read(_index(scope));
+    final legacyKey = '${scope}projects_v1';
+    final legacy = _prefs.getString(legacyKey);
+    if (legacy != null) {
+      await _migrate(scope, legacyKey, legacy, existingIndex: index);
+      index ??= await LearnerData.read(_index(scope));
+    }
+    if (index == null) return [];
+    return [
+      for (final row in jsonDecode(index) as List)
+        SavedProject.fromJson(row) ??
+            (throw const FormatException('Invalid project index')),
+    ];
+  }
+
+  // A crash between publishing the index and retiring the preference leaves
+  // both copies. Verify the committed copy on retry without replaying old
+  // saves over newer edits. Keep ambiguous sources available for recovery.
+  Future<void> _migrate(
+    String scope,
+    String legacyKey,
+    String legacy, {
+    required String? existingIndex,
   }) async {
+    final Object? rows;
+    try {
+      rows = jsonDecode(legacy);
+    } on FormatException {
+      return;
+    }
+    if (rows is! List) return;
+    final valid = rows
+        .where(
+          (row) => SavedProject.fromJson(row) != null && row['p'] is String,
+        )
+        .toList();
+    final changes = _records(scope, valid);
+    if (existingIndex == null) {
+      await LearnerData.commit(changes);
+    } else if (changes[_index(scope)] != existingIndex) {
+      return;
+    }
+    if (valid.length == rows.length) {
+      for (final entry in changes.entries) {
+        if (await LearnerData.read(entry.key) != entry.value) {
+          if (existingIndex != null) return;
+          throw StateError('Project migration verification failed');
+        }
+      }
+      await _prefs.remove(legacyKey);
+    }
+  }
+
+  /// Called from inside the backup transaction.
+  Future<List<Map<String, Object>>> backup(String scope) async {
+    final result = <Map<String, Object>>[];
+    final entries = await _list(scope);
+    if (_prefs.containsKey('${scope}projects_v1')) {
+      throw const FormatException('Legacy project recovery required');
+    }
+    for (final item in entries) {
+      final json = await LearnerData.read(_key(scope, item.name));
+      if (json == null) throw StateError('Missing project: ${item.name}');
+      result.add({...item.toJson(), 'p': json});
+    }
+    return result;
+  }
+
+  Future<List<SavedProject>> list() {
+    final scope = _scope;
+    return LearnerData.ordered(() => _list(scope));
+  }
+
+  Future<SavedProject?> find(String name) async =>
+      (await list()).where((e) => e.name == name).firstOrNull;
+
+  Future<List<SavedProject>> save(String name, Project project, {int? nowMs}) {
+    final scope = _scope;
     final trimmed = name.trim();
     if (trimmed.isEmpty) return list();
-    final entry = SavedProject(
-      name: trimmed,
-      savedAtMs: nowMs ?? DateTime.now().millisecondsSinceEpoch,
-      json: projectToJsonString(project),
-    );
-    final kept = [
-      entry,
-      for (final saved in list())
-        if (saved.name != trimmed) saved,
-    ]..sort((a, b) => b.savedAtMs.compareTo(a.savedAtMs));
-    return _write(
-      kept.length > maxProjects ? kept.sublist(0, maxProjects) : kept,
-    );
+    final payload = projectToJsonString(project);
+    final item =
+        SavedProject(trimmed, nowMs ?? DateTime.now().millisecondsSinceEpoch);
+    return LearnerData.ordered(() async {
+      final entries = await _list(scope);
+      entries.removeWhere((s) => s.name == trimmed);
+      entries.insert(0, item);
+      // A clock correction must never cause the cap to evict this save.
+      final kept = entries.take(maxProjects).toList()..sort(_newest);
+      await LearnerData.commit({
+        _key(scope, trimmed): payload,
+        _index(scope): _encode(kept),
+        for (final removed in entries.skip(maxProjects))
+          _key(scope, removed.name): null,
+      });
+      return kept;
+    });
   }
 
-  /// Removes [name] if it is there.
-  Future<List<SavedProject>> delete(String name) => _write([
-        for (final saved in list())
-          if (saved.name != name) saved,
-      ]);
+  Future<List<SavedProject>> delete(String name) {
+    final scope = _scope;
+    return LearnerData.ordered(() async {
+      final entries = await _list(scope);
+      entries.removeWhere((s) => s.name == name);
+      await LearnerData.commit(
+        {_index(scope): _encode(entries), _key(scope, name): null},
+      );
+      return entries;
+    });
+  }
 
-  /// Renames [from] to [to], keeping its saved-at time.
-  ///
-  /// Refused when [to] is blank or already taken: silently overwriting somebody
-  /// else's save because two names collided is the kind of data loss that is
-  /// only noticed much later.
-  Future<bool> rename(String from, String to) async {
+  Future<bool> rename(String from, String to) {
     final target = to.trim();
-    if (target.isEmpty || target == from) return false;
-    final entries = list();
-    if (!entries.any((s) => s.name == from)) return false;
-    if (entries.any((s) => s.name == target)) return false;
-    await _write([
-      for (final saved in entries)
-        if (saved.name == from)
-          SavedProject(
-            name: target,
-            savedAtMs: saved.savedAtMs,
-            json: saved.json,
-          )
-        else
-          saved,
-    ]);
-    return true;
+    final scope = _scope;
+    return LearnerData.ordered(() async {
+      if (target.isEmpty || target == from) return false;
+      final entries = await _list(scope);
+      final index = entries.indexWhere((s) => s.name == from);
+      if (index < 0 || entries.any((s) => s.name == target)) return false;
+      final json = await LearnerData.read(_key(scope, from));
+      if (json == null) return false;
+      entries[index] = SavedProject(target, entries[index].savedAtMs);
+      await LearnerData.commit({
+        _index(scope): _encode(entries),
+        _key(scope, target): json,
+        _key(scope, from): null,
+      });
+      return true;
+    });
   }
 
-  /// The project stored under [name], decoded, or null when there is none or it
-  /// cannot be read by this build.
-  Project? open(String name) {
-    final saved = find(name);
-    if (saved == null) return null;
-    return projectFromJsonString(saved.json);
-  }
-
-  Future<List<SavedProject>> _write(List<SavedProject> entries) async {
-    await _prefs.setString(
-      _key,
-      jsonEncode([for (final saved in entries) saved.toJson()]),
-    );
-    return entries;
+  Future<Project?> open(String name) {
+    final scope = _scope;
+    return LearnerData.ordered(() async {
+      if (!(await _list(scope)).any((s) => s.name == name)) return null;
+      final json = await LearnerData.read(_key(scope, name));
+      return json == null ? null : projectFromJsonString(json);
+    });
   }
 }

@@ -10,8 +10,22 @@
 // usually different files — a tuning is recorded when leaving Tab and consumed
 // when rebuilding one, possibly several hops later.
 
+import 'package:comet_beat/core/audio/loop_timing.dart' show LoopMeter;
 import 'package:comet_beat/shared/midi_pitch.dart' show pitchFromMidi;
-import 'package:crisp_notation/crisp_notation.dart' show ChordDiagram, Tuning;
+import 'package:crisp_notation/crisp_notation.dart'
+    show ChordDiagram, TimeSignature, Tuning;
+
+LoopMeter? meterFromTimeSignature(TimeSignature? signature) => signature == null
+    ? null
+    : LoopMeter.fromSignature('${signature.beats}/${signature.beatUnit}');
+
+TimeSignature? timeSignatureFromAnnotation(Object? raw) {
+  if (raw is! List || raw.length != 2) return null;
+  final beats = _asInt(raw[0]);
+  final unit = _asInt(raw[1]);
+  if (beats == null || unit == null || beats <= 0 || unit <= 0) return null;
+  return TimeSignature(beats, unit);
+}
 
 /// A tuning as one MIDI number per string, top string first.
 List<int> tuningToAnnotation(Tuning tuning) =>

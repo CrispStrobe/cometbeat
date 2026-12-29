@@ -1,3 +1,50 @@
+# App performance budgets
+
+Run `nice -n 16 flutter test --no-pub -j 1 -r expanded bench/performance_test.dart`
+after bootstrap on an idle machine. Each check warms up once, then compares
+the median of five timed operations to a coarse regression budget. The
+fixture setup runs outside the timed section. Keep these out of shared CI.
+
+| Operation | Fixture | Budget |
+| --- | --- | ---: |
+| Render a loop | Drums, bass, melody | 650 ms |
+| Import MusicXML | 128 bars | 200 ms |
+| Export MusicXML | 128 bars | 100 ms |
+| Open an audio project | SQLite and file storage, 30 s at 44.1 kHz | 600 ms |
+
+## Measure six minutes of sing-along
+
+On an idle native host, run the [memory check](sing_melody_memory.dart)
+after bootstrap. Build ahead of time to exclude compiler memory.
+
+```sh
+out=$(mktemp -d)
+nice -n 16 dart compile exe bench/sing_melody_memory.dart -o "$out/sing-memory"
+nice -n 16 "$out/sing-memory"
+```
+
+The check generates a stereo 44.1 kHz test signal, then samples resident
+memory every 10 ms during DIO transcription. It checks for 360 notes and
+less than 100 MB above the resident input. Short peaks between samples can
+be missed. Measure mapped files and neural models separately on devices.
+
+## Compare tracker changes against a baseline
+
+The [replayer check](tracker_replayer_pcm_parity_test.dart) compares raw PCM
+and row timing for 16 project fixtures in MOD, XM, IT and S3M, in mono and
+stereo. Capture before editing the replayer and verify afterwards on the same
+machine and Dart runtime. The check refuses to overwrite a capture. Keep the
+generated files outside the repository.
+
+```sh
+baseline=$(mktemp -d)
+nice -n 16 flutter test --no-pub -j 1 --dart-define=REPLAYER_PARITY_MODE=capture \
+  --dart-define=REPLAYER_PARITY_DIR="$baseline" bench/tracker_replayer_pcm_parity_test.dart
+# After changing the replayer, in the same shell
+nice -n 16 flutter test --no-pub -j 1 --dart-define=REPLAYER_PARITY_MODE=verify \
+  --dart-define=REPLAYER_PARITY_DIR="$baseline" bench/tracker_replayer_pcm_parity_test.dart
+```
+
 # MP3 port — glint comparison harness
 
 Validates the pure-Dart MP3 encoder DSP (`lib/core/audio/mp3/`) against glint's

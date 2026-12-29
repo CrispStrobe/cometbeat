@@ -11,6 +11,7 @@
 //   conv     convert modules + extract samples to WAV    (bin/modconv.dart)
 //   render   a Loop Mixer groove → WAV                    (bin/render.dart)
 //   midi     a module's melody → Standard MIDI File       (bin/notaconv.dart)
+//   schedule Workshop playback times and practice loops   (bin/schedule.dart)
 //   fx       apply a crisp_dsp effect to a WAV            (bin/fxproc.dart)
 //
 //   e.g.  dart run bin/mus.dart info song.it
@@ -27,6 +28,7 @@ import 'modconv.dart' as modconv;
 import 'modinfo.dart' as modinfo;
 import 'notaconv.dart' as notaconv;
 import 'render.dart' as render;
+import 'schedule.dart' as schedule;
 
 /// command → (its runner, one-line help). Aliases share a runner.
 final _commands = <String, (Future<void> Function(List<String>), String)>{
@@ -34,7 +36,9 @@ final _commands = <String, (Future<void> Function(List<String>), String)>{
   'info': (_wrap(modinfo.main), 'sniff + dump any module (.mod/.s3m/.xm/.it)'),
   'conv': (_wrap(modconv.main), 'convert modules + extract samples to WAV'),
   'render': (_wrap(render.main), 'a Loop Mixer groove → WAV'),
-  'midi': (_wrap(notaconv.main), "a module's melody → Standard MIDI File"),
+  'notation': (_wrap(notaconv.main), 'convert scores and tracker modules'),
+  'schedule': (_wrap(schedule.main), 'Workshop playback times as JSON'),
+  'midi': (_wrap(notaconv.main), 'alias for notation'),
   'jams': (_wrap(jamsconv.main), 'JAMS ⇄ notation (.mid/.musicxml/.abc)'),
   'fx': (_wrap(fxproc.main), 'apply a crisp_dsp effect to a WAV'),
 };

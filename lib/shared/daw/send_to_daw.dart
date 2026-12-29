@@ -5,7 +5,8 @@
 // DrumSource / GrooveSource / ScoreSource / TrackerSource — see
 // core/audio/daw_sources.dart) and calls this; the arranger accumulates them.
 
-import 'package:comet_beat/core/audio/daw_timeline.dart' show ClipSource;
+import 'package:comet_beat/core/audio/daw_timeline.dart'
+    show ClipSource, ScoreCredits;
 import 'package:comet_beat/core/services/daw_service.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -17,8 +18,9 @@ void sendToMultitrack(
   BuildContext context,
   ClipSource source, {
   int track = 0,
+  ScoreCredits credits = const ScoreCredits.empty(),
 }) {
-  context.read<DawService>().addClip(source, track: track);
+  context.read<DawService>().addClip(source, track: track, credits: credits);
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(content: Text(AppLocalizations.of(context)!.dawSent)),
   );

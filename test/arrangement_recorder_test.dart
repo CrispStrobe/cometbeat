@@ -1,5 +1,7 @@
 import 'package:comet_beat/core/audio/daw_sources.dart' show GrooveSource;
-import 'package:comet_beat/core/audio/loop_engine.dart' show GrooveSpec;
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show GrooveSpec, LoopMeter, LoopTiming, PatternCell, stepRow;
+import 'package:comet_beat/core/audio/synth.dart' show Drum, kSampleRate;
 import 'package:comet_beat/core/services/daw_service.dart';
 import 'package:comet_beat/features/games/composition/arrangement_recorder.dart';
 import 'package:comet_beat/features/games/composition/loop_mixer_screen.dart';
@@ -67,6 +69,70 @@ void main() {
     daw.undo();
     expect(daw.timeline.tracks.length, before);
   });
+
+  for (final meter in [LoopMeter.threeFour, LoopMeter.sixEight]) {
+    testWidgets(
+        '${meter.signature} sections agree at every clip and export seam',
+        (tester) async {
+      final daw = DawService();
+      final timing = LoopTiming(tempoBpm: 137, meter: meter);
+      final spec = GrooveSpec(
+        meter: meter,
+        tempoBpm: timing.tempoBpm,
+        drumOverrides: {
+          'drums': {Drum.kick: stepRow('...........x')},
+        },
+        trackOverrides: const {
+          'bass': [
+            PatternCell(midis: [48], steps: 12),
+          ],
+        },
+      );
+      await pumpGame(
+        tester,
+        LoopMixerScreen(initialSpec: spec),
+        extraProviders: [ChangeNotifierProvider<DawService>.value(value: daw)],
+      );
+      final game =
+          tester.state<State<LoopMixerScreen>>(find.byType(LoopMixerScreen))
+              as LoopMixerTester;
+      game
+        ..debugFreezeSeams()
+        ..toggleTrack('drums')
+        ..captureScene(0)
+        ..toggleTrack('bass')
+        ..captureScene(1)
+        ..launchScene(0)
+        ..cycleSceneRepeats(0);
+      if (!game.isChaining) game.toggleChain();
+      await tester.pump();
+      expect(game.debugLoopSamples, timing.totalSamples);
+      game.startArrangementRecording();
+      for (var pass = 0; pass < 3; pass++) {
+        expect(game.enabledTracks.contains('bass'), pass == 2);
+        game.debugLoopWrap();
+        await tester.pump();
+      }
+      final export = game.debugRenderArrangement();
+      expect(export.left.length, 3 * timing.totalSamples);
+      expect(export.right, isNull);
+      game.sendArrangementToDaw();
+      await tester.pump();
+      final clips = daw.timeline.tracks.last.clips;
+      expect(clips, hasLength(3));
+      for (var pass = 0; pass < clips.length; pass++) {
+        final clip = clips[pass];
+        final source = clip.source as GrooveSource;
+        expect(source.spec.meter, meter);
+        expect(source.spec.enabled.contains('bass'), pass == 2);
+        final offset = pass * timing.totalSamples;
+        expect(clip.startMs * kSampleRate / 1000, offset);
+        final pcm = source.render(kSampleRate);
+        expect(pcm.length, timing.totalSamples);
+        expect(export.left.sublist(offset, offset + pcm.length), pcm);
+      }
+    });
+  }
 
   testWidgets('Loop Studio records its passes and sends them as clips',
       (tester) async {

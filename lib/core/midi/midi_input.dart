@@ -1,14 +1,4 @@
-// WS-X5 step 1 — what arrives from a MIDI keyboard, and what to do with it.
-//
-// There is no MIDI input in this app at all (`MidiDevice`: 0 hits before this).
-// The full card also wants a platform binding, which means a dependency across
-// macOS, iOS, Android, desktop and web with permissions on two of them — a
-// decision with weight. So this is the SEAM: the message model, the input
-// contract, and the held-note bookkeeping every record path needs. A binding
-// drops in behind `MidiInput` later without any consumer changing.
-//
-// Pure Dart and Flutter-free on purpose: it is testable without a device, and
-// the CLI could drive it.
+// MIDI messages and held notes shared by controllers and on-screen inputs.
 
 import 'dart:async';
 
@@ -128,11 +118,7 @@ abstract interface class MidiInput {
   Future<void> dispose();
 }
 
-/// The input for a platform with no MIDI — which is every platform today.
-///
-/// Not a placeholder to be replaced: web and any device without a controller
-/// will always need this, and a consumer that only works when hardware is
-/// present is a consumer that breaks on most machines.
+/// An empty input for callers without an attached controller.
 class NullMidiInput implements MidiInput {
   @override
   Stream<MidiMessage> get messages => const Stream.empty();

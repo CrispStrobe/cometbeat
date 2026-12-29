@@ -69,6 +69,76 @@ void main() {
     expect(game.recipeId, 'funk');
   });
 
+  testWidgets('a meter change starts fresh and undo restores the entire chain',
+      (tester) async {
+    await pumpGame(tester, const LoopMixerScreen());
+    final game = _game(tester)
+      ..debugFreezeSeams()
+      ..pickStyleRecipe('funk', seed: 9)
+      ..toggleTrackLock('bass')
+      ..captureScene(0)
+      ..toggleTrack('chords')
+      ..captureScene(1)
+      ..cycleSceneRepeats(1)
+      ..reorderSong(1, 0)
+      ..toggleChain();
+    await _settle(tester);
+    final original = game.grooveToken;
+    expect(game.songOrder, [1, 0]);
+    expect(game.sceneRepeats(1), 2);
+    await tester.tap(find.byKey(const Key('loop-style-gallery')));
+    await _settle(tester);
+    final waltz = find.byKey(const Key('loop-style-card-waltz'));
+    await tester.scrollUntilVisible(
+      waltz,
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(waltz);
+    await _settle(tester);
+    expect(find.text('Start a new groove in 3/4?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await _settle(tester);
+    expect(game.grooveToken, original);
+    expect(game.songOrder, [1, 0]);
+    await tester.tap(waltz);
+    await _settle(tester);
+    await tester.tap(find.byKey(const Key('loop-style-start')));
+    await _settle(tester);
+    expect(game.recipeId, 'waltz');
+    expect(game.loopSteps, 24);
+    expect(game.songOrder, isEmpty);
+    expect(game.isChaining, isFalse);
+    expect(game.isTrackLocked('bass'), isFalse);
+    final waltzToken = game.grooveToken;
+    expect(decodeGrooveToken(waltzToken)!.meter, LoopMeter.threeFour);
+    game.captureScene(2);
+    game.undo();
+    await _settle(tester);
+    expect(game.grooveToken, original);
+    expect(game.songOrder, [1, 0]);
+    expect(game.sceneRepeats(1), 2);
+    expect(game.isChaining, isTrue);
+    expect(game.isTrackLocked('bass'), isTrue);
+    game.redo();
+    await _settle(tester);
+    expect(game.grooveToken, waltzToken);
+    expect(game.songOrder, [2]);
+    game.rollStyleGroove();
+    await _settle(tester);
+    expect(game.recipeId, 'waltz');
+    expect(game.songOrder, [2]);
+    game.pickStyleRecipe('jig', seed: 11);
+    await _settle(tester);
+    expect(decodeGrooveToken(game.grooveToken)!.meter, LoopMeter.sixEight);
+    expect(game.songOrder, isEmpty);
+    expect(game.swing, 0);
+    game.undo();
+    await _settle(tester);
+    expect(game.recipeId, 'waltz');
+    expect(game.songOrder, [2]);
+  });
+
   group('my presets (the save-slot store)', () {
     testWidgets('a saved groove shows with its style and loads',
         (tester) async {

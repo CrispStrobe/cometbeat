@@ -20,6 +20,7 @@ import 'package:comet_beat/core/audio/tracker_engine.dart'
     show TrackerInstrument;
 import 'package:comet_beat/core/audio/tracker_song.dart' show TrackerSong;
 import 'package:comet_beat/core/audio/tracker_song_module.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/features/games/composition/advanced_tracker_screen.dart';
 import 'package:comet_beat/features/games/composition/multipart_to_tracker.dart'
     show multiPartScoreFromTrackerSong;
@@ -96,7 +97,6 @@ Future<bool?> showCatalogBrowseSheet(
   );
 }
 
-@visibleForTesting
 class CatalogBrowseSheet extends StatefulWidget {
   const CatalogBrowseSheet({
     required this.source,
@@ -286,13 +286,16 @@ class _CatalogBrowseSheetState extends State<CatalogBrowseSheet> {
     }
   }
 
+  ScoreCredits _creditsFor(LibraryItem item) =>
+      ScoreCredits.shared([LicensedWork.fromLibraryItem(item)]);
+
   /// Module → decode + open the (advanced) Tracker on it.
   Future<void> _openModule(LibraryItem item) async {
     final bytes = await _download(item);
     if (bytes == null || !mounted) return;
     final TrackerSong song;
     try {
-      song = songFromModuleBytes(bytes);
+      song = songFromModuleBytes(bytes)..scoreCredits = _creditsFor(item);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -322,7 +325,11 @@ class _CatalogBrowseSheetState extends State<CatalogBrowseSheet> {
       if (!mounted) return;
       final navigator = Navigator.of(context);
       navigator.pop();
-      await showScoreDestinations(navigator.context, score);
+      await showScoreDestinations(
+        navigator.context,
+        score,
+        credits: _creditsFor(item),
+      );
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -343,7 +350,11 @@ class _CatalogBrowseSheetState extends State<CatalogBrowseSheet> {
       if (!mounted) return;
       final navigator = Navigator.of(context);
       navigator.pop();
-      await showScoreDestinations(navigator.context, score);
+      await showScoreDestinations(
+        navigator.context,
+        score,
+        credits: _creditsFor(item),
+      );
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -362,7 +373,7 @@ class _CatalogBrowseSheetState extends State<CatalogBrowseSheet> {
       final score = decodeMusicFile('x.${item.format}', bytes);
       final navigator = Navigator.of(context);
       navigator.pop();
-      openScoreInTracker(navigator.context, score);
+      openScoreInTracker(navigator.context, score, credits: _creditsFor(item));
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -571,47 +582,50 @@ class _CatalogBrowseSheetState extends State<CatalogBrowseSheet> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final visible = _visible;
+    // Keep the search field and results in reach above a phone keyboard.
+    // The filters remain applied while the keyboard covers their controls.
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final searching = keyboard > 0;
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.only(
           left: 16,
           right: 16,
           top: 12,
-          bottom: MediaQuery.of(context).viewInsets.bottom + 12,
+          bottom: keyboard + 12,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Row 1 — title · count · close.
-            Row(
-              children: [
-                const Icon(Icons.cloud_outlined, size: 20),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    widget.source.name,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                if (!_loading)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 4),
+            if (!searching) ...[
+              Row(
+                children: [
+                  const Icon(Icons.cloud_outlined, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
                     child: Text(
-                      l10n.catalogItemCount(visible.length),
-                      style: Theme.of(context).textTheme.bodySmall,
+                      widget.source.name,
+                      style: Theme.of(context).textTheme.titleMedium,
                     ),
                   ),
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  tooltip: MaterialLocalizations.of(context).closeButtonLabel,
-                  onPressed: () => Navigator.of(context).maybePop(),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            // Row 2 — search + kind & licence filters, all inline (wrapping to a
-            // second line only when truly cramped).
-            _controls(l10n),
+                  if (!_loading)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Text(
+                        l10n.catalogItemCount(visible.length),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    tooltip: MaterialLocalizations.of(context).closeButtonLabel,
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+            ],
+            _controls(l10n, searching: searching),
             const SizedBox(height: 8),
             if (_busy) const LinearProgressIndicator(),
             Expanded(child: _list(l10n, visible)),
@@ -622,7 +636,7 @@ class _CatalogBrowseSheetState extends State<CatalogBrowseSheet> {
   }
 
   /// Search field + the kind/licence filters as compact dropdowns.
-  Widget _controls(AppLocalizations l10n) {
+  Widget _controls(AppLocalizations l10n, {required bool searching}) {
     final showKind = widget.kinds.length > 1;
     final kindItems = <DropdownMenuItem<_Kind>>[
       DropdownMenuItem(value: _Kind.all, child: Text(l10n.catalogKindAll)),
@@ -655,27 +669,35 @@ class _CatalogBrowseSheetState extends State<CatalogBrowseSheet> {
             ),
           ),
         ),
-        if (showKind)
-          DropdownButton<_Kind>(
-            key: const ValueKey('kindFilter'),
-            value: _kind,
-            items: kindItems,
-            onChanged: (k) => setState(() => _kind = k ?? _Kind.all),
-          ),
-        DropdownButton<_Lic>(
-          key: const ValueKey('licenceFilter'),
-          value: _lic,
-          items: [
-            DropdownMenuItem(
-              value: _Lic.all,
-              child: Text(l10n.catalogLicenseAll),
+        if (searching)
+          IconButton(
+            tooltip: MaterialLocalizations.of(context).closeButtonLabel,
+            icon: const Icon(Icons.keyboard_hide),
+            onPressed: () => FocusScope.of(context).unfocus(),
+          )
+        else ...[
+          if (showKind)
+            DropdownButton<_Kind>(
+              key: const ValueKey('kindFilter'),
+              value: _kind,
+              items: kindItems,
+              onChanged: (k) => setState(() => _kind = k ?? _Kind.all),
             ),
-            const DropdownMenuItem(value: _Lic.cc0, child: Text('CC0 · PD')),
-            const DropdownMenuItem(value: _Lic.ccby, child: Text('CC-BY')),
-            const DropdownMenuItem(value: _Lic.mit, child: Text('MIT')),
-          ],
-          onChanged: (v) => setState(() => _lic = v ?? _Lic.all),
-        ),
+          DropdownButton<_Lic>(
+            key: const ValueKey('licenceFilter'),
+            value: _lic,
+            items: [
+              DropdownMenuItem(
+                value: _Lic.all,
+                child: Text(l10n.catalogLicenseAll),
+              ),
+              const DropdownMenuItem(value: _Lic.cc0, child: Text('CC0 · PD')),
+              const DropdownMenuItem(value: _Lic.ccby, child: Text('CC-BY')),
+              const DropdownMenuItem(value: _Lic.mit, child: Text('MIT')),
+            ],
+            onChanged: (v) => setState(() => _lic = v ?? _Lic.all),
+          ),
+        ],
       ],
     );
   }
@@ -684,13 +706,15 @@ class _CatalogBrowseSheetState extends State<CatalogBrowseSheet> {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(_error!, textAlign: TextAlign.center),
-            const SizedBox(height: 12),
-            OutlinedButton(onPressed: _load, child: Text(l10n.libraryRetry)),
-          ],
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_error!, textAlign: TextAlign.center),
+              const SizedBox(height: 12),
+              OutlinedButton(onPressed: _load, child: Text(l10n.libraryRetry)),
+            ],
+          ),
         ),
       );
     }

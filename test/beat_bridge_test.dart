@@ -2,12 +2,37 @@
 // (source edits don't leak), fits to any grid length, and reads back via the
 // process-wide bridge. Pure Dart.
 
+import 'package:comet_beat/core/audio/loop_engine.dart' show LoopMeter;
 import 'package:comet_beat/core/audio/synth.dart' show Drum;
 import 'package:comet_beat/core/services/beat_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   setUp(BeatBridge.instance.clear);
+
+  test('a shared beat keeps ghost hits and requires a compatible destination',
+      () {
+    final lane = List<double>.filled(12, 1)..[11] = 0.4;
+    final beat = SharedBeat(
+      rows: {Drum.kick: List.filled(12, false)..[11] = true},
+      velocities: {Drum.kick: lane},
+      meter: LoopMeter.sixEight,
+      tempoBpm: 120,
+    );
+    final bridge = BeatBridge.instance..publish(beat);
+    expect(bridge.availableFor(), isNull);
+    expect(bridge.availableFor(meter: LoopMeter.threeFour), isNull);
+    expect(bridge.availableFor(meter: LoopMeter.sixEight, maxSteps: 8), isNull);
+    expect(
+      bridge.availableFor(meter: LoopMeter.sixEight, maxSteps: 12),
+      same(beat),
+    );
+    lane[11] = 1;
+    final pattern = beat.toDrumPattern();
+    expect(pattern.velocities![Drum.kick]!.last, 0.4);
+    pattern.velocities![Drum.kick]![11] = 0.1;
+    expect(beat.velocities![Drum.kick]!.last, 0.4);
+  });
 
   test('SharedBeat copies rows so later source edits do not leak', () {
     final src = {

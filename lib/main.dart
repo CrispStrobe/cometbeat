@@ -19,6 +19,9 @@ import 'package:comet_beat/core/services/transport_service.dart';
 import 'package:comet_beat/core/services/tray_store.dart';
 import 'package:comet_beat/core/services/tts_service.dart';
 import 'package:comet_beat/core/services/undo_service.dart';
+import 'package:comet_beat/core/storage/database_io.dart'
+    if (dart.library.js_interop) 'package:comet_beat/core/storage/database_web.dart';
+import 'package:comet_beat/core/storage/learner_data.dart';
 import 'package:comet_beat/core/tray/tray.dart';
 import 'package:comet_beat/features/games/composition/tab_document_codec.dart';
 import 'package:comet_beat/features/games/game_registry.dart';
@@ -59,9 +62,55 @@ Future<void> main() async {
   registerAudioProjectCodec();
   // Learner profiles decide WHICH keys the per-learner stores read, so the
   // active one has to be known before any of them loads.
-  final profiles = ProfileService();
-  await profiles.load();
-  runApp(CometBeatApp(profiles: profiles));
+  await _openLearners();
+}
+
+Future<void> _openLearners() async {
+  try {
+    LearnerData.database ??= await openLearnerDatabase();
+    final profiles = ProfileService();
+    await profiles.load();
+    runApp(CometBeatApp(profiles: profiles));
+  } catch (error, stack) {
+    // Don't create an empty preferences store if the migrated database is
+    // temporarily unavailable. Allow retry without restarting the app.
+    FlutterError.reportError(
+      FlutterErrorDetails(exception: error, stack: stack),
+    );
+    var retrying = false;
+    runApp(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Builder(
+          builder: (context) {
+            final strings = AppLocalizations.of(context)!;
+            return Scaffold(
+              body: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(strings.learnerStorageFailed),
+                      FilledButton(
+                        onPressed: () async {
+                          if (retrying) return;
+                          retrying = true;
+                          await _openLearners();
+                        },
+                        child: Text(strings.libraryRetry),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
 }
 
 class CometBeatApp extends StatelessWidget {
@@ -115,9 +164,6 @@ class CometBeatApp extends StatelessWidget {
         ChangeNotifierProvider(
           create: (_) => DebugService()..load(),
         ),
-        ChangeNotifierProvider(
-          create: (_) => DawService(),
-        ),
         // WS-W2/W4 — ONE transport and ONE undo history for the whole app, so
         // surfaces can follow each other instead of each running a private
         // clock and a private stack. App-wide on purpose: two instances would
@@ -132,6 +178,9 @@ class CometBeatApp extends StatelessWidget {
         ),
         ChangeNotifierProvider(
           create: (_) => UndoService(),
+        ),
+        ChangeNotifierProvider(
+          create: (context) => DawService(history: context.read<UndoService>()),
         ),
         // WS-X6 — the clipboard, and it has to live HERE. Every surface falls
         // back to a private one when none is in scope, which is right for a

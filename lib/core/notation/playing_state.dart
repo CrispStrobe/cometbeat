@@ -15,12 +15,8 @@
 // interchange model and no reader work — and it is how real scores encode it, so
 // a file exported from here says the same thing to any other program.
 //
-// ⚠ PLAYBACK IS DELIBERATELY NOT WIRED. A plucked cello sounds nothing like a
-// bowed one, and we have no plucked sample; approximating it with a generic
-// pluck or a shortened bow note would make the preview lie about the page, which
-// is worse than a preview that is honestly incomplete. [playingStates] is the
-// seam a renderer will consume when there is a sample worth playing. Until then
-// the mark is notation only, and that is a stated limitation rather than a gap.
+// Each written voice carries its own state. The built-in cello resolves the
+// marks before expanding repeats or clipping a practice loop.
 //
 // Pure Dart (crisp_notation_core only).
 
@@ -63,7 +59,7 @@ PlayingState? playingStateFromMark(String text) {
 /// Resolved by reading in order: every note carries whatever state was last
 /// declared, and a part with no marking at all is [PlayingState.arco]
 /// throughout. Notes without ids are skipped.
-Map<String, PlayingState> playingStates(Score score) {
+Map<String, PlayingState> playingStates(Score score, {int voice = 0}) {
   final marks = <String, PlayingState>{};
   for (final annotation in score.annotations) {
     final state = playingStateFromMark(annotation.text);
@@ -73,7 +69,7 @@ Map<String, PlayingState> playingStates(Score score) {
   final out = <String, PlayingState>{};
   var current = PlayingState.arco;
   for (final measure in score.measures) {
-    for (final element in measure.elements) {
+    for (final element in measure.voiceAt(voice)) {
       if (element is! NoteElement || element.id == null) continue;
       // The mark takes effect ON the note it is attached to, not after it.
       current = marks[element.id!] ?? current;
@@ -110,12 +106,24 @@ Score scoreWithPlayingState(
   }
   final from = ids.indexOf(fromElementId);
   if (from < 0) return score;
-  final after = ids.sublist(from).toSet();
+  // Only the run up to the next opposite declaration changes. A later
+  // return to this state still matters, even when it uses the same text.
+  final redundant = <String>{fromElementId};
+  final declarations = {
+    for (final a in score.annotations)
+      if (playingStateFromMark(a.text) case final mark?) a.elementId: mark,
+  };
+  for (final id in ids.skip(from + 1)) {
+    final mark = declarations[id];
+    if (mark == null) continue;
+    if (mark != state) break;
+    redundant.add(id);
+  }
 
   final kept = <Annotation>[
     for (final a in score.annotations)
-      if (!(after.contains(a.elementId) &&
-          playingStateFromMark(a.text) == state))
+      if (!(redundant.contains(a.elementId) &&
+          playingStateFromMark(a.text) != null))
         a,
   ];
   return score.copyWith(

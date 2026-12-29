@@ -10,7 +10,8 @@
 // Dart (only depends on the loop-engine model) → unit-tested.
 
 import 'package:comet_beat/core/audio/loop_engine.dart'
-    show PatternCell, kPatternSteps;
+    show LoopMeter, PatternCell, kPatternSteps;
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:flutter/foundation.dart';
 
 /// An immutable snapshot of a shared tune: the melodic cells plus the
@@ -19,9 +20,11 @@ class SharedMelody {
   SharedMelody({
     required List<PatternCell> cells,
     required this.tempoBpm,
+    this.meter = LoopMeter.fourFour,
     this.instrument,
     this.key = 0,
     this.source = '',
+    this.credits = const ScoreCredits.empty(),
   }) : cells = List<PatternCell>.unmodifiable(cells);
 
   /// One bar-cycle of the melody, as the engine's own [PatternCell]s.
@@ -31,18 +34,32 @@ class SharedMelody {
   final String? instrument;
 
   final int tempoBpm;
+  final LoopMeter meter;
+  int get steps => cells.fold<int>(0, (n, cell) => n + cell.steps);
 
   /// Semitones the tune's pitches were transposed by (the authoring key).
   final int key;
 
   /// Which mode published it (e.g. 'loopmixer') — for a friendly note.
   final String source;
+  final ScoreCredits credits;
 
   /// True when there is no sounding note (all rests).
   bool get isEmpty => cells.every((c) => c.midis == null || c.midis!.isEmpty);
 
-  /// The cells, ready to hand to `LoopEngine.setUserTrack`.
-  List<PatternCell> toCells() => [...cells];
+  /// When the receiving editor transposes at playback, compensate once
+  /// so a round trip through an absolute-pitch editor keeps the same notes.
+  List<PatternCell> toCells({int? destinationKey}) {
+    final shift = destinationKey == null ? 0 : key - destinationKey;
+    if (shift == 0) return [...cells];
+    return [
+      for (final cell in cells)
+        if (cell.midis case final pitches?)
+          cell.copyWith(midis: [for (final midi in pitches) midi + shift])
+        else
+          cell,
+    ];
+  }
 }
 
 /// Converts a per-row melody grid (one absolute MIDI or null per step, as the
@@ -117,6 +134,22 @@ class MelodyBridge {
 
   SharedMelody? get current => melody.value;
   bool get hasMelody => melody.value != null && !melody.value!.isEmpty;
+
+  /// Incompatible meters can have the same number of eighths.
+  SharedMelody? availableFor({
+    LoopMeter? meter = LoopMeter.fourFour,
+    int? maxSteps,
+  }) {
+    final tune = current;
+    if (tune == null ||
+        tune.meter != meter ||
+        tune.isEmpty ||
+        tune.cells.any((cell) => cell.steps <= 0) ||
+        (maxSteps != null && tune.steps > maxSteps)) {
+      return null;
+    }
+    return tune;
+  }
 
   void publish(SharedMelody m) => melody.value = m;
 

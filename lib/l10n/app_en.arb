@@ -82,9 +82,18 @@
   "@workshopInstrumentBlank": {
     "description": "Score Editor: instrument preset when adding a part"
   },
-  "workshopPartFingerings": "Cello fingerings",
+  "workshopEditFingerings": "Edit fingerings",
+  "workshopReviewFingerings": "Review fingerings",
+  "workshopCurrentFingering": "Current",
+  "workshopFingeringHint": "Check the notes to change. Notes with existing fingerings start unchecked.",
+  "workshopStringNumbers": "String numbers",
+  "workshopApplyFingerings": "Apply",
+  "workshopClearFingerings": "Clear",
+  "workshopNoFingerings": "No suitable notes in this voice.",
+  "workshopFingeringsStale": "The score changed. Review the fingerings again.",
+  "workshopPartFingerings": "Fingering suggestions",
   "@workshopPartFingerings": {
-    "description": "Score Editor part menu: write cello fingerings into this part"
+    "description": "Score Editor part menu heading for bowed instruments and guitar"
   },
   "workshopFingeringsFirst": "Add — first position",
   "@workshopFingeringsFirst": {
@@ -302,6 +311,13 @@
   "workshopPaste": "Paste",
   "workshopMoveLeft": "Move left",
   "workshopMoveRight": "Move right",
+  "workshopTransferSelection": "Move selection to part",
+  "workshopTransferApply": "Move",
+  "workshopTransferContiguous": "Select consecutive notes or rests in one voice.",
+  "workshopTransferTransposition": "Choose a part with the same transposition.",
+  "workshopTransferFull": "The destination voice is full.",
+  "workshopTransferLinked": "This move would break a tie, tuplet, slur or hairpin.",
+  "workshopTransferStructure": "This selection contains a clef, meter, tempo, key or barline change.",
   "workshopExtendLeft": "Extend selection left",
   "workshopExtendRight": "Extend selection right",
   "workshopSelectedCount": "{count, plural, =1{1 selected} other{{count} selected}}",
@@ -342,6 +358,32 @@
   "workshopMarcato": "Marcato",
   "workshopFermata": "Fermata",
   "workshopBarNumbers": "Bar numbers",
+  "workshopBrowseScore": "Browse score",
+  "workshopBrowsePart": "Part",
+  "workshopSpokenNoteValue": "{base, select, maxima{maxima note} long{longa note} breve{double whole note} whole{whole note} half{half note} quarter{quarter note} eighth{eighth note} sixteenth{sixteenth note} thirtySecond{thirty-second note} sixtyFourth{sixty-fourth note} oneHundredTwentyEighth{one hundred twenty-eighth note} twoHundredFiftySixth{two hundred fifty-sixth note} fiveHundredTwelfth{five hundred twelfth note} oneThousandTwentyFourth{one thousand twenty-fourth note} other{note}}",
+  "@workshopSpokenNoteValue": {"placeholders": {"base": {"type": "String"}}},
+  "workshopSpokenRestValue": "{base, select, maxima{maxima rest} long{longa rest} breve{double whole rest} whole{whole rest} half{half rest} quarter{quarter rest} eighth{eighth rest} sixteenth{sixteenth rest} thirtySecond{thirty-second rest} sixtyFourth{sixty-fourth rest} oneHundredTwentyEighth{one hundred twenty-eighth rest} twoHundredFiftySixth{two hundred fifty-sixth rest} fiveHundredTwelfth{five hundred twelfth rest} oneThousandTwentyFourth{one thousand twenty-fourth rest} other{rest}}",
+  "@workshopSpokenRestValue": {"placeholders": {"base": {"type": "String"}}},
+  "workshopSpokenDots": "{dots, plural, =1{dotted {value}} other{double-dotted {value}}}",
+  "@workshopSpokenDots": {"placeholders": {"dots": {"type": "int"}, "value": {"type": "String"}}},
+  "workshopSpokenPitch": "{step}{accidental, select, doubleFlat{ double flat} flat{ flat} sharp{ sharp} doubleSharp{ double sharp} halfFlat{ half flat} halfSharp{ half sharp} sesquiFlat{ sesquiflat} sesquiSharp{ sesquisharp} other{}} {octave}",
+  "@workshopSpokenPitch": {"placeholders": {"step": {"type": "String"}, "accidental": {"type": "String"}, "octave": {"type": "int"}}},
+  "workshopSpokenNote": "{pitches} {duration}",
+  "@workshopSpokenNote": {"placeholders": {"pitches": {"type": "String"}, "duration": {"type": "String"}}},
+  "workshopSpokenChord": "{pitches} chord, {duration}",
+  "@workshopSpokenChord": {"placeholders": {"pitches": {"type": "String"}, "duration": {"type": "String"}}},
+  "workshopBrowseBar": "Bar {number}",
+  "@workshopBrowseBar": {
+    "placeholders": {
+      "number": {"type": "int"}
+    }
+  },
+  "workshopBrowseVoice": "Voice {number}",
+  "@workshopBrowseVoice": {
+    "placeholders": {
+      "number": {"type": "int"}
+    }
+  },
   "workshopNoteNames": "Note names",
   "workshopAnalysis": "Analysis (colour by harmony)",
   "workshopAnalysisHelp": "Tint notes by tonic, subdominant, or dominant function and show the detected harmony",
@@ -360,6 +402,23 @@
   "workshopTranscribing": "Listening to the recording…",
   "workshopPasteTokens": "Type or paste music…",
   "workshopPasteTokensHint": "ABC (X:1 K:G GABc|d2B2|), note names (c4:q d4 e4:h), LilyPond or scanner tokens",
+  "workshopVoiceLimit": "Voices 3 and 4 stay in their original bars. You can edit voices 1 and 2. Project updates must preserve timing and read-only voices. Save a copy for rhythm changes.",
+  "workshopProjectTracks": "Project tracks",
+  "workshopProjectUpdate": "Update “{name}”",
+  "@workshopProjectUpdate": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "workshopProjectUpdated": "Project track updated",
+  "workshopProjectBlocked": "The project track is unchanged. Check the timing and markings, or add a separate track to keep your edits.",
+  "workshopRhythmChanged": "In {part}, the rhythm differs from the original starting at bar {bar}. Check how voices 3 and 4 line up before exporting.",
+  "@workshopRhythmChanged": {
+    "placeholders": {
+      "part": { "type": "String" },
+      "bar": { "type": "int" }
+    }
+  },
   "workshopPasteTokensLoad": "Load",
   "workshopAddInstrument": "Add instrument",
   "workshopRemoveInstrument": "Remove this part",
@@ -424,6 +483,9 @@
   "voiceCatChiptune": "Chiptune",
   "voiceCatPlucked": "Plucked",
   "voicePreview": "Tap to hear · long-press to choose",
+  "voiceChoose": "Choose {name}",
+  "voiceUnavailable": "Could not load this voice. Check that its samples are still installed.",
+  "@voiceChoose": {"placeholders": {"name": {"type": "String"}}},
   "voicePluck": "Pluck",
   "voiceHarp": "Harp",
   "voicePluckBass": "Plucked bass",
@@ -643,6 +705,21 @@
   "loopArrangementRecord": "Record arrangement",
   "loopArrangementStop": "Stop recording arrangement",
   "loopArrangementSend": "Send arrangement to the Audio Editor",
+  "loopArrangementLoops": "Arrangement loops",
+  "loopArrangementHint": "Tap a loop to play its source in Loop Studio. Trims and mix effects stay in the Audio Editor.",
+  "loopArrangementEmpty": "Send a loop or a recorded arrangement to the Audio Editor to see its loops here.",
+  "loopArrangementReplace": "Replace with current loop",
+  "loopArrangementConfirm": "Replace this clip’s music with your current loop? Its start time and mix settings will stay the same.",
+  "loopArrangementChanged": "This clip changed. Select it again.",
+  "loopArrangementUndo": "Undo Audio Editor edit",
+  "loopArrangementRedo": "Redo Audio Editor edit",
+  "loopSectionHint": "Tap a section to open it in the Audio Editor. Hold and drag to reorder.",
+  "loopSectionOpen": "Open section {section} in the Audio Editor",
+  "loopSectionAddTitle": "Add the song as a new track?",
+  "loopSectionAddBody": "No track matches this section order, timing and mix. Add the entire song as loop clips and mark the selected section? Existing tracks will stay unchanged.",
+  "loopSectionAdd": "Add track and open",
+  "loopSectionAudio": "Loop clips can’t carry audio layers. Export the arrangement as audio to keep those layers.",
+  "@loopSectionOpen": {"placeholders": {"section": {"type": "String"}}},
   "loopArrangementTrack": "Loop Studio arrangement",
   "loopArrangementLength": "{passes,plural, =1{1 loop recorded} other{{passes} loops recorded}}",
   "@loopArrangementLength": {"placeholders": {"passes": {"type": "int"}}},
@@ -751,6 +828,18 @@
   "loopStyleNameBossa": "Bossa nova",
   "loopStyleNameSwing": "Swing",
   "loopStyleNameMarch": "March",
+  "loopStyleNameWaltz": "Waltz",
+  "loopStyleNameJig": "Jig",
+  "loopStyleNewMeter": "Start a new groove in {meter}?",
+  "@loopStyleNewMeter": {
+    "placeholders": {
+      "meter": {
+        "type": "String"
+      }
+    }
+  },
+  "loopStyleReplaceGrid": "This starts a new band and clears the sections. Undo brings back your previous groove and sections.",
+  "loopStyleStart": "Start groove",
   "loopStyleNameKinderlied": "Children's song",
   "loopStyleDiceTrack": "New take for {track}",
   "@loopStyleDiceTrack": {"placeholders": {"track": {"type": "String"}}},
@@ -769,6 +858,22 @@
   "loopMixerMySlots": "My grooves",
   "loopMixerSlotNameHint": "Name your groove",
   "loopMixerSave": "Save",
+  "loopMixerAssignMeter": "This pattern has no time signature. It will play in {meter}.",
+  "@loopMixerAssignMeter": {
+    "placeholders": {
+      "meter": {
+        "type": "String"
+      }
+    }
+  },
+  "loopMixerTrimSteps": "Only the first two bars fit. The ending will be trimmed by {steps} steps.",
+  "@loopMixerTrimSteps": {
+    "placeholders": {
+      "steps": {
+        "type": "int"
+      }
+    }
+  },
   "loopMixerSlotSaved": "Saved “{name}”",
   "@loopMixerSlotSaved": {
     "placeholders": {
@@ -825,6 +930,12 @@
     "description": "Pattern editor lens: every semitone, with note names, lengths and dynamics shown."
   },
   "loopEditorClear": "Clear part",
+  "loopEditorMidiStep": "MIDI step {position}",
+  "@loopEditorMidiStep": {
+    "placeholders": {
+      "position": {"type": "String"}
+    }
+  },
   "loopEditorReset": "Reset to preset",
   "@loopEditorReset": {
     "description": "Pattern editor: drop the edit and restore the track's preset pattern (Clear part empties it instead)."
@@ -899,7 +1010,9 @@
   "projectTemplateBeat": "Just a beat",
   "projectTemplateBand": "Whole band",
   "projectTemplateSlowBand": "Whole band, slower",
+  "projectCatalog": "Catalog",
   "projectBrowserTitle": "Your music",
+  "trayPutClip": "Copy source music to clipboard",
   "trayPutSample": "Put sample on clipboard",
   "trayTitle": "Clipboard",
   "trayEmpty": "Nothing here yet. Put something on it from any editor.",
@@ -1181,6 +1294,12 @@
   "dawTempoUp": "Faster",
   "dawTempoDown": "Slower",
   "dawAddTrack": "Add track",
+  "dawLaneToTracker": "Open lane in Advanced Tracker…",
+  "dawLaneCopyTitle": "Open a copy of this lane?",
+  "dawLaneCopyLosses": "Tracker will play one stereo sample from time zero. Gaps, trims and automation are baked in. Sends and master effects are rendered with this lane alone, without the mix limiter. Levels may change.\n\nClips, notes, routing and tempo changes won’t be editable. The grid uses the rounded starting tempo and may add silence at the end. The original lane stays here.",
+  "dawLaneOpenCopy": "Open copy",
+  "dawLaneNewScore": "New score clip…",
+  "dawLaneCopyFailed": "Couldn’t render this lane. Check for silence or shorten the lane.",
   "dawTrackTitle": "Track",
   "dawTrackName": "Name",
   "dawRenameTrack": "Rename",
@@ -1302,7 +1421,7 @@
   "helpVoiceLabTitle": "Voice Lab",
   "helpVoiceLabBody": "• Choose a neural voice; the first use downloads a small model.\n• Enter text and preview it through the selected voice.\n• Speed and pitch change the delivery.\n• Save a voice for lessons and narration.",
   "helpSongBookTitle": "Song Book",
-  "helpSongBookBody": "• Songs you save are listed here.\n• Open loads a song into an editor.\n• The ⋮ menu renames, duplicates or deletes.\n• Import adds a file; licences are shown before use.",
+  "helpSongBookBody": "• Tap a song to play it.\n• Choose Edit a copy beside a built-in piece or in a saved song’s ⋮ menu. Save creates a new entry.\n• Use the school icon to find teaching scores by title or melody.\n• Share MusicXML or MXL files to keep credits with the parts.",
   "helpLibraryTitle": "Library",
   "helpLibraryBody": "• Browse bundled songs, exercises and soundfonts.\n• Filter by source or tag.\n• Tap an item to preview and open it.\n• Licence notes explain what you may share.",
   "helpMixerTitle": "Mixer",
@@ -1312,7 +1431,7 @@
   "helpGigTitle": "Gig mode",
   "helpGigBody": "• Large, legible controls for the stage.\n• Swipe or tap to move between songs.\n• Auto-advance follows the setlist.\n• The screen stays awake while active.",
   "helpTunerTitle": "Tuner",
-  "helpTunerBody": "• Play a note; the needle shows how far off it is.\n• Set the reference pitch (A4) for the ensemble.\n• Pick an instrument preset for the string names.\n• Green means in tune.",
+  "helpTunerBody": "• Set A4 and choose how many cents count as in tune.\n• Pick a string, then tap Play tone to hear it. Without a selected string you hear A4.\n• Listening pauses during the tone and resumes afterward.\n• The graph shows the last five seconds. The percentage counts detected pitches only.",
   "helpSampleTitle": "Sample Extractor",
   "helpSampleBody": "• Load a song or a sample.\n• Drag the handles to set start and end.\n• Loop previews the selection.\n• Save writes a new sample or soundfont entry.",
   "helpImportTitle": "Import",
@@ -2005,6 +2124,9 @@
   "trackerFlowApply": "Apply",
   "trackerOpenWorkshop": "Open in Score Workshop",
   "trackerMenuOpenLibrary": "Open and Library",
+  "trackerMenuEdit": "Edit",
+  "trackerMenuPlayback": "Playback",
+  "trackerMenuView": "View",
   "trackerMenuSaveExport": "Save and Export",
   "trackerMenuShareSend": "Share and Send",
   "trackerSavedSong": "Saved to the Song Book",
@@ -2215,9 +2337,9 @@
   "trackerTutGrid": "This is a pattern grid: time runs top-to-bottom in rows, and each column is a track. Tap a cell to move the edit cursor, then play a note into it.",
   "trackerTutKeys": "Type notes on your computer keyboard. 'Piano keys' uses the classic tracker layout (Z–M is one octave, Q–I the next). 'Note names' lets you type a letter then an octave digit, e.g. F then 2 = F2. The ⓘ button lists every shortcut. On a touch screen, use the piano at the bottom.",
   "trackerTutStep": "'Step' is how many rows the cursor jumps down after each note — set it to your beat (e.g. 4) to enter notes quickly, or 0 to stay on one row.",
-  "trackerTutTransport": "The transport row plays and pauses, stops, and steps back/forward. 'Length' sets how many rows a pattern has (no more 2–3 bars!), and 'Tempo' sets the speed.",
-  "trackerTutArrange": "Build several patterns, then chain them into a song: add each one to the order list and press 'Play song'.",
-  "trackerTutTracks": "Add as many tracks as you like, give each its own instrument, and mute (M) or solo (S) them while you work. You can even import a real .mod/.xm/.s3m/.it module and edit it.",
+  "trackerTutTransport": "Use the top row to play, pause, stop or record notes. Swipe across the middle of the row to find Tempo and Length. Length sets the number of rows in a pattern.",
+  "trackerTutArrange": "Open Pattern to create sections and add them to the song in order. Try A, B, A, then tap Play song.",
+  "trackerTutTracks": "Give each track an instrument. Tap M to mute it or S to hear it alone. On a phone, open More actions (⋮) and choose Edit to add a track or Open and Library to import a module.",
   "myMelodyPrompt": "Write your melody — tap the staff or an instrument!",
   "inputStaff": "Staff",
   "inputPiano": "Piano",
@@ -2253,6 +2375,14 @@
   "importScanModelDownload": "Download",
   "importScanCancel": "Cancel",
   "importScanFailed": "Couldn't read the sheet music. Try a clearer, straight-on photo.",
+  "songEditCopy": "Edit a copy",
+  "songCopyTitle": "Copy of {title}",
+  "@songCopyTitle": {
+    "placeholders": {
+      "title": { "type": "String" }
+    }
+  },
+  "songTeachingCatalog": "Browse teaching scores",
   "songEdit": "Edit in Workshop",
   "songRescan": "Re-run recognition",
   "songRescanDone": "Re-recognised from the saved scan.",
@@ -3174,6 +3304,7 @@
     }
   },
   "learnerRestoreFailed": "That file is not a CometBeat progress backup",
+  "learnerStorageFailed": "Could not access learner data. Check your storage and try again.",
   "learnerBackupSaved": "Backup saved",
   "learnerSwitchTitle": "Who is playing?",
   "a11yPianoKey": "Piano key {n}",
@@ -3360,6 +3491,7 @@
   "errorLogClear": "Clear the log",
   "soundfontDownloadGm": "Download General MIDI",
   "soundfontLoad": "Load SoundFont",
+  "soundfontWebHint": "General MIDI downloads need the installed app. On the web, choose a local .sf2 or .sf3 file.",
   "soundfontOpenHint": "Open a .sf2 or .sf3 SoundFont to browse its instruments.",
   "soundfontChooseFile": "Choose SoundFont file…",
   "soundfontDownloadGmEllipsis": "Download General MIDI…",
@@ -3804,6 +3936,12 @@
   "gameChordProgressionSubtitle": "Strum the progression as it scrolls by",
   "micStart": "Start listening",
   "micStop": "Stop",
+  "micInput": "Microphone",
+  "micInputHint": "Used by the tuner and Play Along until you close the app.",
+  "micInputDefaultOnly": "Only the system default is available.",
+  "micInputListFailed": "Could not list microphones. Try again or use the system default.",
+  "micInputUnavailable": "The selected microphone is unavailable. Reconnect it or choose another input.",
+  "micInterrupted": "Microphone disconnected or interrupted. Check the input and start again.",
   "micPermissionDenied": "Microphone permission denied. Enable it in system settings.",
   "micUnsupported": "PCM capture is not supported on this device.",
   "micStartFailed": "Could not start the microphone: {detail}",
@@ -3823,6 +3961,14 @@
       }
     }
   },
+  "tunerHistory": "Pitch history · 5 s",
+  "tunerInTuneShare": "In tune",
+  "tunerTone": "Play tone",
+  "tunerOpenStrings": "Open strings (remove capo)",
+  "tunerOutOfRange": "Disabled strings are outside the tuner's detection range.",
+  "tunerPlaybackFailed": "Could not play the reference tone.",
+  "tunerTolerance": "Tuning tolerance",
+  "tunerMandolin": "Mandolin",
   "tunerReference": "Reference pitch",
   "tunerInstrument": "Instrument",
   "tunerInstrumentChromatic": "Chromatic",
@@ -3839,6 +3985,15 @@
     }
   },
   "tunerStringInTune": "In tune!",
+  "takeReport": "Pitch report",
+  "takeCsv": "Export CSV",
+  "takeUnmeasured": "No target pitch detected",
+  "takeAbsolute": "Mean error",
+  "takeMeasured": "Measured",
+  "takeCurrent": "This take",
+  "takePrevious": "Previous",
+  "takeLegend": "+ means sharp and − means flat. Mean error ignores direction. Measured shows how often the pitch was close enough to identify the target.",
+  "takeRepeatHint": "Repeat at the same tempo and difficulty to compare notes.",
   "playAlongScore": "Score",
   "playAlongNow": "Now",
   "playAlongYou": "You",
@@ -4544,6 +4699,12 @@
   "primerBeatHighwayKeys": "You can tap the pads, or use the number keys 1 to 5 — the number is written on each pad.",
   "primerBeatHighwayLadder": "Start at the top of the list: kick and snare only, slowly. Hats do not appear until you have those two, and you can slow any groove down further.",
   "trackerPads": "Pads",
+  "trackerMidiInput": "MIDI input",
+  "trackerMidiUnavailable": "MIDI access is unavailable. Check your device or browser permissions.",
+  "trackerMidiEmpty": "Connect a MIDI controller, then refresh.",
+  "trackerMidiWaiting": "Waiting for the selected controller to reconnect.",
+  "trackerMidiDisconnect": "Disconnect",
+  "trackerMidiRefresh": "Refresh",
   "trackerPadsHint": "Play notes with your fingers. While live record is on they land at the playhead — a chord spreads across the next channels.",
   "highwayPractiseThese": "Worth practising",
   "highwayMissedTimes": "{name} ({count}×)",
@@ -4563,14 +4724,18 @@
   "highwayReviewListening": "Listening to your take…",
   "trackerDropLossyTitle": "This drop loses something",
   "trackerDropAnyway": "Drop anyway",
-  "fxPresetsTitle": "Gespeicherte Effekte",
-  "fxPresetsHint": "Von dir gespeicherte Ketten — von überall. Tippe eine an, um sie hier zu verwenden.",
-  "fxPresetsEmpty": "Noch nichts gespeichert. Baue eine Kette und sichere sie hier.",
-  "fxPresetSaveCurrent": "Diese Kette sichern",
-  "fxPresetSaveTitle": "Name für diese Kette",
-  "fxPresetNameHint": "z. B. Warme Begleitung",
-  "fxPresetSave": "Sichern",
-  "fxPresetAutomationDropped": "Automation lässt sich nicht in einem Preset sichern — die Effekte bleiben, die bewegten Regler nicht.",
+  "fxPresetCopied": "Effect chain copied",
+  "fxPresetInvalid": "This chain could not be read.",
+  "browserChannelHint": "Drag a voice or chain to a channel header to replace its instrument or effects.",
+  "browserLaneHint": "Drag a chain to a track to replace its effects.",
+  "fxPresetsTitle": "Saved effects",
+  "fxPresetsHint": "Tap a saved chain to replace the effects in this rack.",
+  "fxPresetsEmpty": "No saved chains yet. Save a chain from an effects rack to see it here.",
+  "fxPresetSaveCurrent": "Save this chain",
+  "fxPresetSaveTitle": "Name this chain",
+  "fxPresetNameHint": "Warm backing",
+  "fxPresetSave": "Save",
+  "fxPresetAutomationDropped": "Presets keep effect settings but omit automation.",
   "trayPutSong": "Put song on clipboard",
   "trayPutTab": "Put tab on clipboard",
   "gameChart": "Chord Chart",
@@ -4630,6 +4795,10 @@
   "chartIntensity": "Intensity",
   "chartSwing": "Swing",
   "chartLoopSection": "Loop this section",
+  "chartLoopStop": "Stop repeating",
+  "chartLoopForever": "Repeat until stopped",
+  "chartLoopRepeats": "Repeat {n} more {n, plural, =1{time} other{times}}",
+  "@chartLoopRepeats": {"placeholders": {"n": {"type": "int"}}},
   "chartCountIn": "Count-in bars",
   "chartCountInClick": "Click count-in",
   "chartClick": "Click",

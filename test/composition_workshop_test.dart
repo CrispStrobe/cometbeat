@@ -3,19 +3,27 @@
 // and undoes/redoes. Note placement (from the piano) is covered by the
 // ScoreDocument model tests.
 
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:comet_beat/core/audio/loop_engine.dart' show PatternCell;
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show LoopMeter, PatternCell;
+import 'package:comet_beat/core/audio/synth.dart' show Instrument;
 import 'package:comet_beat/core/audio/tracker_engine.dart'
-    show SampleInstrument;
+    show PulseInstrument, SampleInstrument;
 import 'package:comet_beat/core/interop/app_mode.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart'
+    show LicensedWork, ScoreCredits;
 import 'package:comet_beat/core/note_naming.dart';
+import 'package:comet_beat/core/project/project_codec.dart';
 import 'package:comet_beat/core/services/audio_service.dart';
 import 'package:comet_beat/core/services/daw_service.dart';
 import 'package:comet_beat/core/services/melody_bridge.dart';
 import 'package:comet_beat/core/services/project_service.dart';
 import 'package:comet_beat/core/services/settings_service.dart';
+import 'package:comet_beat/features/games/composition/groove_notation.dart'
+    show grooveScore;
 import 'package:comet_beat/features/games/highway/note_highway_screen.dart';
 import 'package:comet_beat/features/games/songs/user_songs_service.dart';
 import 'package:comet_beat/features/workshop/screens/composition_workshop_screen.dart';
@@ -24,17 +32,25 @@ import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/widgets/piano_keyboard.dart';
 import 'package:crisp_notation/crisp_notation.dart'
     show
+        Clef,
+        DynamicLevel,
+        GraceStyle,
         InteractiveGrandStaffView,
         InteractiveMultiPartView,
+        Measure,
         MultiPartScore,
         MultiSystemView,
         NoteElement,
         NoteNameStyle,
         Pitch,
+        Score,
+        StaffTarget,
         Step,
         TimeSignature,
         bekernToScore,
         multiPartScoreFromGpif,
+        multiPartScoreFromMusicXml,
+        multiPartToMusicXml,
         readGpifFromGp,
         scoreFromMusicXml;
 import 'package:flutter/material.dart' hide Step;
@@ -44,9 +60,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-Widget _app() => MultiProvider(
+class _CapturedAudio extends AudioService {
+  Uint8List? wav;
+
+  @override
+  Future<void> startPlayer(Uint8List bytes) async {
+    wav = bytes;
+  }
+}
+
+Widget _app({AudioService? audio}) => MultiProvider(
       providers: [
-        Provider<AudioService>(create: (_) => AudioService()),
+        Provider<AudioService>(create: (_) => audio ?? AudioService()),
         ChangeNotifierProvider(create: (_) => UserSongsService()),
         ChangeNotifierProvider(create: (_) => SettingsService()),
         ChangeNotifierProvider(create: (_) => DawService()),
@@ -65,7 +90,7 @@ Widget _app() => MultiProvider(
 
 // Same providers as [_app], but hosts an arbitrary [home] so a test can inject
 // the CompositionWorkshopScreen's debug seams (e.g. debugScanImage for OMR).
-Widget _appHome(Widget home) => MultiProvider(
+Widget _appHome(Widget home, {Locale? locale}) => MultiProvider(
       providers: [
         Provider<AudioService>(create: (_) => AudioService()),
         ChangeNotifierProvider(create: (_) => UserSongsService()),
@@ -73,6 +98,7 @@ Widget _appHome(Widget home) => MultiProvider(
         ChangeNotifierProvider(create: (_) => DawService()),
       ],
       child: MaterialApp(
+        locale: locale,
         localizationsDelegates: const [
           AppLocalizations.delegate,
           GlobalMaterialLocalizations.delegate,
@@ -100,13 +126,20 @@ Finder _pianoKeyAt(int i) => find
 
 Finder _pianoKey() => _pianoKeyAt(16);
 
+// A checked item's label ignores pointers. Tap the interactive menu row.
+Finder _checkedItem(String label) => find.ancestor(
+      of: find.text(label),
+      matching:
+          find.byWidgetPredicate((widget) => widget is CheckedPopupMenuItem),
+    );
+
 // The Studio-tier controls (voice toggle, input-mode toggle, inspector) live on
 // the Studio shelf; flip it on via the ⋮ menu.
 Future<void> _enterStudio(WidgetTester tester) async {
   final l10n = await AppLocalizations.delegate.load(const Locale('en'));
   await tester.tap(find.byIcon(Icons.more_vert));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(l10n.workshopStudioMode));
+  await tester.tap(_checkedItem(l10n.workshopStudioMode));
   await tester.pumpAndSettle();
 }
 
@@ -122,11 +155,12 @@ Future<void> _tapInInspector(WidgetTester tester, String key) async {
 
 /// Four notes (default bowing D U D U) with the Studio inspector open.
 Future<CompositionWorkshopTester> _fourNotesWithInspector(
-  WidgetTester tester,
-) async {
+  WidgetTester tester, {
+  AudioService? audio,
+}) async {
   await tester.binding.setSurfaceSize(const Size(1000, 1600));
   addTearDown(() => tester.binding.setSurfaceSize(null));
-  await tester.pumpWidget(_app());
+  await tester.pumpWidget(_app(audio: audio));
   for (var i = 0; i < 4; i++) {
     await tester.tap(_pianoKeyAt(16 + i));
     await tester.pumpAndSettle();
@@ -135,12 +169,19 @@ Future<CompositionWorkshopTester> _fourNotesWithInspector(
   final l10n = await AppLocalizations.delegate.load(const Locale('en'));
   await tester.tap(find.byIcon(Icons.more_vert));
   await tester.pumpAndSettle();
-  await tester.tap(find.text(l10n.workshopInspector).last);
+  await tester.tap(_checkedItem(l10n.workshopInspector));
   await tester.pumpAndSettle();
   return _editor(tester);
 }
 
 void main() {
+  void useNarrowWindow(WidgetTester tester) {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(578, 545);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+  }
+
   group('WS-X1 — Score holds a live project link', () {
     Future<CompositionWorkshopTester> pumpWith(
       WidgetTester tester,
@@ -176,6 +217,196 @@ void main() {
       expect(projects.track(id)!.document, isA<MultiPartScore>());
     });
 
+    testWidgets('adding a fourth voice blocks live saves and allows a copy',
+        (tester) async {
+      final projects = ProjectService();
+      final ws = await pumpWith(tester, projects);
+      final id = ws.addToProject()!;
+      final source = projects.track(id)!.document;
+      final line = Score.simple(notes: 'c4:w').measures.first.elements;
+      final score = MultiPartScore([
+        Score(clef: Clef.treble, measures: [Measure(line, voice4: line)]),
+      ]);
+      ws.addDroppedParts(score);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Load'));
+      await tester.pumpAndSettle();
+      expect(ws.hasLiveProjectLink, isFalse);
+      expect(ws.writeBackToProject(), isFalse);
+      expect(projects.track(id)!.document, same(source));
+
+      final copy = ws.addToProject()!;
+      final saved = projects.track(copy)!.document! as MultiPartScore;
+      expect(saved.parts.last.measures.first.voice4, hasLength(1));
+      expect(ws.hasLiveProjectLink, isFalse);
+      expect(ws.writeBackToProject(), isFalse);
+      expect(ws.openProjectTrack(id), isTrue);
+      expect(ws.hasLiveProjectLink, isTrue);
+      expect(ws.writeBackToProject(), isTrue);
+      expect(projects.track(copy)!.document, same(saved));
+    });
+
+    testWidgets('project tracks reject stale updates and reused IDs',
+        (tester) async {
+      final projects = ProjectService();
+      final ws = await pumpWith(tester, projects);
+      final id = ws.addToProject()!;
+      final replacement = MultiPartScore([Score.simple(notes: 'c4:w')]);
+      projects.updateDocument(id, replacement);
+      expect(ws.writeBackToProject(), isFalse);
+      expect(projects.track(id)!.document, same(replacement));
+      expect(ws.openProjectTrack(id), isTrue);
+      projects.updateDocument(
+        id,
+        replacement,
+        scoreCredits: ScoreCredits.shared([]),
+      );
+      expect(ws.writeBackToProject(), isFalse);
+      expect(ws.openProjectTrack(id), isTrue);
+      projects.removeTrack(id);
+      projects.addTrack(id: id, kind: AppMode.tracker, document: null);
+      expect(ws.writeBackToProject(), isFalse);
+      expect(projects.track(id)!.document, isNull);
+    });
+
+    testWidgets('a failed codec preserves the linked track and the editor',
+        (tester) async {
+      final projects = ProjectService();
+      final ws = await pumpWith(tester, projects);
+      final id = projects.addTrack(
+        kind: AppMode.score,
+        document: MultiPartScore([
+          Score.simple(notes: 'c4:w ; r:w ; c4:w ; c3:w'),
+        ]),
+      );
+      final track = projects.track(id);
+      expect(ws.openProjectTrack(id), isTrue);
+      await tester.pumpAndSettle();
+      ws.debugSelect(ws.debugElementIds.first);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      final before = ws.debugMusicXmlExport();
+      addTearDown(resetProjectDocumentCodecs);
+      registerProjectDocumentCodec(
+        ProjectDocumentCodec(
+          kind: AppMode.score,
+          encode: (_) => {},
+          decode: (_) => null,
+        ),
+      );
+      expect(ws.writeBackToProject(), isFalse);
+      expect(ws.openProjectTrack(id), isFalse);
+      expect(projects.track(id), same(track));
+      expect(ws.debugMusicXmlExport(), before);
+      expect(ws.hasLiveProjectLink, isTrue);
+      resetProjectDocumentCodecs();
+      expect(ws.writeBackToProject(), isTrue);
+    });
+
+    testWidgets(
+        'project tracks open, block a timing edit and update after undo',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 1700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final projects = ProjectService();
+      final original = MultiPartScore([
+        Score.simple(notes: 'c4:w ; r:w ; c4:w ; c3:w'),
+      ]);
+      final id = projects.addTrack(
+        kind: AppMode.score,
+        name: 'Quartet',
+        document: original,
+      );
+      final ws = await pumpWith(tester, projects);
+      final l = await AppLocalizations.delegate.load(const Locale('en'));
+      Future<void> choose(String title) async {
+        await tester.tap(find.byIcon(Icons.more_vert));
+        await tester.pumpAndSettle();
+        final item = find.text(l.workshopProjectTracks);
+        await tester.ensureVisible(item);
+        await tester.tap(item);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(title));
+        await tester.pumpAndSettle();
+      }
+
+      await choose('Quartet');
+      expect(ws.hasLiveProjectLink, isTrue);
+      ws.debugSelect(ws.debugElementIds.first);
+      await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+      await tester.pumpAndSettle();
+      expect(ws.noteCount, 0);
+      await choose(l.workshopProjectUpdate('Quartet'));
+      expect(projects.track(id)!.document, same(original));
+      expect(find.text(l.workshopProjectBlocked), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.undo));
+      await tester.pumpAndSettle();
+      ws.debugSelect(ws.debugElementIds.first);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      await choose(l.workshopProjectUpdate('Quartet'));
+      expect(find.text(l.workshopProjectUpdated), findsOneWidget);
+      final updated = projects.track(id)!.document! as MultiPartScore;
+      expect(updated, isNot(same(original)));
+      final bar = updated.parts.first.measures.first;
+      expect(
+        (bar.elements.single as NoteElement).pitches.single.midiNumber,
+        61,
+      );
+      expect((bar.voice4.single as NoteElement).pitches.single.midiNumber, 48);
+      expect(ws.writeBackToProject(), isTrue);
+    });
+
+    testWidgets('narrow project menu adds a track and confirms replacement',
+        (tester) async {
+      useNarrowWindow(tester);
+      final projects = ProjectService();
+      final target = projects.addTrack(
+        kind: AppMode.score,
+        name: 'Other',
+        document: MultiPartScore([Score.simple(notes: 'c4:w')]),
+      );
+      final ws = await pumpWith(tester, projects);
+      final context = tester.element(find.byType(CompositionWorkshopScreen));
+      final l = AppLocalizations.of(context)!;
+      Future<void> choose(String title) async {
+        await tester.tap(find.byTooltip(l.workshopMoreActions));
+        await tester.pumpAndSettle();
+        final item = find.text(l.workshopProjectTracks);
+        await tester.ensureVisible(item);
+        await tester.pumpAndSettle();
+        await tester.tap(item);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(title));
+        await tester.pumpAndSettle();
+      }
+
+      await tester.ensureVisible(_pianoKeyAt(16));
+      await tester.tap(_pianoKeyAt(16));
+      await tester.pumpAndSettle();
+      await choose(l.projectAddTrack);
+      expect(projects.tracks, hasLength(2));
+      expect(ws.hasLiveProjectLink, isTrue);
+      final copy = projects.tracks.last;
+      await tester.tap(_pianoKeyAt(16));
+      await tester.pumpAndSettle();
+      await choose('Other');
+      expect(find.text(l.projectOpenConfirm('Other')), findsOneWidget);
+      await tester
+          .tap(find.text(MaterialLocalizations.of(context).cancelButtonLabel));
+      await tester.pumpAndSettle();
+      expect(ws.noteCount, 2);
+      expect(ws.writeBackToProject(), isTrue);
+      expect(projects.track(copy.id)!.document, isNot(same(copy.document)));
+      final previous = projects.track(target)!.document;
+      await choose('Other');
+      await tester.tap(find.widgetWithText(FilledButton, l.projectOpen));
+      await tester.pumpAndSettle();
+      expect(ws.noteCount, 1);
+      expect(ws.writeBackToProject(), isTrue);
+      expect(projects.track(target)!.document, isNot(same(previous)));
+    });
+
     testWidgets('a TRACKER track is refused, not silently converted',
         (tester) async {
       final projects = ProjectService();
@@ -200,11 +431,146 @@ void main() {
     MelodyBridge.instance.clear();
   });
 
-  Future<void> pump(WidgetTester tester) async {
+  Future<void> pump(WidgetTester tester, {AudioService? audio}) async {
     await tester.binding.setSurfaceSize(const Size(1000, 1600));
     addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_app(audio: audio));
+  }
+
+  Future<void> pumpNarrow(WidgetTester tester) async {
+    useNarrowWindow(tester);
     await tester.pumpWidget(_app());
   }
+
+  testWidgets('narrow actions sheet fits a short window and exposes Undo',
+      (tester) async {
+    await pumpNarrow(tester);
+    await tester.ensureVisible(_pianoKeyAt(16));
+    await tester.tap(_pianoKeyAt(16));
+    await tester.pump();
+    final context = tester.element(find.byType(CompositionWorkshopScreen));
+    expect(MediaQuery.sizeOf(context), const Size(578, 545));
+    final l10n = AppLocalizations.of(context)!;
+    await tester.tap(find.byTooltip(l10n.workshopMoreActions));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final browse = find.text(l10n.workshopBrowseScore);
+    await tester.ensureVisible(browse);
+    await tester.tap(browse);
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.workshopBrowseBar(1)), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(
+      find.byTooltip(MaterialLocalizations.of(context).closeButtonTooltip),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip(l10n.workshopMoreActions));
+    await tester.pumpAndSettle();
+
+    final undo = find.byIcon(Icons.undo);
+    await tester.ensureVisible(undo);
+    await tester.pump();
+    expect(undo.hitTestable(), findsOneWidget);
+    await tester.tap(undo);
+    await tester.pumpAndSettle();
+    expect(_editor(tester).noteCount, 0);
+  });
+
+  testWidgets('narrow clipboard controls work after scrolling into view',
+      (tester) async {
+    await pumpNarrow(tester);
+    for (var i = 0; i < 3; i++) {
+      await tester.ensureVisible(_pianoKeyAt(16 + i));
+      await tester.tap(_pianoKeyAt(16 + i));
+      await tester.pump();
+    }
+    expect(_editor(tester).noteCount, 3);
+    final copy = find.byIcon(Icons.copy);
+    final paste = find.byIcon(Icons.content_paste);
+    await tester.ensureVisible(copy);
+    await tester.pump();
+    expect(copy.hitTestable(), findsOneWidget);
+    await tester.tap(copy);
+    await tester.pump();
+    await tester.ensureVisible(paste);
+    await tester.pump();
+    expect(paste.hitTestable(), findsOneWidget);
+    await tester.tap(paste);
+    await tester.pump();
+    expect(_editor(tester).noteCount, 4);
+  });
+
+  testWidgets('score outline exposes parts, bars, voices and spoken notes',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _appHome(
+        CompositionWorkshopScreen(
+          initialNames: const ['Flute', 'Bass'],
+          initialScore: MultiPartScore([
+            Score.simple(
+              timeSignature: TimeSignature.fourFour,
+              notes: 'c4:q d4 e4 f4 | g4:q a4 b4 c5',
+            ),
+            Score.simple(
+              timeSignature: TimeSignature.fourFour,
+              notes: 'e4:q e4 e4 e4 ; g3:q g3 g3 g3 | a3:q b3 c4 d4',
+            ),
+          ]),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final editor = _editor(tester);
+    final partBefore = editor.activePartIndex;
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Browse score'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('score-outline-part')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bass').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Bar 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Voice 2'), findsOneWidget);
+    final firstNote = find.text('G 3 quarter note').first;
+    expect(tester.getSemantics(firstNote).label, 'G 3 quarter note');
+    expect(find.text('A 3 quarter note'), findsNothing);
+
+    await tester.tap(find.text('Bar 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bar 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('A 3 quarter note'), findsOneWidget);
+    expect(find.text('G 3 quarter note'), findsNothing);
+    expect(editor.activePartIndex, partBefore);
+  });
+
+  testWidgets('score outline exposes German note descriptions in semantics',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _appHome(
+        CompositionWorkshopScreen(
+          initialScore: MultiPartScore([Score.simple(notes: 'b4:q')]),
+        ),
+        locale: const Locale('de'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Partitur lesen'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Takt 1'));
+    await tester.pumpAndSettle();
+    final note = find.text('H, Oktave 4, Viertelnote');
+    expect(tester.getSemantics(note).label, 'H, Oktave 4, Viertelnote');
+  });
 
   testWidgets('renders the multi-line canvas and the piano input dock',
       (tester) async {
@@ -228,6 +594,50 @@ void main() {
     expect(daw.clipCount, 1);
     expect(daw.bake(), isNotEmpty); // the placed note renders as a clip
   });
+
+  for (final meter in [LoopMeter.threeFour, LoopMeter.sixEight]) {
+    testWidgets('${meter.signature} workshop exchanges two bars of melody',
+        (tester) async {
+      final score = grooveScore(
+        const [
+          PatternCell(midis: [64], steps: 2),
+          PatternCell(steps: 10),
+        ],
+        meter: meter,
+      );
+      await tester.binding.setSurfaceSize(const Size(1000, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        _appHome(
+          CompositionWorkshopScreen(initialScore: MultiPartScore([score])),
+        ),
+      );
+      final editor = _editor(tester);
+      editor.shareMelody();
+      final tune = MelodyBridge.instance.current!;
+      expect(tune.meter, meter);
+      expect(tune.steps, 12);
+      expect(tune.cells.first.steps, 2);
+      final before = editor.noteCount;
+      MelodyBridge.instance.publish(
+        SharedMelody(
+          cells: tune.cells,
+          tempoBpm: 120,
+          meter: meter == LoopMeter.threeFour
+              ? LoopMeter.sixEight
+              : LoopMeter.threeFour,
+        ),
+      );
+      expect(editor.canLoadSharedMelody, isFalse);
+      editor.loadSharedMelody();
+      expect(editor.noteCount, before);
+      MelodyBridge.instance.publish(tune);
+      expect(editor.canLoadSharedMelody, isTrue);
+      editor.loadSharedMelody();
+      await tester.pump();
+      expect(editor.noteCount, greaterThan(before));
+    });
+  }
 
   testWidgets('loads a shared tune (MelodyBridge) in as notes + a rest',
       (tester) async {
@@ -284,7 +694,7 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.workshopAnalysis));
+    await tester.tap(_checkedItem(l10n.workshopAnalysis));
     await tester.pumpAndSettle();
 
     // The banner appears with the detected key (empty score → C major default).
@@ -296,7 +706,7 @@ void main() {
     // Toggling it off removes the banner again.
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.workshopAnalysis));
+    await tester.tap(_checkedItem(l10n.workshopAnalysis));
     await tester.pumpAndSettle();
     expect(find.text('C Major'), findsNothing);
   });
@@ -311,7 +721,7 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.workshopAnalysis));
+    await tester.tap(_checkedItem(l10n.workshopAnalysis));
     await tester.pumpAndSettle();
 
     final view = tester.widget<MultiSystemView>(find.byType(MultiSystemView));
@@ -441,7 +851,7 @@ void main() {
     // Turn Analysis on.
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.workshopAnalysis));
+    await tester.tap(_checkedItem(l10n.workshopAnalysis));
     await tester.pumpAndSettle();
 
     final view = tester.widget<InteractiveMultiPartView>(
@@ -480,7 +890,7 @@ void main() {
     expect(editor.inspectMode, isFalse);
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.inspectMode));
+    await tester.tap(_checkedItem(l10n.inspectMode));
     await tester.pumpAndSettle();
     expect(editor.inspectMode, isTrue);
 
@@ -511,7 +921,7 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.inspectMode));
+    await tester.tap(_checkedItem(l10n.inspectMode));
     await tester.pumpAndSettle();
 
     // Now hovering the note raises the floating card…
@@ -739,6 +1149,66 @@ void main() {
     expect(find.text(l10n.myMelodySaved), findsOneWidget);
   });
 
+  testWidgets('Workshop keeps only the surviving credit in a saved duet',
+      (tester) async {
+    await pump(tester);
+    final context = tester.element(find.byType(CompositionWorkshopScreen));
+    final songs = context.read<UserSongsService>();
+    final l10n = AppLocalizations.of(context)!;
+    const credit = LicensedWork(
+      title: 'Catalog fixture',
+      creator: 'A. Writer',
+      license: 'CC BY-SA 4.0',
+    );
+    const removed = LicensedWork(title: 'Other piece', license: 'CC BY 4.0');
+    final duet = MultiPartScore([
+      Score.simple(notes: 'd4:w'),
+      Score.simple(notes: 'c4:w'),
+    ]);
+    final source = ImportedSong.fromWorkshop(
+      id: 'fixture',
+      title: credit.title,
+      credits: ScoreCredits.byPart(const [
+        [removed],
+        [credit],
+      ]),
+      musicXml: multiPartToMusicXml(duet),
+    );
+    songs.addSong(ImportedSong.fromJson(source.toJson()));
+    await tester.tap(find.byIcon(Icons.more_vert).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.workshopLoadFromLibrary));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text(credit.title),
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(credit.title));
+    await tester.pumpAndSettle();
+    expect(_editor(tester).partCount, 2);
+    await tester.tap(find.byIcon(Icons.tune).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.workshopRemoveInstrument));
+    await tester.pumpAndSettle();
+    expect(_editor(tester).partCount, 1);
+    await tester.tap(find.byIcon(Icons.more_vert).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.myMelodySave));
+    await tester.pumpAndSettle();
+    expect(songs.songs, hasLength(2));
+    final copy = ImportedSong.fromJson(songs.songs.last.toJson());
+    expect(copy.credits, [credit]);
+    expect(copy.attribution, credit.creditLine);
+    expect(copy.score.measures.first.elements.single, isA<NoteElement>());
+  });
+
   testWidgets('editSongId makes Save update the source song in place', (
     tester,
   ) async {
@@ -876,13 +1346,13 @@ void main() {
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
     expect(find.text(l10n.workshopInspector), findsNothing);
-    await tester.tap(find.text(l10n.workshopStudioMode)); // enter Studio
+    await tester.tap(_checkedItem(l10n.workshopStudioMode)); // enter Studio
     await tester.pumpAndSettle();
 
     // In Studio, toggle the inspector on from the ⋮ menu.
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.workshopInspector));
+    await tester.tap(_checkedItem(l10n.workshopInspector));
     await tester.pumpAndSettle();
 
     // The panel now shows, with the selected note's editable properties.
@@ -914,7 +1384,7 @@ void main() {
     await _enterStudio(tester);
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.workshopInspector));
+    await tester.tap(_checkedItem(l10n.workshopInspector));
     await tester.pumpAndSettle();
     expect(find.text(l10n.workshopStaccato), findsOneWidget);
   });
@@ -935,7 +1405,7 @@ void main() {
     await _enterStudio(tester);
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.workshopInspector));
+    await tester.tap(_checkedItem(l10n.workshopInspector));
     await tester.pumpAndSettle();
 
     // The rest now has a bar-anchored Structure section: it defaults to "No
@@ -958,7 +1428,7 @@ void main() {
     await _enterStudio(tester);
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.workshopInspector));
+    await tester.tap(_checkedItem(l10n.workshopInspector));
     await tester.pumpAndSettle();
 
     // The Structure section now carries inline Key + Time-signature controls,
@@ -988,7 +1458,7 @@ void main() {
     await _enterStudio(tester);
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.workshopInspector));
+    await tester.tap(_checkedItem(l10n.workshopInspector));
     await tester.pumpAndSettle();
 
     // The rest now has a length control (it used to be a dead end) with a chip
@@ -1017,7 +1487,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(palette);
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.workshopRepeatEnd));
+    await tester.tap(_checkedItem(l10n.workshopRepeatEnd));
     await tester.pumpAndSettle();
 
     // The Studio inspector's Structure section reflects that anchored change:
@@ -1026,7 +1496,7 @@ void main() {
     await _enterStudio(tester);
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.workshopInspector));
+    await tester.tap(_checkedItem(l10n.workshopInspector));
     await tester.pumpAndSettle();
 
     expect(find.text(l10n.workshopStructure), findsOneWidget);
@@ -1118,10 +1588,14 @@ void main() {
   testWidgets('Play with an instrument is available before note entry',
       (tester) async {
     await pump(tester);
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(CompositionWorkshopScreen)),
+    )!;
     final button = tester.widget<IconButton>(
-      find.ancestor(
-        of: find.byIcon(Icons.piano_outlined),
-        matching: find.byType(IconButton),
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is IconButton &&
+            widget.tooltip == l10n.workshopPlayWithInstrument,
       ),
     );
     expect(button.onPressed, isNotNull);
@@ -1165,7 +1639,7 @@ void main() {
     await tester.tap(palette);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Trill'));
+    await tester.tap(_checkedItem('Trill'));
     await tester.pumpAndSettle();
 
     // Reopen; the Trill item is now checked.
@@ -1194,7 +1668,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-    await tester.tap(find.text(l10n.workshopRepeatEnd));
+    await tester.tap(_checkedItem(l10n.workshopRepeatEnd));
     await tester.pumpAndSettle();
 
     // The single bar now ends with a repeat barline.
@@ -1211,6 +1685,99 @@ void main() {
       ),
     );
     expect(checked.checked, isTrue);
+  });
+
+  testWidgets('palette markings follow their note through MusicXML export',
+      (tester) async {
+    const xml = '''
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Flute</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+        <time><beats>2</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>
+      <note><pitch><step>F</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>
+    </measure>
+  </part>
+</score-partwise>
+''';
+    final imported = importMultiPart(
+      'markings.musicxml',
+      Uint8List.fromList(utf8.encode(xml)),
+    );
+    await tester.binding.setSurfaceSize(const Size(1000, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _appHome(CompositionWorkshopScreen(initialScore: imported)),
+    );
+    await tester.pumpAndSettle();
+    final editor = _editor(tester);
+    final originalIds = editor.debugElementIds;
+    expect(originalIds, hasLength(4));
+    editor.debugSelect(originalIds.last);
+    await tester.pumpAndSettle();
+
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(CompositionWorkshopScreen)),
+    )!;
+    final palette = find.byTooltip(l10n.workshopArticulations);
+    Future<void> choose(Finder item) async {
+      await tester.ensureVisible(palette);
+      await tester.tap(palette);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(item);
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+
+    await choose(_checkedItem(DynamicLevel.f.name));
+    await choose(_checkedItem(l10n.workshopRepeatEnd));
+    await choose(find.text(l10n.workshopChangeHere));
+    final dialog = find.byType(AlertDialog);
+    await tester.tap(
+      find
+          .descendant(of: dialog, matching: find.byType(DropdownButton<Clef?>))
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester
+        .tap(find.textContaining(RegExp(r'  bass$')).hitTestable().last);
+    await tester.pumpAndSettle();
+    final material = MaterialLocalizations.of(tester.element(dialog));
+    await tester.tap(find.text(material.okButtonLabel));
+    await tester.pumpAndSettle();
+
+    Score exported() => scoreFromMusicXml(editor.debugMusicXmlExport());
+    final before = exported();
+    expect(before.measures, hasLength(2));
+    expect(before.measures.last.clefChange, Clef.bass);
+    expect(before.measures.last.endRepeat, isTrue);
+
+    editor.debugSelect(originalIds.first);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(_pianoKey());
+    await tester.tap(_pianoKey());
+    await tester.pumpAndSettle();
+
+    final after = exported();
+    expect(after.measures, hasLength(3));
+    expect(after.measures.take(2).every((m) => !m.endRepeat), isTrue);
+    expect(after.measures[1].clefChange, isNull);
+    final moved = after.measures.last;
+    expect(moved.clefChange, Clef.bass);
+    expect(moved.endRepeat, isTrue);
+    final note = moved.elements.whereType<NoteElement>().single;
+    expect(note.pitches.single, const Pitch(Step.f));
+    expect(after.dynamics.single.level, DynamicLevel.f);
+    expect(after.dynamics.single.elementId, note.id);
   });
 
   testWidgets('the palette opens the mid-score "change from here" dialog',
@@ -1267,21 +1834,67 @@ void main() {
     expect(find.byIcon(Icons.stop), findsNothing);
   });
 
-  testWidgets('playback drives both voices without crashing', (tester) async {
+  testWidgets('playback highlights do not rebuild the toolbar', (tester) async {
     await pump(tester);
+    await tester.tap(_pianoKeyAt(16));
+    await tester.pump();
+    await tester.tap(_pianoKeyAt(18));
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.play_arrow));
+    await tester.pump();
+    final editor = _editor(tester);
+    final toolbar = tester.widget<AppBar>(find.byType(AppBar));
+    final score =
+        tester.widget<MultiSystemView>(find.byType(MultiSystemView)).score;
+    final ids = editor.debugElementIds;
+    Map<String, Color> elementColorsOf() => tester
+        .widget<MultiSystemView>(find.byType(MultiSystemView))
+        .elementColors;
+    editor.debugTickPlayback(0.01);
+    await tester.pump();
+    expect(elementColorsOf()[ids.first], Colors.green);
+    expect(tester.widget<AppBar>(find.byType(AppBar)), same(toolbar));
+    expect(
+      tester.widget<MultiSystemView>(find.byType(MultiSystemView)).score,
+      same(score),
+    );
+    editor.debugTickPlayback(0.7);
+    await tester.pump();
+    expect(elementColorsOf()[ids.last], Colors.green);
+    expect(tester.widget<AppBar>(find.byType(AppBar)), same(toolbar));
+    await tester.tap(find.byIcon(Icons.stop));
+    await tester.pump();
+    expect(find.byIcon(Icons.play_arrow), findsOneWidget);
+    expect(elementColorsOf().values, isNot(contains(Colors.green)));
+  });
+
+  testWidgets('two simultaneous quarters sound and highlight for one beat',
+      (tester) async {
+    final audio = _CapturedAudio();
+    await pump(tester, audio: audio);
     final l10n = await AppLocalizations.delegate.load(const Locale('en'));
     await tester.tap(_pianoKey()); // a voice-1 note
     await tester.pump();
     await _enterStudio(tester); // the voice toggle is a Studio control
     await tester.tap(find.text(l10n.workshopVoice2));
     await tester.pump();
-    await tester.tap(_pianoKey()); // a voice-2 note
+    await tester.tap(_pianoKeyAt(18)); // a different pitch in voice 2
     await tester.pump();
 
-    // The transport renders both voices into the mix (voice 2 used to be silent).
+    audio.wav = null; // Ignore the note-entry previews.
     await tester.tap(find.byIcon(Icons.play_arrow));
     await tester.pump();
     expect(find.byIcon(Icons.stop), findsOneWidget);
+    final bytes = audio.wav!;
+    final byteRate = ByteData.sublistView(bytes).getUint32(28, Endian.little);
+    expect((bytes.length - 44) / byteRate, 0.5);
+    _editor(tester).debugTickPlayback(0.25);
+    await tester.pump();
+    final view = tester.widget<MultiSystemView>(find.byType(MultiSystemView));
+    expect(
+      view.elementColors.values.where((c) => c == Colors.green),
+      hasLength(2),
+    );
     await tester.tap(find.byIcon(Icons.stop));
     await tester.pump();
     expect(find.byIcon(Icons.play_arrow), findsOneWidget);
@@ -1306,7 +1919,7 @@ void main() {
     }
 
     // Arming count-in sticks.
-    await tester.tap(find.text(l10n.workshopCountIn));
+    await tester.tap(_checkedItem(l10n.workshopCountIn));
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
@@ -1319,9 +1932,10 @@ void main() {
     expect(countIn.checked, isTrue);
   });
 
-  testWidgets('playback still runs with count-in and loop armed',
+  testWidgets('loop restarts reuse the click-free WAV until Stop',
       (tester) async {
-    await pump(tester);
+    final audio = _CapturedAudio()..voice = const PulseInstrument('pulse');
+    await pump(tester, audio: audio);
     final l10n = await AppLocalizations.delegate.load(const Locale('en'));
     await tester.tap(_pianoKeyAt(16));
     await tester.pump();
@@ -1332,7 +1946,7 @@ void main() {
     for (final label in [l10n.workshopCountIn, l10n.workshopLoopSelection]) {
       await tester.tap(find.byIcon(Icons.more_vert));
       await tester.pumpAndSettle();
-      await tester.tap(find.text(label));
+      await tester.tap(_checkedItem(label));
       await tester.pumpAndSettle();
     }
 
@@ -1340,6 +1954,20 @@ void main() {
     await tester.tap(find.byIcon(Icons.play_arrow));
     await tester.pump();
     expect(find.byIcon(Icons.stop), findsOneWidget);
+    final counted = audio.wav!;
+    final editor = _editor(tester);
+    editor.debugTickPlayback(10);
+    await tester.pump();
+    final loop = audio.wav!;
+    final staff = tester.widget<MultiSystemView>(find.byType(MultiSystemView));
+    expect(staff.elementColors[editor.debugElementIds.last], Colors.green);
+    expect(loop.length, 44 + 44100); // one quarter note at 120 BPM
+    expect(counted.skip(counted.length - (loop.length - 44)), loop.skip(44));
+    expect(counted.length, greaterThan(loop.length));
+    audio.wav = null;
+    editor.debugTickPlayback(10);
+    await tester.pump();
+    expect(audio.wav, same(loop));
     await tester.tap(find.byIcon(Icons.stop));
     await tester.pump();
     expect(find.byIcon(Icons.play_arrow), findsOneWidget);
@@ -1355,7 +1983,7 @@ void main() {
     expect(find.text('1×'), findsOneWidget);
     await tester.tap(find.text('1×'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('0.5×').last); // the menu item
+    await tester.tap(_checkedItem('0.5×')); // the menu item
     await tester.pumpAndSettle();
 
     // The chip now reads 0.5× and 1× is no longer shown.
@@ -1381,6 +2009,17 @@ void main() {
     await tester.pump();
     expect(find.byIcon(Icons.stop), findsOneWidget);
 
+    final toolbar = tester.widget<AppBar>(find.byType(AppBar));
+    _editor(tester).debugTickPlayback(0.01);
+    await tester.pump();
+    final sounding = tester
+        .widget<MultiPartCanvas>(find.byType(MultiPartCanvas))
+        .highlightedIds;
+    expect(sounding, hasLength(2));
+    expect(sounding.any((id) => id.startsWith('p0:')), isTrue);
+    expect(sounding.any((id) => id.startsWith('p1:')), isTrue);
+    expect(tester.widget<AppBar>(find.byType(AppBar)), same(toolbar));
+
     await tester.tap(find.byIcon(Icons.stop));
     await tester.pump();
     expect(find.byIcon(Icons.play_arrow), findsOneWidget);
@@ -1398,7 +2037,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.tune).first);
     await tester.pumpAndSettle();
     expect(find.text(l10n.workshopMutePart), findsOneWidget);
-    await tester.tap(find.text(l10n.workshopMutePart));
+    await tester.tap(_checkedItem(l10n.workshopMutePart));
     await tester.pumpAndSettle();
 
     // Reopen: the mute item is now checked.
@@ -1424,7 +2063,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-    await tester.tap(find.text(l10n.workshopGraceNotes).last);
+    await tester.tap(_checkedItem(l10n.workshopGraceNotes));
     await tester.pumpAndSettle();
 
     // The editor shows the empty hint, the note buttons and the style toggle.
@@ -1438,6 +2077,86 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(l10n.workshopGraceEmpty), findsNothing);
     expect(find.byType(InputChip), findsOneWidget);
+  });
+
+  testWidgets('an edited grace-note run survives multipart MusicXML export',
+      (tester) async {
+    const xml = '''
+<score-partwise version="4.0">
+  <part-list>
+    <score-part id="P1"><part-name>Flute</part-name></score-part>
+    <score-part id="P2"><part-name>Cello</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions></attributes>
+      <note><grace slash="yes"/><pitch><step>D</step><octave>4</octave></pitch><type>eighth</type></note>
+      <note><grace slash="yes"/><pitch><step>E</step><alter>-1</alter><octave>4</octave></pitch><type>eighth</type></note>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+  </part>
+  <part id="P2">
+    <measure number="1">
+      <attributes><divisions>1</divisions></attributes>
+      <note><pitch><step>G</step><octave>3</octave></pitch><duration>4</duration><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>
+''';
+    const d = Pitch(Step.d);
+    const eFlat = Pitch(Step.e, alter: -1);
+    final imported = importMultiPart(
+      'grace-run.musicxml',
+      Uint8List.fromList(utf8.encode(xml)),
+    );
+    NoteElement hostIn(MultiPartScore score, int part) =>
+        score.parts[part].measures.first.elements
+            .whereType<NoteElement>()
+            .single;
+
+    final original = hostIn(imported, 0);
+    expect(original.graceNotes, [d, eFlat]);
+    expect(original.graceStyle, GraceStyle.acciaccatura);
+    await tester.binding.setSurfaceSize(const Size(1000, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _appHome(CompositionWorkshopScreen(initialScore: imported)),
+    );
+    await tester.pumpAndSettle();
+    final editor = _editor(tester);
+    editor.debugSelect(editor.debugElementIds.single);
+    await tester.pumpAndSettle();
+    final palette = find.byIcon(Icons.expand_less);
+    await tester.ensureVisible(palette);
+    await tester.tap(palette);
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(tester.element(palette))!;
+    await tester.tap(_checkedItem(l10n.workshopGraceNotes));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(InputChip), findsNWidgets(2));
+    final dialog = tester.element(find.byType(AlertDialog));
+    final material = MaterialLocalizations.of(dialog);
+    await tester.tap(
+      find.descendant(
+        of: find.widgetWithText(InputChip, d.toString()),
+        matching: find.byTooltip(material.deleteButtonTooltip),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(OutlinedButton, 'D'));
+    await tester.tap(find.text(l10n.workshopGraceAppoggiatura));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(material.okButtonLabel));
+    await tester.pumpAndSettle();
+
+    final exported = multiPartScoreFromMusicXml(editor.debugMusicXmlExport());
+    final edited = hostIn(exported, 0);
+    expect(edited.graceNotes, [eFlat, d]);
+    expect(edited.graceStyle, GraceStyle.appoggiatura);
+    expect(edited.pitches, original.pitches);
+    expect(edited.duration, original.duration);
+    expect(hostIn(exported, 1).pitches, hostIn(imported, 1).pitches);
   });
 
   testWidgets('the ⋮ menu opens the initial-tempo dialog', (tester) async {
@@ -1819,6 +2538,71 @@ void main() {
     expect(elements.last.pitches.length, 1);
   });
 
+  testWidgets('dragging across staves cannot edit a destination note',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _appHome(
+        CompositionWorkshopScreen(
+          initialScore: MultiPartScore([
+            Score.simple(notes: 'c4:q ; g3:q'),
+            Score.simple(notes: 'e4:q'),
+          ]),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    InteractiveMultiPartView canvas() =>
+        tester.widget<InteractiveMultiPartView>(
+          find.byType(InteractiveMultiPartView),
+        );
+    NoteElement note(int part) => canvas()
+        .document
+        .parts[part]
+        .measures
+        .first
+        .elements
+        .whereType<NoteElement>()
+        .first;
+    final sourceId = note(0).id!;
+    final destinationId = note(1).id!;
+    expect(sourceId.split(':').last, destinationId.split(':').last);
+    final activePart = _editor(tester).activePartIndex;
+    const target = StaffTarget(staffPosition: 8, measureIndex: 0);
+
+    canvas().onElementDragStart!(sourceId);
+    canvas().onElementDragUpdate!(sourceId, 1, target);
+    await tester.pump();
+    expect(canvas().ghostTarget, isNull);
+    canvas().onElementDragEnd!(sourceId, 1, target);
+    await tester.pump();
+    expect(note(0).pitches.single.midiNumber, 60);
+    expect(note(1).pitches.single.midiNumber, 64);
+    expect(_editor(tester).activePartIndex, activePart);
+
+    canvas().onElementDragStart!(sourceId);
+    canvas().onElementDragEnd!(sourceId, 0, target);
+    await tester.pump();
+    expect(
+      note(0).pitches.single.midiNumber,
+      target.pitchFor(canvas().document.parts.first.clef).midiNumber,
+    );
+    expect(note(1).pitches.single.midiNumber, 64);
+
+    NoteElement secondVoiceNote() =>
+        canvas().document.parts.first.measures.first.voice2.single
+            as NoteElement;
+    final voiceId = secondVoiceNote().id!;
+    canvas().onElementDragStart!(voiceId);
+    canvas().onElementDragEnd!(voiceId, 0, target);
+    await tester.pump();
+    expect(
+      secondVoiceNote().pitches,
+      [target.pitchFor(canvas().document.parts.first.clef)],
+    );
+  });
+
   testWidgets('part view shows one part alone, and back to the full score',
       (tester) async {
     await pump(tester);
@@ -1845,6 +2629,65 @@ void main() {
     editor.debugTogglePartView(1);
     await tester.pumpAndSettle();
     expect(find.byType(MultiSystemView), findsNothing);
+  });
+
+  testWidgets('the score transfer action moves a note to the chosen voice',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _appHome(
+        CompositionWorkshopScreen(
+          initialScore: MultiPartScore([
+            Score.simple(notes: 'c4:q d4:q'),
+            Score.simple(notes: 'e4:q'),
+          ]),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final editor = _editor(tester);
+    editor.debugSelect(editor.debugElementIds.first);
+    await tester.pumpAndSettle();
+
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(CompositionWorkshopScreen)),
+    )!;
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    final action = find.text(l10n.workshopTransferSelection);
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('score-transfer-voice')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.workshopVoice2Long).last);
+    await tester.pumpAndSettle();
+    await tester
+        .tap(find.widgetWithText(FilledButton, l10n.workshopTransferApply));
+    await tester.pumpAndSettle();
+
+    expect(editor.activePartIndex, 1);
+    final exported = multiPartScoreFromMusicXml(editor.debugMusicXmlExport());
+    final note =
+        exported.parts.last.measures.first.voice2.single as NoteElement;
+    expect(note.pitches, [const Pitch(Step.c)]);
+
+    final undo = find.byTooltip(l10n.myMelodyUndo);
+    await tester.ensureVisible(undo);
+    await tester.tap(undo);
+    await tester.pumpAndSettle();
+    expect(editor.activePartIndex, 0);
+    expect(editor.noteCount, 2);
+    expect(
+      multiPartScoreFromMusicXml(editor.debugMusicXmlExport())
+          .parts
+          .last
+          .measures
+          .first
+          .voice2,
+      isEmpty,
+    );
   });
 
   testWidgets('Select mode stops the keyboard from placing notes',
@@ -2055,6 +2898,39 @@ void main() {
     expect(find.text('—'), findsWidgets);
   });
 
+  testWidgets('the export sheet locates rhythm changes beside a fixed voice',
+      (tester) async {
+    final bar = Score.simple(notes: 'c4:w').measures.first;
+    final score = Score(
+      clef: Clef.treble,
+      measures: [bar, bar.copyWith(voice3: bar.elements)],
+    );
+    await tester.binding.setSurfaceSize(const Size(1000, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _appHome(
+        CompositionWorkshopScreen(
+          initialScore: MultiPartScore([score]),
+          initialNames: const ['Flöte'],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final editor = _editor(tester);
+    editor.debugSelect(editor.debugElementIds.last);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+    await tester.pumpAndSettle();
+    expect(editor.noteCount, 1);
+    final l10n = await AppLocalizations.delegate.load(const Locale('en'));
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.workshopExport));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.workshopRhythmChanged('Flöte', 2)), findsOneWidget);
+    expect(find.textContaining('MusicXML'), findsWidgets);
+  });
+
   testWidgets('the export sheet lists many formats', (tester) async {
     await pump(tester);
     await tester.tap(_pianoKey()); // a note so export enables
@@ -2092,6 +2968,38 @@ void main() {
       findsNothing,
       reason: 'nothing is lost with one part, so do not nag',
     );
+  });
+
+  testWidgets('image export checks just the active instrument', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final part = Score.simple(notes: 'c4:q');
+    await tester.pumpWidget(
+      _appHome(
+        CompositionWorkshopScreen(
+          initialScore: MultiPartScore([part, part]),
+          initialCredits: ScoreCredits.byPart(const [
+            [LicensedWork(title: 'Visible source', license: 'CC BY 4.0')],
+            [LicensedWork(title: 'Hidden source', license: 'Unknown')],
+          ]),
+        ),
+      ),
+    );
+    final context = tester.element(find.byType(CompositionWorkshopScreen));
+    final l10n = AppLocalizations.of(context)!;
+    await tester.tap(find.byIcon(Icons.more_vert).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.workshopExport));
+    await tester.pumpAndSettle();
+    final svg = find.textContaining('SVG');
+    await tester.ensureVisible(svg);
+    await tester.pumpAndSettle();
+    await tester.tap(svg);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Visible source'), findsOneWidget);
+    expect(find.textContaining('Hidden source'), findsNothing);
+    await tester.tap(find.text(l10n.dawCancel));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('the export sheet warns which formats drop the other parts',
@@ -2135,8 +3043,13 @@ void main() {
         ('mxl', false),
         ('mid', false),
         ('abc', false),
+        ('mei', false),
+        ('krn', false),
+        ('mscx', false),
+        ('mscz', false),
         ('gp', false),
         ('ly', false),
+        ('brf', false),
         ('pdf', false),
         ('pdf', true),
       ],
@@ -2165,8 +3078,23 @@ void main() {
     // ABC → two V: voices.
     final (_, abc) = await _editor(tester).debugGenerateExport('abc');
     expect(abc, isNotNull);
-    final voices = RegExp(r'^V:\d+ name=', multiLine: true).allMatches(abc!);
+    final voices = RegExp(r'^V:\d+ .*name=', multiLine: true).allMatches(abc!);
     expect(voices.length, 2);
+
+    for (final ext in ['mei', 'krn']) {
+      final (_, text) = await _editor(tester).debugGenerateExport(ext);
+      expect(
+        importMultiPart('score.$ext', Uint8List.fromList(utf8.encode(text!)))
+            .parts,
+        hasLength(2),
+        reason: ext,
+      );
+    }
+    final (_, mscx) = await _editor(tester).debugGenerateExport('mscx');
+    expect(
+      RegExp(r'<Staff id="\d+">').allMatches(mscx!).length,
+      greaterThanOrEqualTo(2),
+    );
 
     // GP tab → a .gp (ZIP/PK header) with two GP tracks, notes recoverable.
     final (gp, _) = await _editor(tester).debugGenerateExport('gp');
@@ -2205,6 +3133,99 @@ void main() {
     expect(find.byType(MultiSystemView), findsNothing);
   });
 
+  testWidgets(
+      'a percussion clef survives staff entry, drag and MusicXML export',
+      (tester) async {
+    const xml = '''
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Drums</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><clef><sign>percussion</sign></clef></attributes>
+      <note>
+        <unpitched><display-step>G</display-step><display-octave>4</display-octave></unpitched>
+        <duration>4</duration><type>whole</type>
+      </note>
+    </measure>
+  </part>
+</score-partwise>
+''';
+    final imported = importMultiPart(
+      'percussion.musicxml',
+      Uint8List.fromList(utf8.encode(xml)),
+    );
+    await tester.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      _appHome(CompositionWorkshopScreen(initialScore: imported)),
+    );
+    await tester.pumpAndSettle();
+    MultiSystemView staff() =>
+        tester.widget<MultiSystemView>(find.byType(MultiSystemView));
+    expect(staff().score.clef, Clef.percussion);
+
+    await tester.tap(find.text('𝄥').hitTestable().first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('𝄢').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(staff().score.clef, Clef.bass);
+    await tester.tap(find.text('𝄢').hitTestable().first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('𝄥').hitTestable().last);
+    await tester.pumpAndSettle();
+    expect(staff().score.clef, Clef.percussion);
+
+    const placement = StaffTarget(staffPosition: 0, measureIndex: 0);
+    staff().onStaffTap!(placement);
+    await tester.pumpAndSettle();
+    final added = staff().score.measures.last.elements.whereType<NoteElement>();
+    expect(added.single.pitches, [const Pitch(Step.e)]);
+    const drop = StaffTarget(staffPosition: 1, measureIndex: 1);
+    staff().onElementDragStart!(added.single.id!);
+    staff().onElementDragEnd!(added.single.id!, drop);
+    await tester.pumpAndSettle();
+
+    final exported = scoreFromMusicXml(_editor(tester).debugMusicXmlExport());
+    expect(exported.clef, Clef.percussion);
+    expect(
+      exported.measures.expand((m) => m.elements).whereType<NoteElement>().map(
+            (note) => note.pitches.single,
+          ),
+      [const Pitch(Step.g), const Pitch(Step.f)],
+    );
+  });
+
+  testWidgets('grand staff playback keeps both clefs and clears on completion',
+      (tester) async {
+    await pump(tester);
+    await tester.tap(_pianoKey());
+    await tester.pump();
+    await tester.tap(find.text('𝄞').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('𝄞𝄢').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.play_arrow));
+    await tester.pump();
+
+    InteractiveGrandStaffView staff() =>
+        tester.widget<InteractiveGrandStaffView>(
+          find.byType(InteractiveGrandStaffView),
+        );
+    final editor = _editor(tester);
+    final original = staff().grandStaff;
+    final toolbar = tester.widget<AppBar>(find.byType(AppBar));
+    editor.debugTickPlayback(0.01);
+    await tester.pump();
+    expect(staff().grandStaff, same(original));
+    expect(staff().elementColors.values, contains(Colors.green));
+    expect(tester.widget<AppBar>(find.byType(AppBar)), same(toolbar));
+
+    editor.debugTickPlayback(10);
+    await tester.pump();
+    expect(staff().elementColors.values, isNot(contains(Colors.green)));
+    expect(find.byIcon(Icons.play_arrow), findsOneWidget);
+  });
+
   // ---- G6: multi-instrument ------------------------------------------------
 
   testWidgets('starts as a single-part editor (one part, single-staff canvas)',
@@ -2237,7 +3258,7 @@ void main() {
     expect(_editor(tester).activePartIndex, 0);
   });
 
-  testWidgets('removing an instrument returns to the single-part editor',
+  testWidgets('removing an instrument can be undone from the editor',
       (tester) async {
     await pump(tester);
     await tester.tap(find.byKey(const ValueKey('workshop-add-instrument')));
@@ -2252,6 +3273,22 @@ void main() {
     expect(_editor(tester).partCount, 1);
     expect(find.byType(MultiSystemView), findsOneWidget);
     expect(find.byType(InteractiveMultiPartView), findsNothing);
+
+    final undo = find.byTooltip(l10n.myMelodyUndo);
+    await tester.ensureVisible(undo);
+    await tester.tap(undo);
+    await tester.pumpAndSettle();
+    expect(_editor(tester).partCount, 2);
+    expect(find.byType(InteractiveMultiPartView), findsOneWidget);
+
+    _editor(tester).debugFocusEntry();
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyY);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(_editor(tester).partCount, 1);
+    expect(find.byType(MultiSystemView), findsOneWidget);
   });
 
   testWidgets('the full-score canvas is interactive (staff-tap + drag wired)',
@@ -2352,7 +3389,7 @@ void main() {
     }
 
     expect((await openAndFindSplit()).checked, isFalse);
-    await tester.tap(find.text(l10n.workshopSplitNotes));
+    await tester.tap(_checkedItem(l10n.workshopSplitNotes));
     await tester.pumpAndSettle();
     expect(
       (await openAndFindSplit()).checked,
@@ -2385,7 +3422,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
     final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-    await tester.tap(find.text(l10n.workshopBarNumbers));
+    await tester.tap(_checkedItem(l10n.workshopBarNumbers));
     await tester.pumpAndSettle();
 
     // The app overlay draws single-part bar numbers (every measure); the engine
@@ -2408,7 +3445,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
     final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-    await tester.tap(find.text(l10n.workshopBarNumbers));
+    await tester.tap(_checkedItem(l10n.workshopBarNumbers));
     await tester.pumpAndSettle();
 
     expect(view().showMeasureNumbers, isTrue);
@@ -2424,7 +3461,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
     final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-    await tester.tap(find.text(l10n.workshopNoteNames));
+    await tester.tap(_checkedItem(l10n.workshopNoteNames));
     await tester.pumpAndSettle();
 
     // Names are painted by the app overlay so octave numbers (for example F2)
@@ -2449,7 +3486,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.tune).first);
     await tester.pumpAndSettle();
     final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-    await tester.tap(find.text(l10n.workshopBreakBarlineBelow));
+    await tester.tap(_checkedItem(l10n.workshopBreakBarlineBelow));
     await tester.pump();
 
     expect(view().document.barlineGroups, isNotEmpty);
@@ -2467,7 +3504,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
     final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-    await tester.tap(find.text(l10n.workshopNoteNames));
+    await tester.tap(_checkedItem(l10n.workshopNoteNames));
     await tester.pumpAndSettle();
 
     expect(view().showNoteNames, isTrue);
@@ -2490,10 +3527,40 @@ void main() {
     await tester.tap(find.byIcon(Icons.more_vert));
     await tester.pumpAndSettle();
     final l10n = await AppLocalizations.delegate.load(const Locale('en'));
-    await tester.tap(find.text(l10n.workshopBarNumbers));
+    await tester.tap(_checkedItem(l10n.workshopBarNumbers));
     await tester.pumpAndSettle();
 
     expect(view().showMeasureNumbers, isTrue);
+  });
+
+  testWidgets('a fourth voice needs confirmation before appending parts',
+      (tester) async {
+    await pump(tester);
+    final editor = _editor(tester);
+    final line = Score.simple(notes: 'c4:w').measures.first.elements;
+    final score = MultiPartScore([
+      Score(clef: Clef.treble, measures: [Measure(line, voice4: line)]),
+    ]);
+    editor.addDroppedParts(score);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Voices 3 and 4'), findsOneWidget);
+    final cancel = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextButton),
+    );
+    await tester.tap(cancel);
+    await tester.pumpAndSettle();
+    expect(editor.partCount, 1);
+    editor.addDroppedParts(score);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Load'));
+    await tester.pumpAndSettle();
+    expect(editor.partCount, 2);
+    final exported = multiPartScoreFromMusicXml(editor.debugMusicXmlExport());
+    expect(
+      exported.parts.last.measures.first.voice4.single,
+      isA<NoteElement>(),
+    );
   });
 
   testWidgets('Scan sheet music (OMR): a recognised image loads as notes',
@@ -2563,6 +3630,91 @@ void main() {
       reason: 'the new part should carry the instrument name',
     );
   });
+  testWidgets('edit, cancel, clear and undo a manual fingering',
+      (tester) async {
+    final editor = await _fourNotesWithInspector(tester);
+    final ids = editor.debugElementIds;
+    editor.debugSelect(ids.first);
+    await tester.pumpAndSettle();
+    final apply = find.byKey(const ValueKey('fingering-apply'));
+    Future<void> choose(String digit) async {
+      await _tapInInspector(tester, 'workshop-edit-fingerings');
+      await tester.tap(find.byKey(const ValueKey('fingering-0-0')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(digit).last);
+      await tester.pumpAndSettle();
+    }
+
+    await choose('T');
+    await tester.tap(apply);
+    await tester.pumpAndSettle();
+    final marked = editor.debugMusicXmlExport();
+    expect(marked, contains('<fingering>T</fingering>'));
+    expect(editor.debugElementIds, ids);
+
+    await choose('2');
+    await tester.tap(
+      find.text(
+        MaterialLocalizations.of(tester.element(apply)).cancelButtonLabel,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(editor.debugMusicXmlExport(), marked);
+
+    await _tapInInspector(tester, 'workshop-edit-fingerings');
+    await tester.tap(find.byKey(const ValueKey('fingering-clear')));
+    await tester.pumpAndSettle();
+    expect(editor.debugMusicXmlExport(), isNot(contains('<fingering')));
+    final l10n = await AppLocalizations.delegate.load(const Locale('en'));
+    final undo = find.byTooltip(l10n.myMelodyUndo);
+    await tester.ensureVisible(undo);
+    await tester.tap(undo);
+    await tester.pumpAndSettle();
+    expect(editor.debugMusicXmlExport(), marked);
+  });
+
+  testWidgets('review leaves existing fingerings unchecked', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final seed = Score.simple(notes: 'e3:q f3:q');
+    final bar = seed.measures.first;
+    final first = bar.elements.first as NoteElement;
+    final score = seed.copyWith(
+      measures: [
+        bar.copyWith(
+          elements: [
+            first.copyWith(fingerings: [4]),
+            bar.elements.last,
+          ],
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      _appHome(
+        CompositionWorkshopScreen(initialScore: MultiPartScore([score])),
+        locale: const Locale('de'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = await AppLocalizations.delegate.load(const Locale('de'));
+    await tester.tap(find.byIcon(Icons.tune).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.workshopFingeringsNeck));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.workshopReviewFingerings), findsOneWidget);
+    bool included(int i) => tester
+        .widget<Checkbox>(find.byKey(ValueKey('fingering-include-$i')))
+        .value!;
+    expect(included(0), isFalse);
+    expect(included(1), isTrue);
+    await tester.tap(find.byKey(const ValueKey('fingering-apply')));
+    await tester.pumpAndSettle();
+    final result = scoreFromMusicXml(_editor(tester).debugMusicXmlExport());
+    final notes = result.measures.first.elements.whereType<NoteElement>();
+    expect(notes.first.fingerings, [4]);
+    expect(notes.last.fingerings, isNotEmpty);
+  });
+
   testWidgets('cello fingerings are an EDIT: they reach the exported score',
       (tester) async {
     await pump(tester);
@@ -2583,6 +3735,13 @@ void main() {
     await tester.tap(find.byIcon(Icons.tune).first);
     await tester.pumpAndSettle();
     await tester.tap(find.text(l10n.workshopFingeringsNeck));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.workshopReviewFingerings), findsOneWidget);
+    expect(
+      _editor(tester).debugMusicXmlExport(),
+      isNot(contains('<fingering')),
+    );
+    await tester.tap(find.byKey(const ValueKey('fingering-apply')));
     await tester.pumpAndSettle();
 
     // After: they are in the DOCUMENT, so they survive export — which is the
@@ -2620,6 +3779,13 @@ void main() {
     await tester.tap(find.byIcon(Icons.tune).first);
     await tester.pumpAndSettle();
     await tester.tap(find.text(l10n.workshopFingeringsGuitar));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.workshopReviewFingerings), findsOneWidget);
+    expect(
+      _editor(tester).debugMusicXmlExport(),
+      isNot(contains('<fingering')),
+    );
+    await tester.tap(find.byKey(const ValueKey('fingering-apply')));
     await tester.pumpAndSettle();
 
     final (_, xml) = await _editor(tester).debugGenerateExport('musicxml');
@@ -2681,6 +3847,56 @@ void main() {
   });
 
   group('SE-C1 pizzicato / arco', () {
+    testWidgets('cello playback changes only the marked notes', (tester) async {
+      final audio = _CapturedAudio()..instrument = Instrument.cello;
+      final editor = await _fourNotesWithInspector(tester, audio: audio);
+      Future<Uint8List> play() async {
+        audio.wav = null;
+        await tester.tap(find.byIcon(Icons.play_arrow));
+        await tester.pump();
+        final bytes = audio.wav!;
+        await tester.tap(find.byIcon(Icons.stop));
+        await tester.pumpAndSettle();
+        return bytes;
+      }
+
+      final before = await play();
+      editor.debugSelect(editor.debugElementIds[0]);
+      await tester.pumpAndSettle();
+      await _tapInInspector(tester, 'workshop-playing-pizzicato');
+      editor.debugSelect(editor.debugElementIds[2]);
+      await tester.pumpAndSettle();
+      await _tapInInspector(tester, 'workshop-playing-arco');
+      final after = await play();
+      expect(after.length, before.length);
+      // The WAV is peak-normalized. Compare early and late levels within
+      // each note so that one louder pluck cannot obscure a return to arco.
+      double decay(Uint8List wav, int note) {
+        final data = ByteData.sublistView(wav);
+        final length = (wav.length - 44) ~/ 8;
+        final start = note * length;
+        double level(int offset) {
+          var total = 0.0;
+          for (var i = 0; i < 882; i++) {
+            total += data
+                .getInt16(44 + 2 * (start + offset + i), Endian.little)
+                .abs();
+          }
+          return total;
+        }
+
+        return level(length - 1100) / level(220);
+      }
+
+      for (var i = 0; i < 4; i++) {
+        final reference = decay(before, i);
+        expect(
+          decay(after, i),
+          i < 2 ? lessThan(reference / 2) : closeTo(reference, 0.01),
+        );
+      }
+    });
+
     testWidgets('marking pizz. holds from that note on, and reaches the export',
         (tester) async {
       final editor = await _fourNotesWithInspector(tester);
@@ -2747,12 +3963,7 @@ void main() {
 
     testWidgets('a SECOND lock keeps the first — the locks survive a re-flow',
         (tester) async {
-      // ⚠ The re-flow reloads the document, which RE-ISSUES element ids (that
-      // is why the selection is restored by index). The lock map is keyed by
-      // id, so this is the test that says whether those keys still mean
-      // anything on the second pass — a teacher marks up a part stroke by
-      // stroke, and each mark silently undoing the last would be worse than
-      // no feature.
+      // Each correction must keep the preceding locked stroke.
       final editor = await _fourNotesWithInspector(tester);
       editor.debugSelect(editor.debugElementIds[1]);
       await tester.pumpAndSettle();

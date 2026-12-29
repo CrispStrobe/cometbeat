@@ -12,7 +12,163 @@ in code or docs, and we never frame the design as matching anyone. Interchange
 
 ---
 
-## The finding: 28 missing features, but far fewer real causes
+## Current Score and Tab coverage
+
+See [notation coverage](NOTATION_COVERAGE.md) for the current CLI and GUI
+format matrix. It supersedes the older format limits in the original gap analysis.
+
+The [Score Workshop inspector](../lib/features/workshop/screens/composition_workshop_screen_inspector.dart)
+offers categorized insertion actions and a grace-note editor for ordered pitches
+and grace style. The [Score document](../lib/features/workshop/model/score_document.dart)
+also supports inline clefs, a second voice and tempo changes. The test suite
+exercises the insertion palette and grace-note editor, and checks that a single
+grace note survives multipart assembly.
+
+The [Project tracks menu](NOTATION_COVERAGE.md#updating-a-project-track)
+opens score tracks and offers separate actions to update a linked track
+or add a copy. Workshop checks scores containing read-only voices through
+the project codec before opening them or accepting an update.
+
+Marquee selection picks the part and voice with the most enclosed elements.
+Tapping a note selects its owning part and voice. Note dragging changes pitch
+within that part and voice. A drop on another part is canceled.
+Score supports the percussion clef in its staff and part pickers and in the
+change dialog. Tab Workshop owns tablature editing, including drum tab. The
+[root plan](../PLAN.md#score-and-tab) tracks interchange fixtures and the
+remaining editing work.
+
+## Playing a score
+
+The [Score Workshop transport](../lib/features/workshop/workshop_playback.dart)
+uses the first staff's tempo changes, repeats and bar starts for the whole
+ensemble, even when that staff is muted. Each voice plays on its own track.
+The cursor follows both voices, and transposing instruments sound at concert
+pitch. A tie sustains the matching pitches while the cursor moves to the next
+notehead. When only some pitches are tied, they keep their original dynamics
+and bowing while the other tones sound again. A rest breaks the tie.
+
+Opening and saving MusicXML preserves individual chord ties, notehead
+shapes, stem direction, arpeggio direction and tremolo marks in either voice.
+When editing a chord, inserting a pitch keeps existing notehead shapes and
+fingerings with their original pitches. The Tie control clears a partial tie.
+Turning it on again ties all matching pitches to the next note.
+
+In split mode, a note or rest can have several written pieces across a
+barline. Selecting any piece highlights all of them and loops the full
+duration. Copy, drag and delete act on a single item. Notes tied by hand
+remain individually selectable. A tuplet moves to the next bar as a group
+when it fits there. Clef changes inside nested tuplets follow the sounding
+duration, including hidden timing changes. If the editor cannot split a note
+exactly with the available values, it keeps the note intact, even when it
+exceeds the bar length.
+
+The Play button and **Play with an instrument** use the same timing,
+concert pitches, dynamics and per-part effects. Silent bars delay a voice’s
+entrance. The player mixes each part’s voices before applying its effects,
+then combines the parts. Lowering a part’s gain keeps it quieter in the mix.
+The instrument preview plays the whole score and lets sampled notes ring
+out. The transport stops at the cursor boundary.
+
+A practice loop resumes held accompaniment at the selected beat. A fading
+pluck keeps decaying, a tied note keeps its original dynamics, and an
+ornament starts on the pitch due at that beat. A staccato note that has
+already ended stays silent. The player tapers the cut edges over up to
+three milliseconds. Both playback modes keep written rests at the end,
+including empty metered bars and multi-measure rests.
+
+Selecting one bar inside a repeat loops its first pass. The count-in follows
+the tempo and meter at the selection. Its metronome clicks bypass instrument
+sounds and effects. The first beat is accented. Every pass uses the same
+rendered music until Stop, with the live project mixer applied on each pass.
+
+Select the built-in **Cello** sound to hear the difference between **pizz.**
+and **arco**. A pizzicato mark switches that voice to a synthesized pluck
+until arco restores the bow. Loops inherit the written state at their start.
+Under a slur, consecutive bowed notes with the same number of pitches share
+a continuous bow stroke. A rest or a fresh loop starts a new stroke.
+The instrument preview uses the same cello synthesis. Other instrument
+choices and recorded samples keep their own sound.
+
+Tremolo beams repeat the written pitches. Trills, short trills, mordents,
+turns and inverted turns use the key at the note, including mid-score key
+changes. Explicit trill accidentals override the key. The cursor stays on
+the written note while the ornament plays.
+
+## Playing a score in the Audio Editor
+
+Score Workshop follows the written tempo changes. A score clip in the
+Audio Editor keeps its saved quarter-note duration throughout the clip.
+Sending an edit back to the clip preserves that duration.
+
+When all parts have the same number of bars, the first staff sets bar
+starts and repeat order for the ensemble. Parts with different bar counts
+play from the same starting point and follow their own bars and repeats.
+Rests before an entrance and after the last note count toward clip length.
+
+Projects save the notation and supported instrument presets together.
+Older projects with an unvoiced score use the default piano. For an
+external SoundFont, the project keeps the audio and editable notation.
+You can listen without the bank. After reopening and editing the notes,
+select the external instrument again to hear the new notes in that sound.
+
+## Sharing a score
+
+In the Song Book, tap **Edit a copy** beside a built-in piece or choose it
+from a saved song's menu. Save in Score Workshop creates a separate entry.
+Discard leaves the library unchanged. The original keeps its scan and its
+place in any songbooks.
+
+To share offline, export **MusicXML** or **MusicXML (compressed)** and
+transfer the file to the other learner. Import it in the Song Book or open
+it in Score Workshop. **Sources & credits** lists the works and their
+available web links after saving. Exporting one instrument includes only
+its sources. Shared credits stay with every part that uses them.
+
+CometBeat stores a readable notice and a table of credit assignments in
+MusicXML miscellaneous fields. The original copyright stays in the score.
+Other editors may discard those fields. Other export formats do not carry
+the CometBeat table.
+
+For new material, **Browse teaching scores** in the Song Book searches
+the online catalog by title or melody. It offers supported scores marked
+public domain or CC0, plus CC BY scores with a named creator. CometBeat
+checks the downloaded score's embedded credits too. Save a copy for later
+offline use.
+
+## Reviewing fingerings
+
+Open the part menu and choose a bowed instrument skill level or guitar under
+**Fingering suggestions**. The review shows the part, voice, bar and pitch.
+Notes with existing fingerings start unchecked. Check a note to replace its
+digits, or change a digit to include that note. Bowed suggestions have separate
+controls for string numbers and bow directions. Cancel leaves the score intact.
+Apply saves the checked notes together, so one Undo restores the previous marks.
+
+In Studio, select notes and choose **Edit fingerings** in the inspector.
+Use **0** for an open string, **T** for thumb and **–** for an unmarked chord
+tone. Clear removes the digits on the checked notes. MusicXML preserves which
+chord tones carry the digits. Bow locks and the skill level are editor settings.
+The resulting marks travel with the score.
+
+## Cross-part note transfer
+
+**Move selection to part** moves a contiguous selection to a chosen part and
+voice. It inserts the run after the destination selection or appends it if that
+voice has no selection. The moved elements receive fresh IDs, and the editor
+selects the run in the destination voice.
+
+Both parts must have the same transposition. The move carries notes, rests,
+durations, note properties and credits. It remaps fully contained markings and
+rejects moves that would break a tie, tuplet or spanning mark, exceed the
+destination capacity or carry a structural marking. Each part keeps its own
+meter and rhythm policy.
+
+Score history records part edits and structural commands in chronological
+order. It retains up to 100 undo steps and restores the parts in place. A
+transfer uses one history step to restore both parts, the active part, voices
+and selections.
+
+## Original gap analysis from July 2026
 
 A full inventory of the editor (2026-07-16) listed ~28 things the desktop
 reference class has that we lack. Read as a list, that's a multi-year backlog.
@@ -106,14 +262,11 @@ barline". So make it explicit policy on the document: `RhythmPolicy.spill`
 `RhythmPolicy.split` (Studio — an overflowing note splits into tied notes across
 the barline; bars keep identity).
 
-Split **explicitly in the model, not at build time**: store two tied elements
-rather than one logical note that `buildScore` splits into two noteheads. Build-
-time splitting would force one id → two noteheads, which breaks `highlightedIds`,
-hit-testing, lyric anchoring and `DynamicMarking` — all of which assume id ↔
-notehead 1:1. Splitting needs `List<NoteDuration> notate(Fraction)`; **the
-library has no public one** (only private single-value lookups in the readers),
-and since `NoteDuration` is base + ≤2 dots, 5/8 *must* become tied half+eighth.
-Write it locally, propose upstreaming later.
+The implementation keeps one editor element per entered note. During reflow
+each generated continuation receives its own ID and a reference to the source
+element. The first piece retains the original ID, lyrics and dynamics. The
+document discards the mapping whenever it invalidates the score. This lets a
+meter change remove a barline tie without changing the editable note.
 
 **Under-full bars stay legal and unpadded** — "always full, pad the remainder"
 would violate the Sandbox constraint (type 3 quarters in 4/4, get an unrequested
@@ -193,21 +346,6 @@ the notation-depth gaps one at a time:
       `EditorElement` (not a side-map — rides the element snapshot for free);
       "Ornament: …" palette row. Round-trips.
 
-**Remaining notation-depth items (each its own commit; see the handover):**
-
-- [ ] **Grace notes** — `NoteElement.graceNotes` is a *list* of notes (+ a
-      `graceStyle`), so it's a mini-editor per note, not a single attribute.
-      Model: `EditorElement.graceNotes: List<...>` + a small entry UI. The one
-      remaining "hole" that isn't a one-liner.
-- [ ] **Mid-*bar* clef changes** (`Measure.inlineClefs`, onset-addressed) —
-      today the editor only does bar-*start* clef changes (`clefChange`).
-- [ ] **Voice 2** — `Measure.voice2` (crisp_notation engraves voices 1+2 only, so
-      stop at 2). A second stream per part; the flat `_elements` becomes
-      `_elements` + `_voice2`, and reflow packs each independently onto the shared
-      bar grid. Medium.
-- [ ] **Tempo marks** — `Score.tempo` + `Measure.tempoChange` (another id-anchor
-      stamp like clef/key; feeds `TempoMap` → real playback, see bucket F).
-
 **The two design causes still open** — these are the big buckets, not notation
 attributes:
 
@@ -228,9 +366,11 @@ second, independent packing path** that does NOT get the id-anchor stamps
 `maxNotes = 256` is a flat-count cap. (4) Split continuations get derived ids
 (`<id>s2`) so they aren't independently selectable — fine for a tied tail.
 
-**Defer:** tuplets (→ D), **voices 3–4 entirely** (crisp_notation's engine never
-engraves them — `layout_engine.dart` has zero `voice3`/`voice4` references, so
-plan for 2 engraved voices), multi-rest/measure-repeat/navigation, cross-part
+The editor engraves two voices. Imported voices 3 and 4 remain
+[read-only in their original bars](NOTATION_COVERAGE.md#editing-and-playback).
+
+**Deferred work** includes engraving and editing voices 3 and 4,
+multi-rest/measure-repeat/navigation, cross-part
 selection (needs `MultiPartDocument` to own selection), and the shelf itself
 (slice C is shelf-agnostic — that's E).
 
@@ -387,31 +527,18 @@ Ordered by *unblocking*, not by size.
   clef/key/time, repeats, voltas + navigation, tuplets, full meters + keys,
   cross-bar splitting (`RhythmPolicy.split`), discontiguous id-set selection, and
   ornaments — all via id-anchors / `reflow` on the flat model, each
-  byte-identity-guarded. See the tracked roadmap under Cause 1. **Left in D:**
-  grace notes (a note carries a *list* — a mini-editor, not a single attribute),
-  mid-*bar* clef changes (`inlineClefs`), voice 2 (`Measure.voice2`), tempo
-  marks. See the handover.
-- **E · Make entry professional** ⬜ **NOT STARTED (Causes 2+3, the next big
-  bucket).** Input-mode state machine, keyboard-first entry, a selection-driven
-  inspector, insertion palettes. This is where the "Studio shelf" actually gets
-  built. Discontiguous selection (shipped in D) is a prerequisite that's now in
-  place. See the handover for the recommended shape.
-- **F · Make it sound** ⬜ **NOT STARTED.** Playback is still a fixed-tempo,
-  rest-less, chord-less, active-part-only beep sequence (`_play` in the screen),
-  though the library ships `playbackTimeline` / `soundingAt` / `TempoMap` and the
-  app owns audio. Real transport + moving cursor + per-part mute is mostly
-  wiring, and disproportionately motivating for the target user. Now also has a
-  live hook: `RhythmPolicy.split`, repeats and navigation marks all expand in
-  `playbackTimeline`, so playback would reflect them.
+  byte-identity-guarded. The Score document also supports grace notes,
+  mid-bar clef changes, a second voice and tempo marks.
+- **E · Studio entry** includes keyboard shortcuts, input modes, the inspector
+  and insertion palettes. See [current coverage](#current-score-and-tab-coverage).
+- **F · Playback** supports synchronized voices, repeats, per-part mute, effects
+  and practice loops. See [Playing a score](#playing-a-score).
 - **G · Scale** ◐ **the layout ceiling is SHIPPED; the rest is open.** The
   large-score lag was fixed in crisp_notation (`198ef17`): justification is now
   regula-falsi (~3.8× fewer system layouts) instead of a fixed 24-step bisection.
   **Still open:** no incremental/dirty-range layout (each edit re-engraves the
   whole score's cheap natural pass — not worth a contract yet), the 256-note cap,
   page/print view, PDF.
-
-**A, B, D and G's layout ceiling are done. E (Studio entry) and F (playback) are
-the two large unstarted buckets; the rest of D is small follow-ups.**
 
 ---
 
@@ -427,4 +554,3 @@ the two large unstarted buckets; the rest of D is small follow-ups.**
 3. **How big is a realistic score?** The incremental-layout ask (G) is only worth
    opening if people write 30+ bars × 4+ parts. If real use is 8 bars × 2 parts,
    fixes A1–A5 end the performance story permanently.
-</content>

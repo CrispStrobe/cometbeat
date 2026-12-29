@@ -7,12 +7,14 @@
 
 import 'dart:typed_data';
 
+import 'package:comet_beat/core/services/project_service.dart';
 import 'package:comet_beat/features/library/content_source.dart';
 import 'package:comet_beat/features/sound_lab/catalog_browse_sheet.dart';
 import 'package:comet_beat/features/sound_lab/instrument_library_store.dart';
 import 'package:comet_beat/features/sound_lab/sample_clip_store.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/music_io/audio_export.dart';
+import 'package:comet_beat/shared/widgets/project_browser_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -20,6 +22,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _FakeSource implements ContentSource {
   _FakeSource(this._items, {Uint8List? bytes}) : _bytes = bytes;
   final List<LibraryItem> _items;
+  int browseCalls = 0;
   final Uint8List? _bytes;
 
   @override
@@ -47,8 +50,10 @@ class _FakeSource implements ContentSource {
       );
 
   @override
-  Future<List<LibraryItem>> browse({String query = '', int limit = 60}) async =>
-      _items;
+  Future<List<LibraryItem>> browse({String query = '', int limit = 60}) async {
+    browseCalls++;
+    return _items;
+  }
 
   @override
   Future<Uint8List> fetch(LibraryItem item) async => _bytes ?? Uint8List(0);
@@ -101,6 +106,86 @@ Widget _host(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+      'phone browser loads the catalog on demand and shares installed samples',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(375, 667));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final service = ProjectService();
+    final original = service.project;
+    final source = _FakeSource(
+      _fixture,
+      bytes: pcmFloatToWav(
+        Float64List.fromList(const [0, 0.25, -0.25, 0]),
+        sampleRate: 22050,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showProjectBrowserSheet(
+                context,
+                service: service,
+                catalogSource: source,
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    Future<void> tap(String label) async {
+      final tab = find.widgetWithText(Tab, label);
+      final target = tab.evaluate().isNotEmpty ? tab : find.text(label);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Open');
+    expect(find.textContaining('No saved projects'), findsOneWidget);
+    await tap('Instruments');
+    expect(find.textContaining('Built-in'), findsWidgets);
+    await tap('Samples');
+    expect(find.textContaining('Built-in'), findsNothing);
+    expect(source.browseCalls, 0);
+
+    await tap('Catalog');
+    expect(source.browseCalls, 1);
+    expect(find.text('Chiptune'), findsNothing);
+    expect(find.text('Kyrie'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'snare');
+    tester.view.viewInsets = FakeViewPadding(
+      bottom: 320 * tester.view.devicePixelRatio,
+    );
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(find.text('Snare hit').hitTestable(), findsOneWidget);
+    expect(find.text('FluidR3 GM'), findsNothing);
+    await tester.tap(find.byIcon(Icons.keyboard_hide));
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('licenceFilter')), findsOneWidget);
+    await tap('Snare hit');
+    await tap('Add to library');
+    await tap('Samples');
+    expect(find.text('Snare hit'), findsOneWidget);
+    final installed = (await InstrumentLibraryStore().load()).single;
+    expect(installed.sampleRate, 22050);
+    expect(installed.license, 'CC0 / Public Domain');
+    await tap('Instruments');
+    expect(find.text('Snare hit'), findsNothing);
+    expect(service.project, same(original));
+    await tap('Projects');
+    expect(find.byKey(const Key('project-save')), findsOneWidget);
+  });
 
   testWidgets('lists every kind with licence + attribution + kind icons',
       (tester) async {

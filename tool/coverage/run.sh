@@ -34,16 +34,17 @@ test/streaming_procedural_test.dart"
 
 is_spawner() { case " $SPAWNERS " in *" $1 "*) return 0;; *) return 1;; esac; }
 
+touch "$PARTS/failed.txt"
 SAFE=()
 while IFS= read -r f; do
   is_spawner "$f" || SAFE+=("$f")
-done < <(find test -name '*_test.dart' | sort)
+done < <(find test -path test/web -prune -o -name '*_test.dart' -print | sort)
 
 echo "$(date +%T) safe test files: ${#SAFE[@]}" | tee -a "$LOG"
 
 run_cov() { # $1=outfile ; rest=test files
   local out="$1"; shift
-  flutter test --coverage --coverage-path="$out" "$@" >/dev/null 2>&1
+  flutter test --no-pub --coverage --coverage-path="$out" "$@" >>"$LOG" 2>&1 || return 1
   [ -s "$out" ]
 }
 
@@ -82,3 +83,12 @@ flush
 
 echo "$(date +%T) DONE. parts: $(ls "$PARTS"/*.info 2>/dev/null | wc -l), failed: $(wc -l < "$PARTS/failed.txt" 2>/dev/null || echo 0)" | tee -a "$LOG"
 echo "Now run:  python3 tool/coverage/merge.py"
+
+# Exercise the files that cannot run under the coverage collector too.
+if [[ "${CI:-}" == true ]]; then
+  flutter test --no-pub $SPAWNERS || exit 1
+fi
+if [[ -s "$PARTS/failed.txt" ]]; then
+  cat "$PARTS/failed.txt" >&2
+  exit 1
+fi

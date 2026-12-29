@@ -175,6 +175,20 @@ void main() {
   group('drumCacheKey wire format', () {
     DrumRowsPattern pat(List<bool> kick) => DrumRowsPattern({Drum.kick: kick});
 
+    test('velocity and meter differences invalidate the drum render', () {
+      const t = LoopTiming(tempoBpm: 120);
+      final full = pat([true]);
+      final soft = DrumRowsPattern(
+        full.rows,
+        velocities: const {
+          Drum.kick: [0.4],
+        },
+      );
+      expect(drumCacheKey(soft, t), isNot(drumCacheKey(full, t)));
+      const triple = LoopTiming(tempoBpm: 120, meter: LoopMeter.threeFour);
+      expect(drumCacheKey(full, triple), isNot(drumCacheKey(full, t)));
+    });
+
     test('hits encode as 1/0 with a tempo·swing·bars suffix', () {
       final key = drumCacheKey(
         pat([true, false, true]),

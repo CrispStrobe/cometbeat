@@ -4,6 +4,7 @@
 import 'package:comet_beat/core/audio/tts/neural_voice_catalog.dart';
 import 'package:comet_beat/core/audio/tts/neural_voice_runtime.dart';
 import 'package:comet_beat/core/services/tts_service.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show Locale;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -85,6 +86,40 @@ const _cori = 'piper-en-cori-medium';
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('a missing platform TTS channel stays silent', (tester) async {
+    const channel = MethodChannel('flutter_tts');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => throw MissingPluginException(),
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final backend = FlutterTtsBackend();
+    await backend.speak('Hello', langCode: 'en-US');
+    await backend.stop();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('unsupported TTS settings still allow speech', (tester) async {
+    const channel = MethodChannel('flutter_tts');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'setPitch') {
+        throw PlatformException(code: 'unsupported');
+      }
+      return 1;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final backend = FlutterTtsBackend();
+    expect(calls, isEmpty);
+    await backend.speak('One', langCode: 'en-US');
+    await backend.speak('Two', langCode: 'en-US');
+    expect(calls.where((method) => method == 'setPitch'), hasLength(1));
+    expect(calls.where((method) => method == 'speak'), hasLength(2));
+  });
 
   test('voiceTag maps de→de-DE and everything else→en-US', () {
     expect(TtsService.voiceTag(const Locale('de')), 'de-DE');

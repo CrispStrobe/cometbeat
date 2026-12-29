@@ -27,9 +27,11 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart'
     show Inflate, OutputMemoryStream, ZLibEncoder;
 import 'package:comet_beat/core/audio/fx/fx_spec.dart';
+import 'package:comet_beat/core/audio/loop_timing.dart' show LoopMeter;
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 import 'package:comet_beat/core/audio/tracker_instrument_codec.dart';
 import 'package:comet_beat/core/audio/tracker_song.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 
 /// The on-disk format tag + version (bump on a breaking layout change; add a
 /// migration step in [_migrate]).
@@ -58,8 +60,10 @@ Map<String, dynamic> trackerSongToJson(TrackerSong song, {String? title}) {
   song.syncCurrent(); // fold any live edit into the current pattern first
   return {
     'format': kTrackerSongFormat,
+    ...song.scoreCredits.toJson(),
     'version': kTrackerSongVersion,
     if (title != null && title.isNotEmpty) 'title': title,
+    if (song.stereoOutput) 'stereoOutput': true,
     'timing': _timingToJson(song.timing),
     'order': List<int>.of(song.order),
     'instruments': [
@@ -100,7 +104,8 @@ TrackerSong trackerSongFromJson(Map<String, dynamic> json) {
       patterns: patterns,
       order: [for (final o in _list(data, 'order')) _asInt(o, 'order entry')],
       instruments: instruments,
-    );
+      stereoOutput: data['stereoOutput'] == true,
+    )..scoreCredits = ScoreCredits.fromJson(data);
   } on TrackerSongCodecException {
     rethrow;
   } on InstrumentCodecException catch (e) {
@@ -382,10 +387,15 @@ Map<String, dynamic> _timingToJson(TrackerTiming t) => {
       'tempoBpm': t.tempoBpm,
       'rows': t.rows,
       'stepsPerBeat': t.stepsPerBeat,
+      if (t.meter != LoopMeter.fourFour) 'meter': t.meter.signature,
       'swing': t.swing,
     };
 
 TrackerTiming _timingFromJson(Map<String, dynamic> m) => TrackerTiming(
+      meter: !m.containsKey('meter')
+          ? LoopMeter.fourFour
+          : LoopMeter.fromSignature(m['meter']) ??
+              (throw TrackerSongCodecException('unsupported time signature')),
       // Bound every size/rate field so a crafted token can't OOM (rows sizes a
       // per-channel List.filled) or divide-by-zero (tempo/steps are divisors).
       tempoBpm: _boundedInt(m['tempoBpm'], 120, 1, 100000, 'tempoBpm'),
@@ -398,6 +408,7 @@ TrackerTiming _timingFromJson(Map<String, dynamic> m) => TrackerTiming(
 
 Map<String, dynamic> _channelToJson(TrackerChannel c) => {
       'id': c.id,
+      if (c.name != null) 'name': c.name,
       'instrument': _instrumentToJson(c.instrument, 'channel "${c.id}"'),
       'gain': c.gain,
       'pan': c.pan,
@@ -416,6 +427,7 @@ Map<String, dynamic> _channelToJson(TrackerChannel c) => {
 TrackerChannel _channelFromJson(Map<String, dynamic> m, int rows) {
   final ch = TrackerChannel(
     id: (m['id'] as String?) ?? 'ch',
+    name: m['name'] is String ? m['name'] as String : null,
     instrument: instrumentFromJson(_asMap(m['instrument'], 'instrument')),
     rows: rows,
     gain: (m['gain'] as num?)?.toDouble() ?? 0.6,

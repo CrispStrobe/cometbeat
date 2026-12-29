@@ -2,6 +2,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/sf2/flac_glint_ffi.dart';
@@ -27,6 +28,66 @@ String _cacheRoot() {
 /// A stable, filesystem-safe id for [name].
 String _idFor(String name) => name.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '_');
 
+bool _validId(String id) =>
+    id.isNotEmpty && id != '.' && id != '..' && _idFor(id) == id;
+
+/// An SFZ can reference subdirectories, but its files must stay in the bank.
+bool _localFile(String dir, String relative) {
+  if (relative.contains(':') || relative.contains(r'\')) return false;
+  var path = dir;
+  for (final part in relative.split('/')) {
+    if (part.isEmpty || part == '..') return false;
+    path = '$path/$part';
+    if (FileSystemEntity.isLinkSync(path)) return false;
+  }
+  return true;
+}
+
+/// List bank IDs without loading any samples. Older installations use the
+/// sanitized catalog title as the directory name.
+Future<List<String>> installedSfzIds({String? cacheDirOverride}) async {
+  final root = Directory('${cacheDirOverride ?? _cacheRoot()}/instruments');
+  final ids = <String>[];
+  try {
+    await for (final entry in root.list(followLinks: false)) {
+      if (entry is! Directory) continue;
+      final id = entry.path.split(Platform.pathSeparator).last;
+      if (_validId(id) &&
+          FileSystemEntity.typeSync(
+                '${entry.path}/instrument.sfz',
+                followLinks: false,
+              ) ==
+              FileSystemEntityType.file) {
+        ids.add(id);
+      }
+    }
+  } on FileSystemException {
+    // No installed directory yet, or the downloads manager removed it.
+  }
+  return ids..sort();
+}
+
+/// Reopen a local bank off the UI thread, without a network request.
+Future<InstalledInstrument?> loadInstalledSfz(
+  String id, {
+  String? cacheDirOverride,
+}) async {
+  if (!_validId(id)) return null;
+  final dir = '${cacheDirOverride ?? _cacheRoot()}/instruments/$id';
+  return Isolate.run(() {
+    try {
+      if (FileSystemEntity.isLinkSync(dir) ||
+          !_localFile(dir, 'instrument.sfz')) {
+        return null;
+      }
+      final text = File('$dir/instrument.sfz').readAsStringSync();
+      return _buildBank(dir, id, text);
+    } on FileSystemException {
+      return null;
+    }
+  });
+}
+
 /// The directory portion of a URL (everything up to the last `/`).
 String _dirOf(String url) {
   final i = url.lastIndexOf('/');
@@ -46,6 +107,7 @@ Future<InstalledInstrument?> installSfzInstrument({
   String? cacheDirOverride,
   FlacDecode? flacDecode,
 }) async {
+  if (!_validId(_idFor(name))) return null;
   final text = utf8.decode(await http(Uri.parse(sfzUrl)));
 
   // Pass 1: discover every `sample=` path by letting the (tested) SFZ parser
@@ -65,6 +127,9 @@ Future<InstalledInstrument?> installSfzInstrument({
   if (wanted.isEmpty) return null;
 
   final dir = '${cacheDirOverride ?? _cacheRoot()}/instruments/${_idFor(name)}';
+  if (FileSystemEntity.isLinkSync(dir) || !_localFile(dir, 'instrument.sfz')) {
+    return null;
+  }
   Directory(dir).createSync(recursive: true);
   File('$dir/instrument.sfz').writeAsBytesSync(utf8.encode(text));
 
@@ -73,6 +138,7 @@ Future<InstalledInstrument?> installSfzInstrument({
   final sfzDir = _dirOf(sfzUrl);
   var done = 0;
   for (final rel in wanted) {
+    if (!_localFile(dir, rel) || rel == 'instrument.sfz') continue;
     final dest = File('$dir/$rel');
     if (!dest.existsSync() || dest.lengthSync() == 0) {
       try {
@@ -87,6 +153,16 @@ Future<InstalledInstrument?> installSfzInstrument({
     onProgress?.call(done, wanted.length);
   }
 
+  return _buildBank(dir, name, text, flacDecode: flacDecode);
+}
+
+InstalledInstrument? _buildBank(
+  String dir,
+  String name,
+  String text, {
+  FlacDecode? flacDecode,
+}) {
+  final files = <String>{};
   // Pass 2: load for real, reading samples from the cache. FLAC samples (VCSL,
   // VSCO2, …) are decoded to WAV on the fly via the native glint decoder, so
   // loadSfz — which parses WAV — can build a voice from them. If glint isn't
@@ -94,8 +170,10 @@ Future<InstalledInstrument?> installSfzInstrument({
   // simply skipped, same as any unresolved sample.
   final FlacDecode? flac = flacDecode ?? loadGlintFlac();
   Uint8List? readCached(String p) {
+    if (!_localFile(dir, p)) return null;
     final f = File('$dir/$p');
     if (!f.existsSync()) return null;
+    files.add(p);
     final bytes = f.readAsBytesSync();
     if (p.toLowerCase().endsWith('.flac')) {
       // No decoder on this platform → skip the region (rather than hand raw
@@ -118,7 +196,7 @@ Future<InstalledInstrument?> installSfzInstrument({
     return InstalledInstrument(
       instrument: inst,
       sfzPath: '$dir/instrument.sfz',
-      fileCount: wanted.length + 1,
+      fileCount: files.length + 1,
     );
   } catch (_) {
     // e.g. every region is FLAC (no decoder yet) — cache is kept, no voice.

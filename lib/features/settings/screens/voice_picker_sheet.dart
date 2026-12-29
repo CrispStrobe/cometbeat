@@ -15,6 +15,7 @@ import 'dart:async';
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 import 'package:comet_beat/core/audio/voice_options.dart';
 import 'package:comet_beat/core/services/audio_service.dart';
+import 'package:comet_beat/features/library/instrument_installer.dart';
 import 'package:comet_beat/features/sound_lab/catalog_browse_sheet.dart';
 import 'package:comet_beat/features/sound_lab/instrument_library_store.dart';
 import 'package:comet_beat/features/sound_lab/my_instruments_sheet.dart'
@@ -36,6 +37,7 @@ Future<VoiceChoice?> showVoicePicker(
   BuildContext context, {
   String? currentId,
   InstrumentLibraryStore? store,
+  bool includeInstalledSfz = false,
 }) {
   return showModalBottomSheet<VoiceChoice>(
     context: context,
@@ -43,6 +45,7 @@ Future<VoiceChoice?> showVoicePicker(
     showDragHandle: true,
     builder: (_) => VoicePickerSheet(
       currentId: currentId,
+      includeInstalledSfz: includeInstalledSfz,
       store: store ?? InstrumentLibraryStore(),
     ),
   );
@@ -69,6 +72,7 @@ String voiceLabel(AppLocalizations l10n, String id) => switch (id) {
       'pad' => l10n.voicePad,
       'lead' => l10n.voiceLead,
       'synthBass' => l10n.voiceSynthBass,
+      _ when id.startsWith('sfz:') => id.substring(4).replaceAll('_', ' '),
       _ => libraryVoiceName(id) ?? _humanize(id),
     };
 
@@ -96,31 +100,28 @@ class _Voice {
     required this.icon,
     required this.build,
     this.isLibrary = false,
-    this.saved,
   });
-  final String id; // 'blip' or 'lib:My Cello'
+  final String id;
   final String label;
   final IconData icon;
-  final TrackerInstrument? Function() build;
+  final FutureOr<TrackerInstrument?> Function() build;
   final bool isLibrary;
-
-  /// For a library voice, the saved record — resolved async (a soundfont_ref
-  /// re-reads its cached font file) when [build] returns null.
-  final SavedInstrument? saved;
-
-  /// Builds the voice, resolving a soundfont_ref library voice if needed.
-  Future<TrackerInstrument?> resolve() async {
-    final direct = build();
-    if (direct != null || saved == null) return direct;
-    return resolveSavedVoice(saved!);
-  }
 }
 
 @visibleForTesting
 class VoicePickerSheet extends StatefulWidget {
-  const VoicePickerSheet({required this.store, this.currentId, super.key});
+  const VoicePickerSheet({
+    required this.store,
+    this.currentId,
+    this.includeInstalledSfz = false,
+    super.key,
+  });
   final String? currentId;
   final InstrumentLibraryStore store;
+
+  /// Session-only pickers can use local SFZ banks. Global settings require
+  /// voices that can also be restored by SettingsService on startup.
+  final bool includeInstalledSfz;
 
   @override
   State<VoicePickerSheet> createState() => _VoicePickerSheetState();
@@ -130,6 +131,9 @@ class _VoicePickerSheetState extends State<VoicePickerSheet> {
   final _search = TextEditingController();
   String _filter = 'all'; // 'all' | SoundCategory.name | 'library'
   List<SavedInstrument> _library = const [];
+  List<String> _installed = const [];
+  bool _resolving = false;
+  bool _unavailable = false;
 
   @override
   void initState() {
@@ -145,16 +149,21 @@ class _VoicePickerSheetState extends State<VoicePickerSheet> {
 
   Future<void> _loadLibrary() async {
     final items = await widget.store.load();
+    final installed =
+        widget.includeInstalledSfz ? await installedSfzIds() : const <String>[];
     if (mounted) {
       // Voices we can play: an embedded instrument, or (on native) a
       // soundfont_ref we can re-read from its cached font file.
       setState(
-        () => _library = [
-          for (final s in items)
-            if (s.instrument != null ||
-                (s.isReference && soundFontPersistSupported))
-              s,
-        ],
+        () {
+          _installed = installed;
+          _library = [
+            for (final s in items)
+              if (s.instrument != null ||
+                  (s.isReference && soundFontPersistSupported))
+                s,
+          ];
+        },
       );
     }
   }
@@ -176,7 +185,7 @@ class _VoicePickerSheetState extends State<VoicePickerSheet> {
   }
 
   List<_Voice> _allVoices(AppLocalizations l10n) => [
-        if (_filter == 'all' || _filter != 'library')
+        if (_filter != 'library')
           for (final o in kTrackerInstruments)
             if (_filter == 'all' || o.category.name == _filter)
               _Voice(
@@ -191,9 +200,17 @@ class _VoicePickerSheetState extends State<VoicePickerSheet> {
               id: libraryVoiceId(s.name),
               label: s.name,
               icon: Icons.library_music,
-              build: () => s.instrument,
+              build: () => resolveSavedVoice(s),
               isLibrary: true,
-              saved: s,
+            ),
+        if (_filter == 'all' || _filter == 'library')
+          for (final id in _installed)
+            _Voice(
+              id: 'sfz:$id',
+              label: voiceLabel(l10n, 'sfz:$id'),
+              icon: Icons.library_music,
+              build: () async => (await loadInstalledSfz(id))?.instrument,
+              isLibrary: true,
             ),
       ];
 
@@ -205,8 +222,30 @@ class _VoicePickerSheetState extends State<VoicePickerSheet> {
     ];
   }
 
+  Future<TrackerInstrument?> _resolve(_Voice v) async {
+    if (_resolving) return null;
+    setState(() {
+      _resolving = true;
+      _unavailable = false;
+    });
+    TrackerInstrument? inst;
+    try {
+      inst = await v.build();
+    } on Exception {
+      // A cached bank may be removed or replaced while this sheet is open.
+      inst = null;
+    }
+    if (mounted) {
+      setState(() {
+        _resolving = false;
+        _unavailable = inst == null;
+      });
+    }
+    return inst;
+  }
+
   Future<void> _preview(_Voice v) async {
-    final inst = await v.resolve();
+    final inst = await _resolve(v);
     if (inst == null || !mounted) return;
     final pcm = inst.renderChannel(
       [const TrackerCell(midi: 67)],
@@ -217,8 +256,9 @@ class _VoicePickerSheetState extends State<VoicePickerSheet> {
   }
 
   Future<void> _choose(_Voice v) async {
-    final resolved = v.isLibrary ? await v.resolve() : null;
-    if (!mounted) return;
+    if (_resolving) return;
+    final resolved = v.isLibrary ? await _resolve(v) : null;
+    if (!mounted || (v.isLibrary && resolved == null)) return;
     Navigator.of(context).pop<VoiceChoice>((id: v.id, resolved: resolved));
   }
 
@@ -238,8 +278,12 @@ class _VoicePickerSheetState extends State<VoicePickerSheet> {
       includeBuiltIns: true,
     );
     if (saved == null || !mounted) return;
-    final resolved = saved.instrument;
-    if (resolved == null) return;
+    final resolved = await resolveSavedVoice(saved);
+    if (!mounted) return;
+    if (resolved == null) {
+      setState(() => _unavailable = true);
+      return;
+    }
     Navigator.of(context).pop<VoiceChoice>(
       (id: libraryVoiceId(saved.name), resolved: resolved),
     );
@@ -280,12 +324,12 @@ class _VoicePickerSheetState extends State<VoicePickerSheet> {
                 TextButton.icon(
                   icon: const Icon(Icons.cloud_outlined, size: 18),
                   label: Text(l10n.soundLibraryBrowseCatalog),
-                  onPressed: _browseCatalog,
+                  onPressed: _resolving ? null : _browseCatalog,
                 ),
                 IconButton(
                   icon: const Icon(Icons.library_music_outlined),
                   tooltip: l10n.soundLibraryTitle,
-                  onPressed: _openSoundLibrary,
+                  onPressed: _resolving ? null : _openSoundLibrary,
                 ),
               ],
             ),
@@ -308,7 +352,7 @@ class _VoicePickerSheetState extends State<VoicePickerSheet> {
                   _chip('all', l10n.voiceCatAll),
                   for (final c in _categories)
                     _chip(c.name, _categoryLabelText(l10n, c)),
-                  if (_library.isNotEmpty)
+                  if (_library.isNotEmpty || _installed.isNotEmpty)
                     _chip('library', l10n.soundLibraryTitle),
                 ],
               ),
@@ -319,28 +363,40 @@ class _VoicePickerSheetState extends State<VoicePickerSheet> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 4),
-            SizedBox(
-              height: 320,
-              child: visible.isEmpty
-                  ? Center(child: Text(l10n.libraryNoResults))
-                  : ListView.builder(
-                      itemCount: visible.length,
-                      itemBuilder: (context, i) {
-                        final v = visible[i];
-                        final selected = v.id == widget.currentId;
-                        return ListTile(
-                          dense: true,
-                          leading: Icon(v.icon),
-                          title: Text(v.label),
-                          trailing: selected
-                              ? const Icon(Icons.check, size: 20)
-                              : null,
-                          selected: selected,
-                          onTap: () => _preview(v), // hear it
-                          onLongPress: () => _choose(v), // choose it
-                        );
-                      },
-                    ),
+            if (_resolving) const LinearProgressIndicator(),
+            if (_unavailable) Text(l10n.voiceUnavailable),
+            Flexible(
+              child: SizedBox(
+                height: 320,
+                child: visible.isEmpty
+                    ? Center(child: Text(l10n.libraryNoResults))
+                    : ListView.builder(
+                        itemCount: visible.length,
+                        itemBuilder: (context, i) {
+                          final v = visible[i];
+                          final selected = v.id == widget.currentId;
+                          return ListTile(
+                            dense: true,
+                            leading: Icon(v.icon),
+                            title: Text(v.label),
+                            trailing: IconButton(
+                              key: ValueKey('voice-choose-${v.id}'),
+                              tooltip: l10n.voiceChoose(v.label),
+                              icon: Icon(
+                                selected
+                                    ? Icons.check_circle
+                                    : Icons.check_circle_outline,
+                                size: 20,
+                              ),
+                              onPressed: _resolving ? null : () => _choose(v),
+                            ),
+                            selected: selected,
+                            onTap: () => _preview(v), // hear it
+                            onLongPress: () => _choose(v), // choose it
+                          );
+                        },
+                      ),
+              ),
             ),
           ],
         ),

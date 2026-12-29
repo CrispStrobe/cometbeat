@@ -26,6 +26,7 @@ import 'dart:convert';
 
 import 'package:comet_beat/core/audio/fx/fx_chain_codec.dart';
 import 'package:comet_beat/core/audio/fx/fx_spec.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// One saved chain.
@@ -46,7 +47,11 @@ class SavedFxPreset {
 
   /// The effects this preset describes; empty when the stored text no longer
   /// parses (an older build, a hand-edited value).
-  List<FxSpec> get specs => parseFxChain(chain).chain;
+  List<FxSpec> get specs {
+    final parsed = parseFxChain(chain);
+    // A partial parse must never replace a working rack.
+    return parsed.ok ? parsed.chain : const [];
+  }
 
   Map<String, Object?> toJson() => {
         'name': name,
@@ -77,6 +82,11 @@ class FxPresetStore {
   final SharedPreferences _prefs;
 
   static const _key = 'fx_presets_v1';
+
+  // An editor can save a preset while its dock is open. Both use the same
+  // preferences, even when they have separate store instances.
+  static final _revision = ValueNotifier<int>(0);
+  static Listenable get changes => _revision;
 
   /// How many are kept, oldest dropped. Same reasoning as `ProjectStore`:
   /// SharedPreferences is not a database, and a list nobody can scroll is not a
@@ -150,6 +160,7 @@ class FxPresetStore {
       _key,
       jsonEncode([for (final preset in presets) preset.toJson()]),
     );
+    _revision.value++;
     return presets;
   }
 }

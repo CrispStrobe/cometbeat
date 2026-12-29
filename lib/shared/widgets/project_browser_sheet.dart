@@ -1,29 +1,18 @@
-// lib/shared/widgets/project_browser_sheet.dart
-//
-// WS-W6 slice 1 — the projects half of the browser.
-//
-// The card describes one panel over six content types (projects · templates ·
-// instruments · samples · FX presets · the licensed asset catalog) that you can
-// drag onto any surface. The drag needs WS-X2, which does not exist, and the
-// instrument/sample/catalog tabs belong to the Sound Library's owner. So this
-// is the projects tab, on its own, doing the thing that unblocks the rest:
-// making a project openable again after the app has closed.
-//
-// A SHEET RATHER THAN A PANEL. A docked panel would need a home on a surface,
-// and all four authoring surfaces are somebody else's live work right now. A
-// sheet can be raised from anywhere, and if the browser later becomes a panel
-// this list is what goes inside it.
-//
-// THE CONFIRMATION RULE. Opening a project REPLACES what is loaded, and
-// deleting one is not undoable, so both ask first when there is something to
-// lose — and neither asks when there is not. A confirmation that appears every
-// time stops being read, which is the same reasoning the Open-in menu uses for
-// lossless conversions.
+// The home browser shares the Sound Library's store and catalog. Only a
+// project or template can replace the active project and close with a name.
 
 import 'package:comet_beat/core/project/project_templates.dart';
 import 'package:comet_beat/core/services/project_service.dart';
 import 'package:comet_beat/core/services/project_store.dart';
+import 'package:comet_beat/features/library/content_source.dart';
+import 'package:comet_beat/features/library/source_registry.dart'
+    show defaultHttpGet;
+import 'package:comet_beat/features/library/sources/cometbeat_catalog_source.dart';
+import 'package:comet_beat/features/sound_lab/catalog_browse_sheet.dart';
+import 'package:comet_beat/features/sound_lab/instrument_library_store.dart';
+import 'package:comet_beat/features/sound_lab/my_instruments_sheet.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
+import 'package:comet_beat/shared/widgets/fx_preset_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -32,19 +21,46 @@ Future<String?> showProjectBrowserSheet(
   BuildContext context, {
   required ProjectService service,
   ProjectStore? store,
+  ContentSource? catalogSource,
 }) async {
-  final resolved = store ?? ProjectStore(await SharedPreferences.getInstance());
+  final ProjectStore resolved;
+  final List<SavedProject> saved;
+  try {
+    resolved = store ?? ProjectStore(await SharedPreferences.getInstance());
+    saved = await resolved.list();
+  } catch (error) {
+    debugPrint('[Projects] $error');
+    if (context.mounted) {
+      final message = AppLocalizations.of(context)!.dawProjectOpenFailed;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+    return null;
+  }
   if (!context.mounted) return null;
   return showModalBottomSheet<String>(
     context: context,
     isScrollControlled: true,
-    builder: (sheet) => _ProjectBrowser(service: service, store: resolved),
+    useSafeArea: true,
+    builder: (sheet) => _ProjectBrowser(
+      service: service,
+      store: resolved,
+      saved: saved,
+      catalogSource: catalogSource,
+    ),
   );
 }
 
 class _ProjectBrowser extends StatefulWidget {
-  const _ProjectBrowser({required this.service, required this.store});
+  const _ProjectBrowser({
+    required this.service,
+    required this.store,
+    required this.saved,
+    this.catalogSource,
+  });
 
+  final List<SavedProject> saved;
+  final ContentSource? catalogSource;
   final ProjectService service;
   final ProjectStore store;
 
@@ -53,11 +69,11 @@ class _ProjectBrowser extends StatefulWidget {
 }
 
 class _ProjectBrowserState extends State<_ProjectBrowser> {
-  late List<SavedProject> _saved = widget.store.list();
+  late List<SavedProject> _saved = widget.saved;
 
-  /// Which tab is showing. Starts on projects: a returning player is the common
-  /// case, and templates are one tap away.
-  bool _showTemplates = false;
+  final _sounds = InstrumentLibraryStore();
+  late final _catalog =
+      widget.catalogSource ?? CometbeatCatalogSource.sounds(defaultHttpGet);
 
   /// One controller for the whole sheet, disposed with it.
   ///
@@ -74,7 +90,28 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
     super.dispose();
   }
 
-  void _refresh() => setState(() => _saved = widget.store.list());
+  Future<void> _run(
+    Future<void> Function() action, {
+    bool opening = false,
+  }) async {
+    try {
+      await action();
+    } catch (error) {
+      debugPrint('[Projects] $error');
+      if (!mounted) return;
+      final strings = AppLocalizations.of(context)!;
+      final message =
+          opening ? strings.dawProjectOpenFailed : strings.dawProjectSaveFailed;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  Future<void> _refresh() async {
+    if (!mounted) return;
+    final entries = await widget.store.list();
+    if (mounted) setState(() => _saved = entries);
+  }
 
   Future<void> _saveCurrent() async {
     final l10n = AppLocalizations.of(context)!;
@@ -83,12 +120,17 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
       initial: widget.service.name,
     );
     if (name == null || name.trim().isEmpty) return;
-    await widget.store.save(name, widget.service.project);
+    if (!mounted) return;
+    final snapshot = widget.service.project;
+    await widget.store.save(name, snapshot.copyWith(name: name.trim()));
+    if (!mounted) return;
     // The saved name becomes the project's name, so the next save offers it
     // rather than "Untitled" — the browser and the project agree on what this
     // thing is called.
-    widget.service.rename(name.trim());
-    _refresh();
+    if (identical(widget.service.project, snapshot)) {
+      widget.service.rename(name.trim());
+    }
+    await _refresh();
   }
 
   Future<void> _open(SavedProject saved) async {
@@ -101,7 +143,8 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
       );
       if (ok != true) return;
     }
-    final project = widget.store.open(saved.name);
+    if (!mounted) return;
+    final project = await widget.store.open(saved.name);
     if (!mounted) return;
     if (project == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -109,7 +152,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
       );
       return;
     }
-    widget.service.project = project;
+    widget.service.project = project.copyWith(name: saved.name);
     Navigator.pop(context, saved.name);
   }
 
@@ -120,8 +163,9 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
       message: l10n.projectDeleteConfirm(saved.name),
     );
     if (ok != true) return;
+    if (!mounted) return;
     await widget.store.delete(saved.name);
-    _refresh();
+    await _refresh();
   }
 
   Future<void> _rename(SavedProject saved) async {
@@ -130,7 +174,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
       title: l10n.projectRename,
       initial: saved.name,
     );
-    if (name == null) return;
+    if (name == null || !mounted) return;
     final ok = await widget.store.rename(saved.name, name);
     if (!mounted) return;
     if (!ok) {
@@ -141,7 +185,7 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
       );
       return;
     }
-    _refresh();
+    await _refresh();
   }
 
   /// Starts from a template. Confirms first only when there is work to lose —
@@ -156,8 +200,8 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
       if (ok != true) return;
     }
     // `build()` per tap, never a shared instance — see the templates header.
-    widget.service.project = template.build();
     if (!mounted) return;
+    widget.service.project = template.build();
     Navigator.pop(context, label);
   }
 
@@ -234,113 +278,122 @@ class _ProjectBrowserState extends State<_ProjectBrowser> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  // NOT `projectBrowser` ("Projects") any more: that was an
-                  // accurate heading while this sheet held only projects, and
-                  // became a duplicate of the tab beneath it the moment a
-                  // second tab existed.
-                  child: Text(
-                    l10n.projectBrowserTitle,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                FilledButton.tonalIcon(
-                  key: const Key('project-save'),
-                  onPressed: _saveCurrent,
-                  icon: const Icon(Icons.save_outlined, size: 18),
-                  label: Text(l10n.projectSave),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            // Two tabs rather than one long list: a template is a thing you do
-            // ONCE, at the start, and a saved project is what you come back to
-            // — mixing them would put the rarely-wanted rows permanently above
-            // the often-wanted ones.
-            SegmentedButton<bool>(
-              segments: [
-                ButtonSegment(
-                  value: false,
-                  label: Text(l10n.projectBrowser),
-                ),
-                ButtonSegment(
-                  value: true,
-                  label: Text(l10n.projectTemplates),
-                ),
-              ],
-              selected: {_showTemplates},
-              showSelectedIcon: false,
-              onSelectionChanged: (s) =>
-                  setState(() => _showTemplates = s.first),
-            ),
-            const SizedBox(height: 8),
-            if (_showTemplates)
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 360),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: kProjectTemplates.length,
-                  itemBuilder: (context, i) {
-                    final template = kProjectTemplates[i];
-                    final label = _templateLabel(l10n, template.id);
-                    return ListTile(
-                      key: Key('project-template-${template.id}'),
-                      leading: const Icon(Icons.auto_awesome_outlined),
-                      title: Text(label),
-                      onTap: () => _startFrom(template, label),
-                    );
-                  },
-                ),
-              )
-            else if (_saved.isEmpty)
+      top: false,
+      child: FractionallySizedBox(
+        heightFactor: 0.9,
+        child: DefaultTabController(
+          length: 6,
+          child: Column(
+            children: [
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 24),
-                child: Text(l10n.projectNone),
-              )
-            else
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 360),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: _saved.length,
-                  itemBuilder: (context, i) {
-                    final saved = _saved[i];
-                    return ListTile(
-                      key: Key('project-row-${saved.name}'),
-                      title: Text(saved.name),
-                      onTap: () => _open(saved),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            key: Key('project-rename-${saved.name}'),
-                            tooltip: l10n.projectRename,
-                            icon: const Icon(Icons.edit_outlined, size: 18),
-                            onPressed: () => _rename(saved),
-                          ),
-                          IconButton(
-                            key: Key('project-delete-${saved.name}'),
-                            tooltip: l10n.projectDelete,
-                            icon: const Icon(Icons.delete_outline, size: 18),
-                            onPressed: () => _delete(saved),
-                          ),
-                        ],
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        l10n.projectBrowserTitle,
+                        style: Theme.of(context).textTheme.titleMedium,
                       ),
-                    );
-                  },
+                    ),
+                    FilledButton.tonalIcon(
+                      key: const Key('project-save'),
+                      onPressed: () => _run(_saveCurrent),
+                      icon: const Icon(Icons.save_outlined, size: 18),
+                      label: Text(l10n.projectSave),
+                    ),
+                  ],
                 ),
               ),
-          ],
+              TabBar(
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                tabs: [
+                  Tab(text: l10n.projectBrowser),
+                  Tab(text: l10n.projectTemplates),
+                  Tab(text: l10n.soundLibraryCatInstruments),
+                  Tab(text: l10n.soundLibraryCatSamples),
+                  Tab(text: l10n.dawSavedChains),
+                  Tab(text: l10n.projectCatalog),
+                ],
+              ),
+              // Build pages on demand. Opening a local project must never
+              // fetch the catalog. Sound management cannot return a pick
+              // through this sheet's String result.
+              Expanded(
+                child: TabBarView(
+                  children: [
+                    _projects(l10n),
+                    _templates(l10n),
+                    MyInstrumentsSheet(
+                      key: const Key('browser-instruments'),
+                      store: _sounds,
+                      pickable: false,
+                      includeBuiltIns: true,
+                      instrumentsOnly: true,
+                    ),
+                    MyInstrumentsSheet(
+                      key: const Key('browser-samples'),
+                      store: _sounds,
+                      pickable: false,
+                      restrictToCategory: 'Samples',
+                    ),
+                    const FxPresetList(),
+                    CatalogBrowseSheet(source: _catalog, store: _sounds),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
+    );
+  }
+
+  Widget _templates(AppLocalizations l10n) => ListView.builder(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        itemCount: kProjectTemplates.length,
+        itemBuilder: (context, i) {
+          final template = kProjectTemplates[i];
+          final label = _templateLabel(l10n, template.id);
+          return ListTile(
+            key: Key('project-template-${template.id}'),
+            leading: const Icon(Icons.auto_awesome_outlined),
+            title: Text(label),
+            onTap: () => _startFrom(template, label),
+          );
+        },
+      );
+
+  Widget _projects(AppLocalizations l10n) {
+    if (_saved.isEmpty) return Center(child: Text(l10n.projectNone));
+    return ListView.builder(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      itemCount: _saved.length,
+      itemBuilder: (context, i) {
+        final saved = _saved[i];
+        return ListTile(
+          key: Key('project-row-${saved.name}'),
+          title: Text(saved.name),
+          onTap: () => _run(() => _open(saved), opening: true),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                key: Key('project-rename-${saved.name}'),
+                tooltip: l10n.projectRename,
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                onPressed: () => _run(() => _rename(saved)),
+              ),
+              IconButton(
+                key: Key('project-delete-${saved.name}'),
+                tooltip: l10n.projectDelete,
+                icon: const Icon(Icons.delete_outline, size: 18),
+                onPressed: () => _run(() => _delete(saved)),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

@@ -26,6 +26,17 @@ NoteElement _note(
     );
 
 void main() {
+  test('short turns and malformed tremolos stay inside their note', () {
+    for (final note in [
+      _note(60, ornament: Ornament.turn),
+      _note(60, tremolo: 100),
+    ]) {
+      final figure = attacksFor(note, 70, quarterMs: _quarter);
+      expect(figure.last.atMs + figure.last.lengthMs, 70);
+      expect(figure.every((a) => a.lengthMs > 0), isTrue);
+    }
+  });
+
   group('a plain note is left alone', () {
     test('one attack, the full written length', () {
       final a = attacksFor(_note(60), 500, quarterMs: _quarter);

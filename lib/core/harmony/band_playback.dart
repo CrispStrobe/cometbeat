@@ -23,6 +23,7 @@ library;
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/synth.dart';
+import 'package:comet_beat/core/harmony/band_voice.dart';
 import 'package:comet_beat/core/harmony/bass_generator.dart';
 import 'package:comet_beat/core/harmony/chart.dart';
 import 'package:comet_beat/core/harmony/chart_playback.dart' show barBeats;
@@ -157,6 +158,8 @@ BandPerformance? renderBand(
   List<MixStem> extraStems = const [],
   Instrument compInstrument = Instrument.piano,
   Instrument bassInstrument = Instrument.piano,
+  BandVoice? compVoice,
+  BandVoice? bassVoice,
 }) {
   final plan = planBand(
     chart,
@@ -179,19 +182,17 @@ BandPerformance? renderBand(
   final stems = <MixStem>[
     if (compEvents.isNotEmpty)
       (
-        samples: renderSegmentsRaw(
+        samples: (compVoice ?? BandVoice.additive(compInstrument)).render(
           compEvents,
-          sampleRate: sampleRate,
-          timbre: timbreFor(compInstrument),
+          sampleRate,
         ),
         gain: mix.comp
       ),
     if (bassEvents.isNotEmpty)
       (
-        samples: renderSegmentsRaw(
+        samples: (bassVoice ?? BandVoice.additive(bassInstrument)).render(
           bassEvents,
-          sampleRate: sampleRate,
-          timbre: timbreFor(bassInstrument),
+          sampleRate,
         ),
         gain: mix.bass
       ),

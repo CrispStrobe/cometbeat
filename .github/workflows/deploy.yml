@@ -3,7 +3,7 @@ name: Deploy
 # Ships the web build to Vercel PRODUCTION only on a version TAG or a published
 # GitHub Release (plus on demand via the Run button). Mirrors ci.yml's sibling
 # layout so the ../crisp_notation path dependency resolves, then builds web and
-# ships it. Continuous per-commit previews go to GitHub Pages (pages.yml).
+# ships it. Continuous previews go to GitHub Pages (pages.yml).
 #
 # WHY TAGS, not every commit or a schedule: Vercel's free tier caps production
 # deploys at 100/day. During heavy multi-agent development main gets far more
@@ -11,7 +11,7 @@ name: Deploy
 # ("Resource is limited … api-deployments-free-per-day", exit 1). Version tags /
 # releases are rare (a handful/day at most), so they stay well under the cap and
 # give Vercel a stable, intentional "release" cut — while Pages stays fresh on
-# every commit. A manual dispatch is always available for an on-demand publish.
+# web changes. A manual dispatch is always available for an on-demand publish.
 #
 # Requires one repository secret: VERCEL_TOKEN (Account Settings → Tokens).
 # The org/project IDs are not secret and are set below.
@@ -48,30 +48,9 @@ jobs:
           ref: ${{ github.sha }}
 
       # crisp_notation + crisp_notation_core are resolved via ../crisp_notation/... path deps.
-      - name: Checkout crisp_notation (sibling path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/crisp_notation
-          ref: main
-          path: crisp_notation
-
-      # crispembed is a native FFI path dep (../CrispEmbed/flutter/crispembed);
-      # pub get needs the sibling present even where the plugin isn't built.
-      - name: Checkout CrispEmbed (sibling FFI path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          ref: main
-          path: CrispEmbed
-
-      # onnx_runtime_dart is a dev_dependency (headless AECMOS eval in bin/); pub
-      # get resolves dev deps, so the sibling must be present even for the web build.
-      - name: Checkout onnx_runtime_dart (sibling dev path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/onnx_runtime_dart
-          ref: main
-          path: onnx_runtime_dart
+      - name: Checkout pinned sibling packages
+        working-directory: cometbeat
+        run: bash tool/bootstrap.sh --checkout-only
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -82,7 +61,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: cometbeat
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Build web
         working-directory: cometbeat

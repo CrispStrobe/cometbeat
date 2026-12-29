@@ -32,11 +32,9 @@
 // the user would hear a mix quietly missing a part and have no way to know.
 
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/fx/fx_chain_codec.dart'
     show formatFxChain, parseFxChain;
-import 'package:comet_beat/core/audio/synth.dart' show wavBytesStereo;
 import 'package:comet_beat/core/interop/app_mode.dart';
 import 'package:comet_beat/core/project/project.dart';
 import 'package:comet_beat/core/project/project_render.dart';
@@ -183,11 +181,7 @@ class _MixerConsoleScreenState extends State<MixerConsoleScreen>
     // headless test binding (it hung a 10-minute run), and `soundOn` is the
     // app-wide mute that every other surface honours.
     if (audio.soundOn) {
-      unawaited(
-        audio.playWavBytes(
-          wavBytesStereo(_interleave(mix), sampleRate: mix.sampleRate),
-        ),
-      );
+      unawaited(audio.playWavBytes(mix.toWav()));
     }
     if (mounted) setState(() => _playing = true);
     return mix;
@@ -232,19 +226,6 @@ class _MixerConsoleScreenState extends State<MixerConsoleScreen>
         key: const ValueKey('mixer-skipped'),
         skipped: _skipped,
       );
-
-  /// Float pairs → the interleaved 16-bit frames `wavBytesStereo` wants.
-  /// Clamped rather than scaled: a mix the user pushed into clipping should
-  /// clip, not be silently turned down (see the no-normalisation rule in
-  /// `project_render.dart`).
-  static Int16List _interleave(ProjectMixdown mix) {
-    final out = Int16List(mix.left.length * 2);
-    for (var i = 0; i < mix.left.length; i++) {
-      out[i * 2] = (mix.left[i].clamp(-1.0, 1.0) * 32767).round();
-      out[i * 2 + 1] = (mix.right[i].clamp(-1.0, 1.0) * 32767).round();
-    }
-    return out;
-  }
 
   @override
   Widget build(BuildContext context) {

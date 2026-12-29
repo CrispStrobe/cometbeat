@@ -7,15 +7,28 @@ import 'package:comet_beat/core/audio/synth.dart' show Instrument;
 import 'package:comet_beat/core/audio/tracker_engine.dart'
     show TrackerInstrument;
 import 'package:comet_beat/core/audio/tracker_profile.dart';
+import 'package:comet_beat/core/audio/tuner.dart';
 import 'package:comet_beat/core/audio/voice_options.dart';
 import 'package:comet_beat/core/harmony/chart_level.dart';
 import 'package:comet_beat/core/note_naming.dart';
 import 'package:comet_beat/shared/score_theme.dart';
 import 'package:flutter/material.dart';
+import 'package:record/record.dart' show InputDevice;
 import 'package:shared_preferences/shared_preferences.dart';
 
 class SettingsService with ChangeNotifier {
+  // Hardware IDs can change across launches. Keep this choice in memory only.
+  InputDevice? _practiceInput;
+  InputDevice? get practiceInput => _practiceInput;
+  set practiceInput(InputDevice? device) {
+    if (_practiceInput == device) return;
+    _practiceInput = device;
+    notifyListeners();
+  }
+
   static const _localeKey = 'app_locale';
+  static const _tunerA4Key = 'tuner_a4';
+  static const _tunerToleranceKey = 'tuner_tolerance';
   static const _noteNamingKey = 'note_naming';
   static const _showTimerKey = 'show_timer';
   static const _colorScaffoldKey = 'color_scaffold';
@@ -35,6 +48,8 @@ class SettingsService with ChangeNotifier {
   static const _answerExplanationsKey = 'answer_explanations';
 
   Locale? _locale;
+  int _tunerA4 = 440;
+  int _tunerTolerance = 5;
   NoteNaming _noteNaming = NoteNaming.auto;
   bool _showTimer = false;
   bool _colorScaffold = false;
@@ -83,6 +98,22 @@ class SettingsService with ChangeNotifier {
 
   /// Forced app locale; null follows the system locale.
   Locale? get locale => _locale;
+
+  int get tunerA4 => _tunerA4;
+  int get tunerTolerance => _tunerTolerance;
+
+  Future<void> setTunerCalibration(int a4, int tolerance) async {
+    RangeError.checkValueInInterval(a4, TunerMeter.minA4, TunerMeter.maxA4);
+    if (!TunerMeter.tolerances.contains(tolerance)) {
+      throw ArgumentError.value(tolerance, 'tolerance');
+    }
+    _tunerA4 = a4;
+    _tunerTolerance = tolerance;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_tunerA4Key, a4);
+    await prefs.setInt(_tunerToleranceKey, tolerance);
+  }
 
   /// How note letters are spelled (auto follows the app language).
   NoteNaming get noteNaming => _noteNaming;
@@ -144,6 +175,10 @@ class SettingsService with ChangeNotifier {
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     final code = prefs.getString(_localeKey);
+    final a4 = prefs.getInt(_tunerA4Key) ?? 440;
+    _tunerA4 = a4 >= TunerMeter.minA4 && a4 <= TunerMeter.maxA4 ? a4 : 440;
+    final tolerance = prefs.getInt(_tunerToleranceKey) ?? 5;
+    _tunerTolerance = TunerMeter.tolerances.contains(tolerance) ? tolerance : 5;
     _locale = (code == null || code.isEmpty) ? null : Locale(code);
     final naming = prefs.getString(_noteNamingKey);
     _noteNaming = NoteNaming.values.asNameMap()[naming] ?? NoteNaming.auto;

@@ -34,6 +34,7 @@
 
 import 'package:comet_beat/core/interop/project_bridge.dart';
 import 'package:comet_beat/core/interop/symbolic_annotation.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 
 /// Music in flight between two surfaces.
 ///
@@ -46,10 +47,18 @@ class MusicDragPayload {
     required this.document,
     this.label,
     this.trackId,
-  });
+    ScoreCredits? credits,
+  }) : _credits = credits;
 
   final AppMode kind;
   final Object document;
+  final ScoreCredits? _credits;
+
+  // Read live documents at drop time. A bare score needs its own mapping.
+  ScoreCredits get credits =>
+      _credits ?? ProjectBridge.documentCredits(document);
+  ScoreCredits get melodyCredits =>
+      ProjectBridge.melodyCredits(document, credits);
 
   /// What to call it while it is being dragged ("Pattern 3", "Bass").
   final String? label;
@@ -111,6 +120,13 @@ class DropDecision {
   bool get needsConfirmation => outcome == DropOutcome.lossy;
 
   bool get canDrop => outcome != DropOutcome.unsupported;
+
+  List<String> get warnings => [
+        if (report case final cost?) ...[
+          for (final lost in cost.lost) '• $lost',
+          for (final near in cost.approximated) '~ $near',
+        ],
+      ];
 }
 
 /// Work out what a drop would do, without doing it.
@@ -166,6 +182,7 @@ DropDecision dropDecisionFor(
         from: payload.kind,
         to: held,
         document: payload.document,
+        credits: payload.credits,
       );
       if (viaResult.isUnsupported || viaResult.document == null) continue;
       return DropDecision(
@@ -194,6 +211,7 @@ DropDecision dropDecisionFor(
     from: payload.kind,
     to: target,
     document: payload.document,
+    credits: payload.credits,
   );
 
   if (result.isUnsupported || result.document == null) {

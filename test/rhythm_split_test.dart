@@ -2,7 +2,9 @@
 // barline instead of the default short-fill (spill). The largest of the
 // notation features; the packing logic lives in reflow + notate().
 
+import 'package:comet_beat/features/workshop/model/multi_part_document.dart';
 import 'package:comet_beat/features/workshop/model/score_document.dart';
+import 'package:comet_beat/features/workshop/workshop_playback.dart';
 import 'package:crisp_notation/crisp_notation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -46,6 +48,21 @@ void main() {
       expect(r.single.dots, 1);
     });
 
+    test('every writable length through a dotted whole is exact', () {
+      for (var ticks = 2; ticks <= 48; ticks++) {
+        final total = f(ticks, 32);
+        expect(
+          notate(total).fold<Fraction>(
+            Fraction.zero,
+            (sum, nd) => sum + nd.toFraction(),
+          ),
+          total,
+        );
+      }
+      expect(notate(f(1, 32)), isEmpty);
+      expect(notate(f(1, 12)), isEmpty);
+    });
+
     test('non-positive → empty', () {
       expect(notate(f(0, 1)), isEmpty);
     });
@@ -54,6 +71,157 @@ void main() {
   group('reflow split', () {
     ScoreDocument studio() =>
         ScoreDocument()..rhythmPolicy = RhythmPolicy.split;
+
+    test('an unwritable tail leaves the original note intact', () {
+      final doc = ScoreDocument(timeSignature: const TimeSignature(3, 32))
+        ..rhythmPolicy = RhythmPolicy.split
+        ..insertNote(_p(Step.c), const NoteDuration(DurationBase.eighth));
+      expect(_shape(doc), [
+        ['eighth'],
+      ]);
+      expect(_n(doc.buildScore().measures.single, 0).tieToNext, isFalse);
+      expect(doc.selectedScoreIds, doc.selectedIds);
+    });
+
+    test('a bar smaller than the shortest note cannot stall reflow', () {
+      final doc = ScoreDocument(timeSignature: const TimeSignature(1, 32))
+        ..rhythmPolicy = RhythmPolicy.split
+        ..insertRest(_quarter)
+        ..insertNote(_p(Step.c), _half);
+      expect(_shape(doc), [
+        ['quarter'],
+        ['half'],
+      ]);
+    });
+
+    for (final voice in [0, 1]) {
+      test('a triplet stays together across a short gap in voice $voice', () {
+        const eighth = NoteDuration(DurationBase.eighth);
+        final doc = studio()
+          ..setActiveVoice(voice)
+          ..insertRest(_dottedHalf)
+          ..insertRest(eighth);
+        final ids = [
+          doc.insertNote(_p(Step.c), eighth),
+          doc.insertRest(eighth),
+          doc.insertNote(_p(Step.d), eighth),
+        ];
+        doc.addTuplet(ids);
+        final bars = doc.buildScore().measures;
+        expect(bars, hasLength(2));
+        final bar = bars.last;
+        final members = voice == 0 ? bar.elements : bar.voice2;
+        expect(members.map((e) => e.id), ids);
+        expect(bar.tuplets.single.voice, voice);
+        for (var i = 0; i < members.length; i++) {
+          expect(bar.effectiveDurationAt(i, voice: voice), Fraction(1, 12));
+        }
+      });
+    }
+
+    test('a longer second voice carries tempo and clef after a split', () {
+      final doc = studio()
+        ..insertRest(_whole)
+        ..setActiveVoice(1)
+        ..insertRest(_dottedHalf)
+        ..insertNote(_p(Step.c), _half);
+      final next = doc.insertNote(_p(Step.d), _quarter);
+      doc.setTempoChangeAt(next, const Tempo(84));
+      doc.setInlineClefAt(next, Clef.bass);
+      final last = doc.buildScore().measures.last;
+      expect(last.tempoChange, const Tempo(84));
+      expect(last.inlineClefs.single.onset, Fraction(1, 4));
+      expect(last.inlineClefs.single.clef, Clef.bass);
+    });
+
+    test('bar reordering counts just the onsets in the edited voice', () {
+      final doc = studio()
+        ..insertRest(_whole)
+        ..setActiveVoice(1);
+      final first = doc.insertNote(_p(Step.c), _dottedHalf);
+      final second = doc.insertNote(_p(Step.d), _half);
+      final third = doc.insertNote(_p(Step.e), _dottedHalf);
+      final fourth = doc.insertNote(_p(Step.f), _quarter);
+      final tail = doc.buildScore().measures[1].voice2.first.id!;
+      expect(doc.measureIndexOf(tail), 1);
+      expect(doc.moveByIdToMeasure(tail, 2), isTrue);
+      expect(doc.elements.map((e) => e.id), [first, third, second, fourth]);
+      doc.undo();
+      expect(doc.elements.map((e) => e.id), [first, second, third, fourth]);
+    });
+
+    test('a continuation selects one source through edits and undo', () {
+      final doc = studio()..insertRest(_dottedHalf);
+      final source = doc.insertNote(_p(Step.c), _half);
+      final tail = doc.buildScore().measures.last.elements.single.id!;
+      doc.clearSelection();
+      doc.toggleSelected(tail);
+      expect(doc.selectedIds, {source});
+      expect(doc.selectedScoreIds, {source, tail});
+      doc.toggleInSelection(tail);
+      expect(doc.hasSelection, isFalse);
+      doc.selectByIds([source, tail]);
+      expect(doc.selectedElements, hasLength(1));
+      doc.setDurationOfSelected(_quarter);
+      expect(doc.voiceOfId(tail), isNull);
+      doc.undo();
+      expect(doc.voiceOfId(tail), 0);
+      doc.selectByIds([tail]);
+      doc.deleteSelected();
+      expect(doc.length, 1);
+      expect(doc.elements.single.isRest, isTrue);
+    });
+
+    test('loop all pieces of a split note or rest, stopping at a manual tie',
+        () {
+      for (final rest in [false, true]) {
+        final doc = ScoreDocument(tempo: const Tempo(60))
+          ..rhythmPolicy = RhythmPolicy.split
+          ..insertRest(_dottedHalf);
+        final source =
+            rest ? doc.insertRest(_half) : doc.insertNote(_p(Step.c), _half);
+        if (!rest) doc.toggleTieOfSelected();
+        doc.insertNote(_p(Step.c), _quarter);
+        doc.selectByIds([source]);
+        final loop = workshopPlayback(
+          [doc.buildScore()],
+          loopIds: doc.selectedScoreIds,
+        );
+        expect(loop.looping, isTrue);
+        expect(loop.endSeconds, 2);
+        if (rest) {
+          expect(loop.schedule, isEmpty);
+        } else {
+          expect(loop.schedule.map((e) => e.id), doc.selectedScoreIds.toList());
+          expect(loop.stems.single.single.ms, 2000);
+        }
+      }
+    });
+
+    test('a lower voice continuation selects and loops only its own part', () {
+      final doc = MultiPartDocument();
+      doc.activePart.setInitialTempo(const Tempo(60));
+      for (var i = 0; i < 2; i++) {
+        if (i == 1) doc.addPart();
+        doc.activePart
+          ..rhythmPolicy = RhythmPolicy.split
+          ..setActiveVoice(1)
+          ..insertRest(_dottedHalf)
+          ..insertNote(_p(Step.c), _half)
+          ..setActiveVoice(0);
+      }
+      doc.setActive(0);
+      final parts = doc.buildMultiPart().parts;
+      final bars = parts.last.measures;
+      final head = bars.first.voice2.last.id!;
+      final tail = bars.last.voice2.single.id!;
+      expect(doc.selectByGlobalId(tail), 1);
+      expect(doc.activePart.activeVoice, 1);
+      expect(doc.activePart.selectedElements, hasLength(1));
+      expect(doc.selectedGlobalIds, {head, tail});
+      final loop = workshopPlayback(parts, loopIds: doc.selectedGlobalIds);
+      expect(loop.endSeconds, 2);
+    });
 
     test('spill is the default and short-fills (unchanged)', () {
       final d = ScoreDocument() // spill

@@ -228,8 +228,8 @@ the Audio Editor mostly does not *use* it, and that Save throws the models away.
 | ~~**C3**~~ | ~~No universal "Open in…"~~ | ✅ **SHIPPED** — the Audio Editor now hosts `OpenInMenu`, which asks the bridge and names each edge's cost before converting. A converted document opens as a copy, never back into the source clip. |
 | **C4** | Tab fidelity is lost inbound | A tab arrives as `MultiPartScore`; string/fret/fingering are discarded, so Audio Editor → Tab re-frets from scratch |
 | **C5** | Audio clips have no symbolic route | "Transcribe this clip → notes → any editor" is the honest bridge and it is not wired |
-| **C6** | No lane-level send | You can send a clip somewhere; you cannot send a whole lane |
-| **C7** | FX rack not surfaced in every mode | The model is mode-neutral already; Tracker/Loop/Tab/Score just don't expose the full rack |
+| **C6** | Whole-lane transfer | Tap a track name in the Audio Editor and choose **Open lane in Advanced Tracker…** to review the conversion and open a stereo copy. |
+| **C7** | Shared effects | Tracker processes channel inserts in tick replay and WAV export. Loop Studio sends its master rack with each Audio Editor clip. |
 
 ### The target matrix
 Rows = what a lane holds, columns = where it can be opened. `↔` = round-trips in
@@ -239,6 +239,7 @@ estimated).
 |  | Audio | Score | Tab | Tracker | DrumKit | Loop |
 |---|---|---|---|---|---|---|
 | **Audio (sample)** | ↔ | T | T | T | T | T |
+| **Audio Editor lane** | ↔ | | | → stereo sample | | |
 | **Score** | ↔ | ↔ | ↔ | ↔ | → | ↔ |
 | **Tab** | ↔ | ↔ | ↔ | ↔ | → | ↔ |
 | **Tracker** | ↔ | ↔ | ↔ | ↔ | → | ↔ |
@@ -248,14 +249,39 @@ estimated).
 Every non-`↔` cell must show its loss report **before** the user commits — the
 machinery for that is already in `ConversionResult.report`.
 
-### C7 in detail — the same FX everywhere
-`FxSpec` is already mode-neutral, and the Tracker's per-cell commands already
-coexist with it. So "all FX for all track kinds" is mostly a surfacing job:
-- an Audio Editor lane holding *any* source kind already gets the full rack ✅
-  (this half of the ask is already true);
-- what is missing is the reverse — the Tracker/Loop/Tab/Score previews should
-  offer the same rack on their own output, with the chain string as the
-  interchange format so a chain travels with the track when it moves.
+### C6 in detail — a lane as a stereo sample
+
+The [lane transfer](../lib/core/interop/daw_lane.dart) renders from project
+zero through the end of the lane, including leading silence, gaps, trims,
+automation and effects. Bus sends and master effects process this lane in
+isolation. As with stem export, the final mix limiter is bypassed, so levels
+can differ from playback in the full arrangement.
+
+Advanced Tracker triggers the sample once at its original pitch. The grid
+uses the rounded starting tempo and adds silence up to the next row boundary
+when needed. Clips, notes, routing and tempo changes become part of the audio.
+Credits travel with the copy. Cancelling returns to the track menu, and
+editing the copy leaves the original lane intact.
+
+### C7 in detail — shared effects
+
+The [saved-chain picker](SOUND_LIBRARY_UI_CONTRACT.md) transfers effect order,
+parameters and bypass settings. The picker warns before saving a rack with
+automation. Tab and Score carry the chain in each part’s MusicXML metadata.
+The Audio Editor renders each part through its own chain before summing the
+parts and applying the lane rack. A lane can also feed a parallel effects bus.
+
+Loop Studio renders the master rack with the groove so that delays and reverb
+wrap through the loop seam. The Audio Editor stores that rack on the
+[groove clip](LOOP_METER.md#persistence-and-compatibility). The share token
+remains independent of the rack. Use **Saved chains** to reuse a rack elsewhere.
+
+Tracker applies inserts to each channel before mixing it with the others.
+In flow and variable-tempo exports, static gain can run one block at a time.
+Other active racks use the continuous renderer to keep effect state across
+blocks. This can require more memory for long songs. The
+[replay tests](../test/tracker_replay_inserts_test.dart) compare WAV output
+with the streamed export.
 
 ---
 

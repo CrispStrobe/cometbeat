@@ -11,8 +11,12 @@ import 'package:comet_beat/core/audio/daw_sources.dart' show ScoreSource;
 import 'package:comet_beat/core/audio/play_along.dart' show PlayAlongChart;
 import 'package:comet_beat/core/games/highway/highway_chart.dart'
     show HighwayChart, highwayChartFromScore;
+import 'package:comet_beat/core/licensing/license_obligations.dart'
+    show ScoreCredits;
 import 'package:comet_beat/core/notation/bowed_arranger.dart';
 import 'package:comet_beat/core/notation/bowed_score_fingering.dart';
+import 'package:comet_beat/core/notation/musicxml_import.dart'
+    show mapScoreParts;
 import 'package:comet_beat/core/services/audio_service.dart';
 import 'package:comet_beat/features/games/composition/music_inspect.dart';
 import 'package:comet_beat/features/games/composition/score_analysis_view.dart';
@@ -31,6 +35,8 @@ import 'package:comet_beat/features/games/songs/user_songs_service.dart';
 import 'package:comet_beat/features/workshop/screens/composition_workshop_screen.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/daw/send_to_daw.dart';
+import 'package:comet_beat/shared/music/music_picker.dart'
+    show CatalogMusicSheet, PickedMusic;
 import 'package:comet_beat/shared/music_io/music_export.dart';
 import 'package:comet_beat/shared/score_theme.dart';
 import 'package:comet_beat/shared/tutorial/app_guides.dart';
@@ -44,7 +50,6 @@ import 'package:crisp_notation/crisp_notation.dart'
         Score,
         ScoreAnalysis,
         analyze,
-        multiPartScoreFromMusicXml,
         multiPartToMusicXml;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -52,15 +57,18 @@ import 'package:provider/provider.dart';
 class SongScreen extends StatefulWidget {
   final String title;
   final Score score;
+  final ScoreCredits credits;
 
   SongScreen({super.key, required Song song})
       : title = song.title,
-        score = song.score;
+        score = song.score,
+        credits = const ScoreCredits.empty();
 
   const SongScreen.fromScore({
     super.key,
     required this.title,
     required this.score,
+    this.credits = const ScoreCredits.empty(),
   });
 
   @override
@@ -91,6 +99,7 @@ class _SongScreenState extends State<SongScreen> {
             MultiPartScore([_fingerings ? _fingeredScore : widget.score]),
         partNames: const [],
         baseName: _safeName(widget.title),
+        credits: widget.credits,
       );
 
   /// The song as a cellist would mark it up: fingering digits on the notes, a
@@ -309,8 +318,11 @@ class _SongScreenState extends State<SongScreen> {
           IconButton(
             icon: const Icon(Icons.library_add),
             tooltip: l10n.dawSend,
-            onPressed: () =>
-                sendToMultitrack(context, ScoreSource.single(widget.score)),
+            onPressed: () => sendToMultitrack(
+              context,
+              ScoreSource.single(widget.score),
+              credits: widget.credits,
+            ),
           ),
         ],
       ),
@@ -456,13 +468,60 @@ void openImportedSong(BuildContext context, ImportedSong song) {
     MaterialPageRoute(
       builder: (_) => song.isMultiPart
           ? MultiPartSongScreen(title: song.title, score: song.multiPart)
-          : SongScreen.fromScore(title: song.title, score: song.score),
+          : SongScreen.fromScore(
+              title: song.title,
+              score: song.score,
+              credits: song.scoreCredits,
+            ),
     ),
   );
 }
 
 class SongListScreen extends StatelessWidget {
   const SongListScreen({super.key});
+
+  // Deliberately omit editSongId. Cancel writes nothing and Save creates
+  // a new learner-owned entry without touching the source or its scan.
+  void _editCopy(
+    BuildContext context,
+    String title,
+    MultiPartScore score, {
+    ScoreCredits credits = const ScoreCredits.empty(),
+    List<String>? names,
+  }) {
+    final copyTitle = AppLocalizations.of(context)!.songCopyTitle(title);
+    final copy = mapScoreParts(
+      score,
+      (i, part) => i == 0
+          ? part.copyWith(metadata: part.metadata.copyWith(title: copyTitle))
+          : part,
+    );
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CompositionWorkshopScreen(
+          initialScore: copy,
+          initialNames: names,
+          initialCredits: credits,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _browseTeachingScores(BuildContext context) async {
+    final picked = await showModalBottomSheet<PickedMusic>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => const CatalogMusicSheet(teachingOnly: true),
+    );
+    if (!context.mounted || picked == null) return;
+    _editCopy(
+      context,
+      picked.credits.first.title,
+      picked.score,
+      credits: picked.scoreCredits,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -474,6 +533,11 @@ class SongListScreen extends StatelessWidget {
         title: Text(l10n.gameSongBook),
         actions: [
           TutorialButton(builder: songBookGuide, tooltip: l10n.helpTooltip),
+          IconButton(
+            icon: const Icon(Icons.school_outlined),
+            tooltip: l10n.songTeachingCatalog,
+            onPressed: () => _browseTeachingScores(context),
+          ),
           IconButton(
             icon: const Icon(Icons.file_download),
             tooltip: l10n.importTitle,
@@ -493,7 +557,15 @@ class SongListScreen extends StatelessWidget {
                     const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                 leading: const CircleAvatar(child: Icon(Icons.music_note)),
                 title: Text(song.title),
-                trailing: const Icon(Icons.play_circle_outline),
+                trailing: IconButton(
+                  tooltip: l10n.songEditCopy,
+                  icon: const Icon(Icons.copy_outlined),
+                  onPressed: () => _editCopy(
+                    context,
+                    song.title,
+                    MultiPartScore([song.score]),
+                  ),
+                ),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => SongScreen(song: song),
@@ -516,7 +588,16 @@ class SongListScreen extends StatelessWidget {
                 leading: const CircleAvatar(child: Icon(Icons.groups)),
                 title: Text(song.title),
                 subtitle: Text(l10n.ensembleVoiceCount(song.voices.length)),
-                trailing: const Icon(Icons.play_circle_outline),
+                trailing: IconButton(
+                  tooltip: l10n.songEditCopy,
+                  icon: const Icon(Icons.copy_outlined),
+                  onPressed: () => _editCopy(
+                    context,
+                    song.title,
+                    song.score,
+                    names: song.partNames,
+                  ),
+                ),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => MultiPartSongScreen(
@@ -590,6 +671,13 @@ class SongListScreen extends StatelessWidget {
                       PopupMenuButton<String>(
                         onSelected: (choice) {
                           switch (choice) {
+                            case 'copy':
+                              _editCopy(
+                                context,
+                                song.title,
+                                song.multiPart,
+                                credits: song.scoreCredits,
+                              );
                             case 'edit':
                               // Open the song in the Workshop to correct notes;
                               // Save there writes back to THIS song in place.
@@ -598,6 +686,7 @@ class SongListScreen extends StatelessWidget {
                                   builder: (_) => CompositionWorkshopScreen(
                                     initialScore: song.multiPart,
                                     editSongId: song.id,
+                                    initialCredits: song.scoreCredits,
                                   ),
                                 ),
                               );
@@ -606,10 +695,10 @@ class SongListScreen extends StatelessWidget {
                               // is multi-part (not the flattened single Score).
                               showMusicExportSheet(
                                 context,
-                                multiPart:
-                                    multiPartScoreFromMusicXml(song.musicXml),
+                                multiPart: song.multiPart,
                                 partNames: const [],
                                 baseName: _safeName(song.title),
+                                credits: song.scoreCredits,
                               );
                           }
                         },
@@ -619,6 +708,13 @@ class SongListScreen extends StatelessWidget {
                             child: _MenuRow(
                               icon: Icons.edit_outlined,
                               label: l10n.songEdit,
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'copy',
+                            child: _MenuRow(
+                              icon: Icons.copy_outlined,
+                              label: l10n.songEditCopy,
                             ),
                           ),
                           PopupMenuItem(
@@ -788,7 +884,7 @@ class _MenuRow extends StatelessWidget {
       children: [
         Icon(icon, size: 20),
         const SizedBox(width: 12),
-        Text(label),
+        Flexible(child: Text(label)),
       ],
     );
   }

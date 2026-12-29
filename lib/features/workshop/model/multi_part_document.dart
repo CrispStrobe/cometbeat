@@ -4,7 +4,7 @@
 // thin shell over N single-part [ScoreDocument]s — one per instrument staff —
 // that assembles them into an immutable crisp_notation [MultiPartScore] for the
 // full-score canvas ([MultiPartView]). Each part keeps its own element stream,
-// clef and undo/redo; the toolbar always edits [activePart], so the whole
+// clef; the toolbar always edits [activePart], so the whole
 // single-part editing pipeline is reused unchanged.
 //
 // Two things the assembly guarantees that a bare list of parts does not:
@@ -20,11 +20,17 @@
 //     the full score selects the right element in the right part.
 //
 // Per the G6 handover this deliberately does NOT rewrite [ScoreDocument]; it
-// composes it. Undo/redo stays per part for v1.
+// composes it. Undo and redo follow the score's edit order.
 
+import 'package:comet_beat/core/licensing/license_obligations.dart'
+    show LicensedWork, ScoreCredits;
+import 'package:comet_beat/core/notation/musicxml_credits.dart';
+import 'package:comet_beat/core/notation/written_rhythm.dart';
 import 'package:comet_beat/features/workshop/model/score_document.dart';
 import 'package:crisp_notation/crisp_notation.dart';
 import 'package:flutter/foundation.dart';
+
+part 'multi_part_layout.dart';
 
 /// Selects a practical single-staff clef for an imported part when its source
 /// clef is the generic treble default. A part is bass-led when most sounding
@@ -57,7 +63,7 @@ Clef suggestedClefForScore(Score score) {
 ///
 /// A fresh document starts with a single treble part, so it can back the
 /// single-part editor with no behavioural change until a second part is added.
-class MultiPartDocument extends ChangeNotifier {
+class MultiPartDocument extends ChangeNotifier implements ScoreDocumentHistory {
   /// Creates a document seeded with [parts] (at least one). [names] and
   /// [transpositions] default to `Part 1…N` and concert pitch. When omitted
   /// entirely, a single empty treble part is created.
@@ -75,7 +81,9 @@ class MultiPartDocument extends ChangeNotifier {
     final n = _parts.length;
     _names = List.generate(
       n,
-      (i) => names != null && i < names.length ? names[i] : 'Part ${i + 1}',
+      (i) => names != null && i < names.length
+          ? names[i]
+          : _parts[i].metadata.instrument ?? 'Part ${i + 1}',
     );
     _transpositions = List.generate(
       n,
@@ -83,6 +91,9 @@ class MultiPartDocument extends ChangeNotifier {
           ? transpositions[i]
           : null,
     );
+    for (final part in _parts) {
+      part.history = this;
+    }
   }
 
   /// Rebuilds an editable document from an immutable [score] — one
@@ -93,16 +104,9 @@ class MultiPartDocument extends ChangeNotifier {
     List<String>? names,
     List<Transposition?>? transpositions,
     bool autoClef = false,
+    ScoreCredits credits = const ScoreCredits.empty(),
   }) {
-    final parts = <ScoreDocument>[];
-    for (final part in score.parts) {
-      final doc = ScoreDocument()
-        ..loadScore(
-          part,
-          clefOverride: autoClef ? suggestedClefForScore(part) : null,
-        );
-      parts.add(doc);
-    }
+    final (parts, layout) = _loadParts(score, autoClef, credits);
     return MultiPartDocument(
       parts: parts,
       names: names,
@@ -110,7 +114,7 @@ class MultiPartDocument extends ChangeNotifier {
           transpositions ?? [for (final p in score.parts) _transpositionOf(p)],
       brackets: score.brackets,
       barlineGroups: score.barlineGroups,
-    );
+    ).._layout = layout;
   }
 
   /// Replace the whole document in place with the parts of [score] (one
@@ -121,20 +125,26 @@ class MultiPartDocument extends ChangeNotifier {
     MultiPartScore score, {
     List<String>? names,
     bool autoClef = false,
+    ScoreCredits credits = const ScoreCredits.empty(),
   }) {
+    final (loaded, layout) = _loadParts(score, autoClef, credits);
+    if (loaded.isEmpty) return;
+    recordEdit();
+    _layout = layout;
+    for (final part in _parts) {
+      part.history = null;
+    }
     _parts
       ..clear()
-      ..addAll([
-        for (final p in score.parts)
-          ScoreDocument()
-            ..loadScore(
-              p,
-              clefOverride: autoClef ? suggestedClefForScore(p) : null,
-            ),
-      ]);
+      ..addAll(loaded);
+    for (final part in loaded) {
+      part.history = this;
+    }
     _names = List.generate(
       _parts.length,
-      (i) => names != null && i < names.length ? names[i] : 'Part ${i + 1}',
+      (i) => names != null && i < names.length
+          ? names[i]
+          : _parts[i].metadata.instrument ?? 'Part ${i + 1}',
     );
     _transpositions = [for (final p in score.parts) _transpositionOf(p)];
     brackets = List.of(score.brackets);
@@ -142,6 +152,58 @@ class MultiPartDocument extends ChangeNotifier {
     _active = 0;
     notifyListeners();
   }
+
+  _ImportedLayout? _layout;
+
+  /// Zero-based staff index to first changed bar (one-based). A new
+  /// leading staff can move every other part's bar starts during playback.
+  Map<int, int> get voiceTimingChanges {
+    final layout = _layout;
+    final gridChange = layout?.firstGridChange(_parts.first);
+    final changes = <int, int>{};
+    for (final (i, part) in _parts.indexed) {
+      if (part.lastPreservedBar == 0) continue;
+      final local = part.firstVoiceTimingChange;
+      if (gridChange != null &&
+          gridChange <= part.lastPreservedBar &&
+          (local == null || gridChange < local) &&
+          layout?.includes(part) == true) {
+        changes[i] = gridChange;
+      } else if (local != null) {
+        changes[i] = local;
+      }
+    }
+    return changes;
+  }
+
+  static (List<ScoreDocument>, _ImportedLayout) _loadParts(
+    MultiPartScore score,
+    bool autoClef,
+    ScoreCredits credits,
+  ) {
+    final sources = credits.all.isEmpty ? musicXmlCredits(score) : credits;
+    final parts = <ScoreDocument>[];
+    final ids = <Map<String, String>>[];
+    for (final (index, part) in score.parts.indexed) {
+      final doc = ScoreDocument();
+      parts.add(doc);
+      ids.add(
+        doc.loadScore(
+          part,
+          clefOverride: autoClef ? suggestedClefForScore(part) : null,
+          credits: sources.forPart(index, score.parts.length),
+        ),
+      );
+    }
+    return (parts, _ImportedLayout(score, parts, ids));
+  }
+
+  /// Read in the current staff order so moves, removals and undo carry the
+  /// assignment with the notes.
+  ScoreCredits get scoreCredits =>
+      ScoreCredits.byPart(_parts.map((part) => part.credits));
+
+  List<LicensedWork> get credits => scoreCredits.all;
 
   final List<ScoreDocument> _parts;
   late List<String> _names;
@@ -185,7 +247,7 @@ class MultiPartDocument extends ChangeNotifier {
   /// [buildMultiPart] — so they can drive `highlightedIds` on the full-score
   /// canvas ([MultiPartView]/`InteractiveMultiPartView`).
   Set<String> get selectedGlobalIds =>
-      {for (final id in activePart.selectedIds) '${prefixFor(active)}$id'};
+      {for (final id in activePart.selectedScoreIds) '${prefixFor(active)}$id'};
 
   // ---- assembly ----------------------------------------------------------
 
@@ -223,12 +285,14 @@ class MultiPartDocument extends ChangeNotifier {
       for (var i = 0; i < built.length; i++)
         _reindex(built[i], prefixFor(i), maxMeasures, _transpositions[i]),
     ];
-    _cache = MultiPartScore(
-      assembled,
-      brackets: brackets,
-      barlineGroups: barlineGroups,
-    );
+    _cache = _layout?.assemble(_parts, assembled, brackets, barlineGroups) ??
+        MultiPartScore(
+          assembled,
+          brackets: brackets,
+          barlineGroups: barlineGroups,
+        );
     _cacheParts = built;
+    _cacheLayout = _layout;
     _cacheBrackets = brackets;
     _cacheBarlineGroups = barlineGroups;
     _cacheTranspositions = List.of(_transpositions);
@@ -248,13 +312,15 @@ class MultiPartDocument extends ChangeNotifier {
   // place, so identity is sound for those too. Transpositions do mutate in
   // place, hence the copy.
   MultiPartScore? _cache;
+  _ImportedLayout? _cacheLayout;
   List<Score> _cacheParts = const [];
   List<StaffBracket> _cacheBrackets = const [];
   List<BarlineGroup> _cacheBarlineGroups = const [];
   List<Transposition?> _cacheTranspositions = const [];
 
   bool _cacheMatches(List<Score> built) {
-    if (!identical(brackets, _cacheBrackets) ||
+    if (!identical(_layout, _cacheLayout) ||
+        !identical(brackets, _cacheBrackets) ||
         !identical(barlineGroups, _cacheBarlineGroups) ||
         built.length != _cacheParts.length ||
         _transpositions.length != _cacheTranspositions.length) {
@@ -269,13 +335,9 @@ class MultiPartDocument extends ChangeNotifier {
     return true;
   }
 
-  /// One padding bar: a full-measure whole rest with no id (never selectable).
-  static const Measure _padBar =
-      Measure([RestElement(NoteDuration(DurationBase.whole))]);
-
   /// Returns [s] with every element id prefixed, padded to [targetMeasures]
-  /// bars, and tagged with [transposition]. Only the note/rest/span/lyric/
-  /// dynamic ids that [ScoreDocument.buildScore] emits are remapped.
+  /// bars, and tagged with [transposition]. Every attachment emitted by
+  /// [ScoreDocument.buildScore] must use the same prefix as its anchor.
   static Score _reindex(
     Score s,
     String prefix,
@@ -291,33 +353,17 @@ class MultiPartDocument extends ChangeNotifier {
           // lyrics/slurs, prefixed below) get rewritten — detaching them — and
           // the raw ids collide across parts.
           voice2: [for (final e in m.voice2) _reid(e, prefix)],
+          voice3: [for (final e in m.voice3) _reid(e, prefix)],
+          voice4: [for (final e in m.voice4) _reid(e, prefix)],
         ),
     ];
     while (measures.length < targetMeasures) {
-      measures.add(_padBar);
+      measures.add(paddingBar);
     }
-    return Score(
-      clef: s.clef,
-      keySignature: s.keySignature,
-      timeSignature: s.timeSignature,
-      metadata: s.metadata,
-      measures: measures,
-      dynamics: [
-        for (final d in s.dynamics)
-          DynamicMarking('$prefix${d.elementId}', d.level),
-      ],
-      slurs: [
-        for (final sl in s.slurs)
-          Slur('$prefix${sl.startId}', '$prefix${sl.endId}'),
-      ],
-      hairpins: [
-        for (final h in s.hairpins)
-          Hairpin('$prefix${h.startId}', '$prefix${h.endId}', h.type),
-      ],
-      lyrics: [
-        for (final ly in s.lyrics)
-          Lyric('$prefix${ly.elementId}', ly.text, verse: ly.verse),
-      ],
+    return reanchorScore(
+      s,
+      measures,
+      (id) => '$prefix$id',
       transposition: transposition,
     );
   }
@@ -327,32 +373,124 @@ class MultiPartDocument extends ChangeNotifier {
   static MusicElement _reid(MusicElement e, String prefix) {
     final id = e.id;
     if (id == null) return e;
-    if (e is NoteElement) {
-      // A straight clone with a prefixed id — preserve EVERY field, or
-      // ornaments/grace notes/fingerings/arpeggio/tremolo are silently dropped
-      // from every note on the full-score render and export.
-      return NoteElement(
-        pitches: e.pitches,
-        duration: e.duration,
-        id: '$prefix$id',
-        showAccidental: e.showAccidental,
-        tieToNext: e.tieToNext,
-        articulations: e.articulations,
-        graceNotes: e.graceNotes,
-        graceStyle: e.graceStyle,
-        ornament: e.ornament,
-        fingerings: e.fingerings,
-        arpeggio: e.arpeggio,
-        tremolo: e.tremolo,
-        notehead: e.notehead,
-      );
-    }
-    if (e is RestElement) return RestElement(e.duration, id: '$prefix$id');
-    return e;
+    return switch (e) {
+      NoteElement() => e.copyWith(id: '$prefix$id'),
+      RestElement() =>
+        RestElement(e.duration, id: '$prefix$id', hidden: e.hidden),
+    };
   }
 
   /// Reads the transposition tag off an imported part's [Score] (null = concert).
   static Transposition? _transpositionOf(Score s) => s.transposition;
+
+  // ---- score history -----------------------------------------------------
+
+  static const _historyLimit = 100;
+  final List<VoidCallback> _undo = [];
+  final List<VoidCallback> _redo = [];
+  bool _batch = false;
+  bool _recordedInBatch = false;
+  bool _notifyAfterBatch = false;
+
+  @override
+  bool get canUndo => _undo.isNotEmpty;
+
+  @override
+  bool get canRedo => _redo.isNotEmpty;
+
+  VoidCallback _capture() {
+    final parts = List<ScoreDocument>.of(_parts);
+    final restoreParts = parts.map((part) => part.captureRestore()).toList();
+    final names = List<String>.of(_names);
+    final transpositions = List<Transposition?>.of(_transpositions);
+    final savedBrackets = List<StaffBracket>.of(brackets);
+    final savedBarlineGroups = List<BarlineGroup>.of(barlineGroups);
+    final layout = _layout;
+    final active = _active;
+    return () {
+      for (final part in _parts) {
+        part.history = null;
+      }
+      _parts
+        ..clear()
+        ..addAll(parts);
+      for (final restore in restoreParts) {
+        restore();
+      }
+      for (final part in _parts) {
+        part.history = this;
+      }
+      _names = List.of(names);
+      _transpositions = List.of(transpositions);
+      brackets = List.of(savedBrackets);
+      barlineGroups = List.of(savedBarlineGroups);
+      _layout = layout;
+      _active = active;
+      notifyListeners();
+    };
+  }
+
+  @override
+  void recordEdit() {
+    if (_batch && _recordedInBatch) return;
+    _undo.add(_capture());
+    if (_undo.length > _historyLimit) _undo.removeAt(0);
+    _redo.clear();
+    if (_batch) _recordedInBatch = true;
+  }
+
+  @override
+  void undo() {
+    if (!canUndo) return;
+    _redo.add(_capture());
+    _undo.removeLast()();
+  }
+
+  @override
+  void redo() {
+    if (!canRedo) return;
+    _undo.add(_capture());
+    _redo.removeLast()();
+  }
+
+  /// Combine a synchronous set of edits into one undo step.
+  @override
+  void editTogether(VoidCallback edit) {
+    if (_batch) {
+      edit();
+      return;
+    }
+    _batch = true;
+    try {
+      edit();
+    } finally {
+      _batch = false;
+      _recordedInBatch = false;
+      if (_notifyAfterBatch) {
+        _notifyAfterBatch = false;
+        super.notifyListeners();
+      }
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    if (_batch) {
+      _notifyAfterBatch = true;
+    } else {
+      super.notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final part in _parts) {
+      part.history = null;
+    }
+    _undo.clear();
+    _redo.clear();
+    super.dispose();
+  }
 
   // ---- active + structural edits (all notify) ----------------------------
 
@@ -365,10 +503,16 @@ class MultiPartDocument extends ChangeNotifier {
 
   /// Clears every instrument part, not only the currently selected row.
   void clearAll() {
-    for (final part in _parts) {
-      part.clearAll();
-    }
-    notifyListeners();
+    editTogether(() {
+      if (_layout != null) {
+        recordEdit();
+        _layout = null;
+      }
+      for (final part in _parts) {
+        part.clearAll();
+      }
+      notifyListeners();
+    });
   }
 
   /// Append a new instrument part and make it active. Returns its index.
@@ -377,7 +521,8 @@ class MultiPartDocument extends ChangeNotifier {
     Clef clef = Clef.treble,
     Transposition? transposition,
   }) {
-    final doc = ScoreDocument(clef: clef);
+    recordEdit();
+    final doc = ScoreDocument(clef: clef)..history = this;
     _parts.add(doc);
     _names.add(name ?? 'Part ${_parts.length}');
     _transpositions.add(transposition);
@@ -386,18 +531,52 @@ class MultiPartDocument extends ChangeNotifier {
     return _active;
   }
 
+  // MusicXML reads the document header from the first staff. If the first
+  // staff changes, carry the header across in the same undo step. Instrument
+  // settings, effects and source credits belong to the individual staff.
+  void _editPartOrder(VoidCallback change) {
+    editTogether(() {
+      recordEdit();
+      final first = _parts.first;
+      change();
+      if (!identical(_parts.first, first)) {
+        final header = first.metadata;
+        final staff = _parts.first.metadata;
+        _parts.first.setMetadata(
+          ScoreMetadata(
+            title: header.title,
+            subtitle: header.subtitle,
+            composer: header.composer,
+            lyricist: header.lyricist,
+            arranger: header.arranger,
+            copyright: header.copyright,
+            words: header.words,
+            pageSetup: header.pageSetup,
+            instrument: staff.instrument,
+            midiProgram: staff.midiProgram,
+            isPercussion: staff.isPercussion,
+            extras: staff.extras,
+          ),
+        );
+      }
+      notifyListeners();
+    });
+  }
+
   /// Remove part [i] (a document always keeps at least one part). Brackets and
   /// barline groups are re-indexed to survive the removal; the active part is
   /// clamped to stay in range.
   void removePart(int i) {
     if (i < 0 || i >= _parts.length || _parts.length == 1) return;
-    _parts.removeAt(i);
-    _names.removeAt(i);
-    _transpositions.removeAt(i);
-    brackets = _adjustBrackets(brackets, i);
-    barlineGroups = _adjustBarlineGroups(barlineGroups, i);
-    if (_active >= _parts.length) _active = _parts.length - 1;
-    notifyListeners();
+    _editPartOrder(() {
+      _parts.removeAt(i).history = null;
+      _names.removeAt(i);
+      _transpositions.removeAt(i);
+      brackets = _adjustBrackets(brackets, i);
+      barlineGroups = _adjustBarlineGroups(barlineGroups, i);
+      if (i < _active) _active--;
+      if (_active >= _parts.length) _active = _parts.length - 1;
+    });
   }
 
   /// Reorder: move the part at [from] to sit at index [to]. The active part
@@ -408,21 +587,23 @@ class MultiPartDocument extends ChangeNotifier {
     if (from < 0 || from >= _parts.length) return;
     final dest = to.clamp(0, _parts.length - 1);
     if (from == dest) return;
-    final activeDoc = _parts[_active];
-    _parts.insert(dest, _parts.removeAt(from));
-    _names.insert(dest, _names.removeAt(from));
-    _transpositions.insert(dest, _transpositions.removeAt(from));
-    _active = _parts.indexOf(activeDoc);
-    if (brackets.isNotEmpty || barlineGroups.isNotEmpty) {
-      brackets = const [];
-      barlineGroups = const [];
-    }
-    notifyListeners();
+    _editPartOrder(() {
+      final activeDoc = _parts[_active];
+      _parts.insert(dest, _parts.removeAt(from));
+      _names.insert(dest, _names.removeAt(from));
+      _transpositions.insert(dest, _transpositions.removeAt(from));
+      _active = _parts.indexOf(activeDoc);
+      if (brackets.isNotEmpty || barlineGroups.isNotEmpty) {
+        brackets = const [];
+        barlineGroups = const [];
+      }
+    });
   }
 
   /// Rename part [i].
   void setPartName(int i, String name) {
     if (i < 0 || i >= _parts.length || _names[i] == name) return;
+    recordEdit();
     _names[i] = name;
     notifyListeners();
   }
@@ -430,6 +611,7 @@ class MultiPartDocument extends ChangeNotifier {
   /// Set (or clear, with null) the transposing-instrument tag of part [i].
   void setTransposition(int i, Transposition? t) {
     if (i < 0 || i >= _parts.length || _transpositions[i] == t) return;
+    recordEdit();
     _transpositions[i] = t;
     notifyListeners();
   }
@@ -452,6 +634,7 @@ class MultiPartDocument extends ChangeNotifier {
     if (first < 0 || last >= _parts.length || last <= first) return;
     final b = StaffBracket(first, last, kind: kind);
     if (brackets.contains(b)) return;
+    recordEdit();
     brackets = [...brackets, b];
     notifyListeners();
   }
@@ -461,6 +644,7 @@ class MultiPartDocument extends ChangeNotifier {
     final next =
         brackets.where((b) => b.first != first || b.last != last).toList();
     if (next.length == brackets.length) return;
+    recordEdit();
     brackets = next;
     notifyListeners();
   }
@@ -468,12 +652,15 @@ class MultiPartDocument extends ChangeNotifier {
   /// Drop all grouping.
   void clearBrackets() {
     if (brackets.isEmpty) return;
+    recordEdit();
     brackets = const [];
     notifyListeners();
   }
 
   /// Replace the barline-connection groups (empty = connect through all parts).
   void setBarlineGroups(List<BarlineGroup> groups) {
+    if (listEquals(barlineGroups, groups)) return;
+    recordEdit();
     barlineGroups = List.of(groups);
     notifyListeners();
   }
@@ -497,6 +684,7 @@ class MultiPartDocument extends ChangeNotifier {
   /// the contiguous runs between the break points.
   void toggleBarlineBreakAfter(int i) {
     if (i < 0 || i + 1 >= partCount) return;
+    recordEdit();
     final breaks = barlineBreaks;
     breaks.contains(i) ? breaks.remove(i) : breaks.add(i);
     if (breaks.isEmpty) {
@@ -517,16 +705,38 @@ class MultiPartDocument extends ChangeNotifier {
 
   // ---- selection across parts --------------------------------------------
 
-  /// Handle a tap on a full-score element id: switch to the owning part and
-  /// select the element there. Returns the owning part index, or -1 if the id
-  /// carries no valid part prefix.
+  /// Select a full-score element in its owning part and voice. Returns the
+  /// part index, or -1 if the id does not identify an editable element.
   int selectByGlobalId(String globalId) {
     final part = partIndexOf(globalId);
     if (part < 0 || part >= _parts.length) return -1;
-    setActive(part);
-    _parts[part].selectByIds([rawIdOf(globalId)]);
+    final document = _parts[part];
+    final id = rawIdOf(globalId);
+    final voice = document.voiceOfId(id);
+    if (voice == null) return -1;
+    _active = part;
+    document.setActiveVoice(voice);
+    document.selectByIds([id]);
     notifyListeners();
     return part;
+  }
+
+  /// Move the active selection to a voice on another staff of the same score.
+  ScoreTransferResult transferSelection(int part, int voice) {
+    if (part < 0 || part >= partCount || part == active) {
+      return ScoreTransferResult.invalidSelection;
+    }
+    if (_transpositions[part] != _transpositions[active]) {
+      return ScoreTransferResult.differentTranspositions;
+    }
+    final source = activePart;
+    final target = _parts[part];
+    var result = ScoreTransferResult.invalidSelection;
+    editTogether(() {
+      result = source.transferSelectionTo(target, voice);
+      if (result == ScoreTransferResult.moved) setActive(part);
+    });
+    return result;
   }
 
   // ---- bracket / group re-indexing (private) -----------------------------

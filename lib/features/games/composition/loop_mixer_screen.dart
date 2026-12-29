@@ -38,12 +38,10 @@ import 'package:comet_beat/core/audio/loop_audio_fit.dart'
 import 'package:comet_beat/core/audio/loop_automation.dart';
 import 'package:comet_beat/core/audio/loop_engine.dart';
 import 'package:comet_beat/core/audio/loop_export_render.dart';
-import 'package:comet_beat/core/audio/loop_reference.dart';
 import 'package:comet_beat/core/audio/loop_stack_render.dart'
     show crossfadePcm16Seam;
 import 'package:comet_beat/core/audio/loop_style_recipes.dart';
 import 'package:comet_beat/core/audio/loop_track_length.dart';
-import 'package:comet_beat/core/audio/microphone_pitch_service.dart';
 import 'package:comet_beat/core/audio/pitch_analysis.dart';
 import 'package:comet_beat/core/audio/play_along.dart';
 import 'package:comet_beat/core/audio/synth.dart'
@@ -64,9 +62,12 @@ import 'package:comet_beat/core/interop/app_mode.dart';
 import 'package:comet_beat/core/interop/drag_payload.dart';
 import 'package:comet_beat/core/interop/score_to_loop.dart'
     show loopCellsFromScore;
+import 'package:comet_beat/core/licensing/license_obligations.dart';
+import 'package:comet_beat/core/midi/controller_midi_input.dart';
 import 'package:comet_beat/core/music/melodic_search.dart'
     show melodyQueryFromPitches;
 import 'package:comet_beat/core/project/project_link.dart';
+import 'package:comet_beat/core/project/project_monitor.dart';
 import 'package:comet_beat/core/services/audio_service.dart';
 import 'package:comet_beat/core/services/beat_bridge.dart';
 import 'package:comet_beat/core/services/daw_service.dart';
@@ -79,18 +80,23 @@ import 'package:comet_beat/core/tray/tray.dart';
 import 'package:comet_beat/features/games/composition/advanced_tracker_screen.dart';
 import 'package:comet_beat/features/games/composition/arrangement_recorder.dart';
 import 'package:comet_beat/features/games/composition/custom_progressions.dart';
+import 'package:comet_beat/features/games/composition/daw_screen.dart';
+import 'package:comet_beat/features/games/composition/editor_transport.dart';
 import 'package:comet_beat/features/games/composition/groove_notation.dart';
 import 'package:comet_beat/features/games/composition/groove_play_along.dart';
 import 'package:comet_beat/features/games/composition/groove_slots.dart';
+import 'package:comet_beat/features/games/composition/groove_to_tracker.dart';
+import 'package:comet_beat/features/games/composition/loop_capture.dart';
 import 'package:comet_beat/features/games/composition/loop_challenges.dart';
 import 'package:comet_beat/features/games/composition/loop_creatures.dart';
 import 'package:comet_beat/features/games/composition/loop_pattern_editor.dart';
 import 'package:comet_beat/features/games/composition/loop_secrets.dart';
+import 'package:comet_beat/features/games/composition/loop_section_arrangement.dart';
 import 'package:comet_beat/features/games/composition/loop_style_gallery.dart';
-import 'package:comet_beat/features/games/composition/multipart_to_tracker.dart';
 import 'package:comet_beat/features/games/composition/score_analysis_view.dart'
     show harmonicFunctionColor;
 import 'package:comet_beat/features/games/composition/smear_pad.dart';
+import 'package:comet_beat/features/games/drums/drum_grid.dart';
 import 'package:comet_beat/features/games/drums/drumkit_screen.dart';
 import 'package:comet_beat/features/games/songs/user_songs_service.dart';
 import 'package:comet_beat/features/games/widgets/game_app_bar.dart';
@@ -106,11 +112,12 @@ import 'package:comet_beat/shared/keymap/keymap_service.dart';
 import 'package:comet_beat/shared/keymap/keymap_sheet.dart';
 import 'package:comet_beat/shared/music/drum_labels.dart';
 import 'package:comet_beat/shared/music/music_picker.dart'
-    show showMelodicSearch, showMusicPickerWithLicense;
+    show PickedMusic, showMelodicSearch, showMusicPickerWithLicense;
 import 'package:comet_beat/shared/music_io/audio_export.dart';
 import 'package:comet_beat/shared/music_io/audio_import.dart';
 import 'package:comet_beat/shared/music_io/deliver_export.dart';
 import 'package:comet_beat/shared/music_io/export_sheet.dart';
+import 'package:comet_beat/shared/music_io/license_gate.dart';
 import 'package:comet_beat/shared/music_io/music_export.dart';
 import 'package:comet_beat/shared/score_theme.dart';
 import 'package:comet_beat/shared/tutorial/primers.dart' show loopMixerPrimer;
@@ -144,6 +151,7 @@ import 'package:flutter/services.dart'
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+part 'arrangement_loops_sheet.dart';
 part 'loop_mixer_screen_panels.dart';
 
 /// How many sections (scenes) a groove can hold.
@@ -182,10 +190,19 @@ const Set<AppIntent> kLoopIntents = {
 };
 
 class LoopMixerScreen extends StatefulWidget {
+  /// Injectable backend for playback tests. The screen owns the returned player.
+  final GaplessLoopPlayer Function()? loopPlayerFactory;
+
+  /// Injectable backend for the pattern editor's controller tests.
+  final MidiControllerBackend Function()? midiControllerFactory;
+
   const LoopMixerScreen({
     super.key,
+    this.loopPlayerFactory,
+    this.midiControllerFactory,
     this.aecFactory,
     this.initialSpec,
+    this.initialMasterFxChain = const [],
     this.initialProgression,
     this.showAppBar = true,
     this.simpleLayout = false,
@@ -196,7 +213,10 @@ class LoopMixerScreen extends StatefulWidget {
   /// Editor" hands the edited groove to THIS callback and pops, instead of
   /// adding a second copy of the same groove to the timeline. Mirrors
   /// `AdvancedTrackerScreen.onReturnToDaw`.
-  final void Function(GrooveSpec edited)? onReturnToDaw;
+  final void Function(GrooveSpec edited, List<FxSpec> masterFxChain)?
+      onReturnToDaw;
+
+  final List<FxSpec> initialMasterFxChain;
 
   /// An optional groove to open with — lets another Workshop mode hand a
   /// [GrooveSpec] over (e.g. a tracker pattern → a groove). Null = the default
@@ -615,7 +635,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     with SingleTickerProviderStateMixin
     implements LoopMixerTester {
   final _engine = LoopEngine();
-  final _loop = GaplessLoopPlayer();
+  late final _loop = widget.loopPlayerFactory?.call() ?? GaplessLoopPlayer();
 
   /// The groove's musical clock: playback phase is derived from it, never
   /// from the player, so swaps can re-enter the loop in phase.
@@ -625,6 +645,9 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// absolute read of a monotonic Stopwatch, and accumulating per-frame deltas
   /// would drift away from a free-running pre-rendered WAV.
   final _clock = Stopwatch();
+  int _offsetMs = 0;
+  int get _elapsedMs => _clock.elapsedMilliseconds + _offsetMs;
+  int get _phaseMs => _elapsedMs % _engine.timing.totalMs;
 
   /// The app-wide transport, when one is provided. Null when this screen is
   /// mounted without a provider tree, so every use is null-safe and no existing
@@ -661,19 +684,10 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// the engine's cached renders to decide whether a seam swap is needed).
   Uint8List? _currentWav;
 
-  /// Edit history for undo/redo. Each entry is a full GrooveSpec snapshot of the
-  /// engine; a content change is detected by the spec's canonical `cacheKey`, so
-  /// toggles, variants, levels, voices, grid edits, key/scale/kit/tempo/swing/
-  /// progression and captured tracks are all covered. The Loop Studio is a
-  /// sandbox — a kid needs to take an edit back. Capped so it never grows without
-  /// bound. `_historyBase` is the last recorded state (the point undo reverts to).
-  ///
-  /// WS-W4 — the SNAPSHOTS are unchanged; only the STACK moved. Capture and
-  /// restore are still `_engine.spec` and [_applyHistory], because those are
-  /// proven and re-implementing them would be a rewrite wearing a refactor's
-  /// clothes. What changed is who holds the list: an [UndoService], so an edit
-  /// made here is visible — and reversible — from the Audio Editor's history.
-  GrooveSpec? _historyBase;
+  /// Keep live audio tracks available when undoing an edit. Saved groove
+  /// tokens deliberately omit them.
+  LoopSnapshot? _historyBase;
+  Object? _masterFxGesture;
   static const int _maxHistory = 60;
 
   /// The history this screen owns when no shared one is in scope.
@@ -700,13 +714,14 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     // (dispose calls `clearScope`), so registering on mount is always in time.
     registerUndoScopeName(kLoopUndoScope, 'Loop Studio');
     if (widget.initialSpec != null) _engine.applySpec(widget.initialSpec!);
+    _engine.masterFxChain = List.of(widget.initialMasterFxChain);
     if (widget.initialProgression case final p?) {
       // Not playing yet, so no restart: just select it.
       _engine.progression = _harmonies.add(p.degrees);
     }
     // Anchor undo history at the opening state so the very first edit is
     // reversible (without this, base seeds on the first change and loses it).
-    _historyBase = _engine.spec;
+    _historyBase = _engine.snapshot();
     _tempoController.text = _engine.tempoBpm.toString();
     // LM-UX7: load the kid's saved harmonies (best-effort).
     _harmonies.load().then((_) {
@@ -721,7 +736,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
         return;
       }
       final t = _engine.timing;
-      final phase = _clock.elapsedMilliseconds % t.totalMs;
+      if (_clock.isRunning) _binding.wrap(_elapsedMs.toDouble());
+      final phase = _phaseMs;
       // `_clock` is a real Stopwatch, so on a loaded machine enough wall-clock
       // time can pass between two test pumps to cross a seam — and a
       // spontaneous wrap advances the chain out from under a test that meant to
@@ -729,9 +745,10 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
       // else touches it.
       if (phase < _lastPhaseMs && !_debugFreezeSeams) _onLoopWrap();
       _lastPhaseMs = phase;
-      _step.value = phase ~/ t.beatMs;
+      final step = t.stepAtMs(phase);
+      _step.value = step ~/ t.meter.stepsPerPulse;
       _progress.value = phase / t.totalMs;
-      _hlStep.value = (phase / (t.beatMs / 2)).floor(); // eighth-step index
+      _hlStep.value = step;
       _publishTransport(
         playing: _clock.isRunning,
         phaseMs: phase.toDouble(),
@@ -745,14 +762,11 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     super.didChangeDependencies();
     try {
       final shared = Provider.of<TransportService>(context, listen: false);
-      if (!identical(shared, _transport)) {
-        _transport?.removeListener(_onTransportCommand);
-        _transport = shared..addListener(_onTransportCommand);
-      }
+      _transport = shared;
     } on ProviderNotFoundException {
-      _transport?.removeListener(_onTransportCommand);
       _transport = null;
     }
+    _binding.bind(_transport);
     try {
       _projects = Provider.of<ProjectService>(context, listen: false);
     } on ProviderNotFoundException {
@@ -874,6 +888,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   // --- WS-X1 live project links ---------------------------------------------
 
   ProjectLink? _projectLink;
+  final _monitor = ProjectMonitor();
   ProjectService? _projects;
 
   ProjectLinker? get _linker {
@@ -892,6 +907,9 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
       name: name ?? 'Loop',
     );
     _projectLink = ProjectLink(document: spec, trackId: id, live: true);
+    if (_clock.isRunning && !_capture.usesAec && _currentWav != null) {
+      _playLoopAudio(_currentWav!);
+    }
     return id;
   }
 
@@ -926,43 +944,39 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     return linker.writeBack(link, _engine.spec);
   }
 
-  /// WS-W2 step 2 for Loop Studio — the shared transport can DRIVE this
-  /// surface, as it does the Audio Editor and the Tracker: a play or pause
-  /// from a transport bar anywhere resumes or pauses the groove. Position
-  /// authority stays with this screen's clock (`syncTo`), and an empty groove
-  /// (nothing enabled) has nothing to start, so a play then is ignored.
-  ///
-  /// [_applyingTransport] breaks the echo: our own play/pause is published
-  /// back through [_publishTransport], which notifies us again.
-  bool _applyingTransport = false;
+  bool _inAudioEditor = false;
 
-  void _onTransportCommand() {
-    final transport = _transport;
-    if (transport == null || _applyingTransport || !mounted) return;
-    if (transport.isPlaying == _clock.isRunning) return;
-    if (_engine.enabled.isEmpty) return;
-    _applyingTransport = true;
-    try {
-      _pauseOrResume();
-    } finally {
-      _applyingTransport = false;
-    }
+  void _publishGrid() {
+    final t = _engine.timing;
+    _binding.constantGrid(t.tempoBpm, t.meter);
   }
 
-  /// Publishes this surface's phase and play state into the SHARED transport.
-  ///
-  /// Driven from the ticker rather than from the play/stop call sites: `_clock`
-  /// is started and stopped from five separate cascades in this file, and the
-  /// ticker sees every state it can be in, so there is no site left to forget.
+  late final EditorTransport _binding = EditorTransport(
+    running: () => _clock.isRunning,
+    position: () => _phaseMs.toDouble(),
+    setRunning: (value) {
+      if (value != _clock.isRunning) _pauseOrResume();
+    },
+    seek: (ms) {
+      _offsetMs = ms.round();
+      _clock.reset();
+      _lastPhaseMs = _phaseMs;
+      if (_clock.isRunning && !_capture.usesAec && _currentWav != null) {
+        _playLoopAudio(_currentWav!);
+      }
+    },
+    setTempo: (map) => _setTempo(map.bpmAt(_phaseMs.toDouble()).round()),
+    publishGrid: _publishGrid,
+    click: (accent) => context.read<AudioService>().playTick(accent: accent),
+  );
+
   void _publishTransport({required bool playing, required double phaseMs}) {
-    final transport = _transport;
-    if (transport == null) return;
-    if (playing && !transport.isPlaying) {
-      transport.play();
-    } else if (!playing && transport.isPlaying) {
-      transport.pause();
-    }
-    transport.syncTo(phaseMs);
+    final t = _transport;
+    if (_inAudioEditor || t == null || t.isCountingIn) return;
+    // An empty groove has no clock to publish. Only report the transition
+    // to stopped, so an idle frame never erases a user seek.
+    if (!playing && !_paused && !t.isPlaying) return;
+    _binding.publish(playing: playing, ms: phaseMs);
   }
 
   @override
@@ -977,8 +991,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     // Only the SHARED one is cleared: the private fallback dies with the
     // screen anyway, and clearing it would be busywork.
     _undo.removeListener(_onHistoryChanged);
-    _transport?.removeListener(_onTransportCommand);
-    _sharedUndo?.clearScope(kLoopUndoScope);
+    _binding.dispose();
+    _sharedUndo?.clearScope(kLoopUndoScope, duringDispose: true);
     _ownUndo.dispose();
     _keyFocus.dispose();
     _ticker.dispose();
@@ -986,13 +1000,12 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     _progress.dispose();
     _tempoController.dispose();
     _hlStep.dispose();
+    _monitor.stop();
     _loop.dispose();
     _countInTimer?.cancel();
     _captureStopTimer?.cancel();
-    _refPump?.cancel();
-    _micSub?.cancel();
-    _mic?.dispose();
-    _jamMic?.dispose();
+    _capture.dispose();
+    _jamReading.dispose();
     _followAccuracy.dispose();
     super.dispose();
   }
@@ -1044,7 +1057,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   void setTrackLevel(String id, double level) => _setLevel(id, level);
   @override
   bool trackIsPitched(String id) =>
-      _trackIsPitched(_engine.tracks.firstWhere((t) => t.id == id));
+      _engine.tracks.firstWhere((t) => t.id == id).isPitched;
   @override
   String? voiceIdOf(String id) => _engine.trackVoice(id)?.id;
   @override
@@ -1180,31 +1193,28 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   void debugApplyDrumKitEdit(DrumRowsPattern edited) =>
       _applyDrumKitEdit(edited);
 
-  /// Which drum track the beat grid edits: the built-in 'drums' card or the
-  /// captured beatboxed layer. The 'drums' edits write a per-track drum override
-  /// (so the actual card changes); 'beat' writes the captured layer.
+  /// The beat grid edits any drum track. Keep an empty capture target
+  /// available after clearing a beat so the next tap starts a new layer.
   String _beatTarget = 'drums';
 
-  /// The drum tracks the beat editor can target — always the drums card, plus
-  /// the captured beat if one exists.
   List<String> get _beatTargets => [
-        'drums',
-        if (_engine.userBeatPattern != null) LoopEngine.beatTrackId,
+        for (final t in _engine.tracks)
+          if (t.variants.first is DrumRowsPattern) t.id,
+        if (_beatTarget == LoopEngine.beatTrackId &&
+            _engine.userBeatPattern == null)
+          LoopEngine.beatTrackId,
       ];
 
   /// The pattern the beat editor currently shows for [_beatTarget].
   DrumRowsPattern? get _beatTargetPattern => _engine.drumRowsFor(_beatTarget);
 
-  /// The beat grid's step count — the full 2-bar grid (or a longer target
-  /// pattern). Must be [kPatternSteps], not one bar: the loop, the render and
-  /// the share-token decoder all work in 2-bar (kPatternSteps) units, so a
-  /// fresh captured beat authored on a 1-bar grid used to render only in bar 1
-  /// and get dropped by the token decoder (length mismatch).
+  /// Beat edits must fill both bars to survive a token round trip.
+  /// Preserve longer rows if the selected pattern already contains them.
   int get _beatSteps {
     final p = _beatTargetPattern;
-    if (p == null) return kPatternSteps;
+    if (p == null) return _engine.patternSteps;
     return p.rows.values.fold(
-      kPatternSteps,
+      _engine.patternSteps,
       (m, r) => r.length > m ? r.length : m,
     );
   }
@@ -1325,10 +1335,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   List<String> get _tuneTargets => [
         LoopEngine.userTrackId,
         for (final t in _engine.tracks)
-          if (t.id != LoopEngine.userTrackId &&
-              t.id != LoopEngine.beatTrackId &&
-              _engine.drumRowsFor(t.id) == null)
-            t.id,
+          if (t.id != LoopEngine.userTrackId && t.isPitched) t.id,
       ];
 
   bool get _tuneTargetIsUser => _tuneTarget == LoopEngine.userTrackId;
@@ -1339,7 +1346,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// is correct there). For a built-in stem: its live override, else the notes
   /// it CURRENTLY plays.
   ///
-  /// ⚠️ This used to end with `total == kPatternSteps ? authored : null`, and
+  /// ⚠️ This used to end with `total == _engine.patternSteps ? authored : null`, and
   /// that gate is what produced "it shows nothing at all for a voice". In
   /// progression mode — the normal state of a Loop Studio groove — `cellsFor`
   /// returns the FOUR-bar resolved shape, the gate rejected it, and melody,
@@ -1441,14 +1448,18 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
 
   /// Writes the edited grid cells back to the current tune target and re-renders.
   void _writeTuneCells(List<StepCell> next) {
-    const steps = kPatternSteps; // pitched patterns fill 2 bars
+    final steps = _engine.patternSteps; // pitched patterns fill 2 bars
     final pattern =
         next.isEmpty ? <PatternCell>[] : _stepCellsToPattern(next, steps);
     if (_tuneTargetIsUser) {
       if (next.isEmpty) {
         _engine.clearUserTrack();
       } else {
-        _engine.setUserTrack(pattern, instrument: Instrument.musicBox);
+        _engine.setUserTrack(
+          pattern,
+          instrument: _engine.instrumentFor(_tuneTarget) ?? Instrument.musicBox,
+          credits: _engine.creditsFor(LoopEngine.userTrackId),
+        );
         _engine.enabled.add(LoopEngine.userTrackId);
       }
     } else {
@@ -1466,7 +1477,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// How far a note at [step] may grow before it hits the next note or the grid
   /// end (a note never overruns its neighbour), capped at the longest length.
   int _tuneGrowCap(List<StepCell> cells, int step) {
-    var nextOnset = kPatternSteps;
+    var nextOnset = _engine.patternSteps;
     for (final c in cells) {
       if (c.step > step && c.step < nextOnset) nextOnset = c.step;
     }
@@ -1590,7 +1601,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   bool get _challengeMet => _challenge.check(_engine.enabled);
 
   @override
-  bool get isInfinite => _infinite;
+  bool get isInfinite => _engine.supportsVariations && _infinite;
   @override
   bool get quantizeLaunch => _quantize;
   @override
@@ -1624,8 +1635,15 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   @override
   bool isEmptyTrack(String id) => _engine.isEmptyTrack(id);
   @override
-  void renameTrack(String id, String? name) =>
-      setState(() => _engine.setTrackName(id, name));
+  void renameTrack(String id, String? name) {
+    final previous = _engine.trackName(id);
+    _engine.setTrackName(id, name);
+    if (_engine.trackName(id) == previous) return;
+    setState(() {});
+    _recordHistory();
+    writeBackToProject();
+  }
+
   @override
   String trackLabelOf(String id) =>
       _trackLabel(AppLocalizations.of(context)!, id);
@@ -1720,7 +1738,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   int get recordedPasses => _arrangement.runs.fold(0, (n, r) => n + r.passes);
   @override
   ({Float64List left, Float64List? right}) debugRenderArrangement() =>
-      _engine.renderArrangement(_capturedScenes(), repeats: _capturedRepeats());
+      _renderSections(_capturedSections());
   @override
   Uint8List debugRenderLoop() => _engine.renderLoop();
   @override
@@ -1751,8 +1769,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
 
   // --- Capture (sing / beatbox): count-in → record 2 bars → a new card ---
 
-  MicrophonePitchService? _mic;
-  StreamSubscription<PitchReading>? _micSub;
+  final _capture = LoopCapture();
   final _captureClock = Stopwatch();
 
   /// Raw capture frames — the voice path reads (ms, midi), the beat path
@@ -1789,6 +1806,9 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     _restartGroove();
   }
 
+  // The melody bridge and Tracker cannot carry a time signature yet.
+  bool get _fourFour => _engine.meter == LoopMeter.fourFour;
+
   // --- Shared-groove bridge --------------------------------------------------
 
   @override
@@ -1798,6 +1818,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     BeatBridge.instance.publish(
       SharedBeat(
         rows: pattern.rows,
+        velocities: pattern.velocities,
+        meter: _engine.meter,
         tempoBpm: _engine.tempoBpm,
         swing: _engine.swing,
         source: 'loopmixer',
@@ -1809,15 +1831,26 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     );
   }
 
+  SharedBeat? get _sharedBeat => BeatBridge.instance.availableFor(
+        meter: _engine.meter,
+        maxSteps: _engine.patternSteps,
+      );
+
   @override
-  bool get canLoadSharedBeat => BeatBridge.instance.hasBeat;
+  bool get canLoadSharedBeat => _sharedBeat != null;
 
   @override
   void loadSharedBeat() {
-    final shared = BeatBridge.instance.current;
-    if (shared == null || shared.isEmpty) return;
+    final shared = _sharedBeat;
+    if (shared == null) return;
+    // A one-bar clip needs a silent second bar to survive token decoding.
+    final pattern = drumGridForEditing(
+      shared.toDrumPattern(),
+      meter: _engine.meter,
+      bars: 2,
+    );
     setState(() {
-      _engine.setUserBeatTrack(shared.toDrumPattern());
+      _engine.setUserBeatTrack(pattern);
       _engine.enabled.add(LoopEngine.beatTrackId);
     });
     _restartGroove();
@@ -1835,8 +1868,10 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
       SharedMelody(
         cells: cells,
         tempoBpm: _engine.tempoBpm,
-        key: _engine.key,
+        meter: _engine.meter,
+        key: _engine.pitchTranspose,
         source: 'loopmixer',
+        credits: _engine.creditsFor(LoopEngine.userTrackId),
       ),
     );
     if (!mounted) return;
@@ -1845,15 +1880,27 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     );
   }
 
+  SharedMelody? get _sharedTune => MelodyBridge.instance.availableFor(
+        meter: _engine.meter,
+        maxSteps: _engine.patternSteps,
+      );
+
   @override
-  bool get canLoadSharedTune => MelodyBridge.instance.hasMelody;
+  bool get canLoadSharedTune => _sharedTune != null;
 
   @override
   void loadSharedTune() {
-    final shared = MelodyBridge.instance.current;
-    if (shared == null || shared.isEmpty) return;
+    final shared = _sharedTune;
+    if (shared == null) return;
     setState(() {
-      _engine.setUserTrack(shared.toCells(), instrument: Instrument.musicBox);
+      _engine.setUserTrack(
+        takeSteps(
+          shared.toCells(destinationKey: _engine.pitchTranspose),
+          _engine.patternSteps,
+        ),
+        instrument: Instrument.musicBox,
+        credits: shared.credits,
+      );
       _engine.enabled.add(LoopEngine.userTrackId);
     });
     _restartGroove();
@@ -1872,11 +1919,15 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// quietly applied: the user chose a piece and is owed the truth about what
   /// arrived.
   Future<void> _loadFromSongBook() async {
-    final l10n = AppLocalizations.of(context)!;
-    final messenger = ScaffoldMessenger.of(context);
     final picked = await showMusicPickerWithLicense(context);
     if (picked == null || !mounted) return;
 
+    _loadPickedTune(picked);
+  }
+
+  void _loadPickedTune(PickedMusic picked) {
+    final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
     final converted = loopCellsFromScore(picked.score);
     if (converted == null) {
       messenger.showSnackBar(
@@ -1885,7 +1936,14 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
       return;
     }
     setState(() {
-      _engine.setUserTrack(converted.cells, instrument: Instrument.musicBox);
+      _engine.setUserTrack(
+        converted.cells,
+        instrument: Instrument.musicBox,
+        credits: ScoreCredits.shared(
+          picked.scoreCredits
+              .forPart(converted.partIndex, picked.score.parts.length),
+        ),
+      );
       _engine.enabled.add(LoopEngine.userTrackId);
       _tuneTarget = LoopEngine.userTrackId;
     });
@@ -1936,42 +1994,32 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     final picked = await showMelodicSearch(context, melody: query);
     if (picked == null || !mounted) return;
     // Picking a result loads it, the same as any other library route.
-    final converted = loopCellsFromScore(picked.score);
-    if (converted == null) {
-      messenger.showSnackBar(
-        SnackBar(content: Text(l10n.loopMixerSongBookSilent)),
-      );
-      return;
-    }
-    setState(() {
-      _engine.setUserTrack(converted.cells, instrument: Instrument.musicBox);
-      _engine.enabled.add(LoopEngine.userTrackId);
-      _tuneTarget = LoopEngine.userTrackId;
-    });
-    _restartGroove();
+    _loadPickedTune(picked);
   }
 
   /// The capture always spans 2 straight bars at the current tempo (what a
   /// non-follower track tiles from), regardless of progression or swing.
-  int get _captureMs => LoopTiming(tempoBpm: _engine.tempoBpm).totalMs;
+  int get _captureMs =>
+      LoopTiming(tempoBpm: _engine.tempoBpm, meter: _engine.meter).totalMs;
 
   Future<void> _startCapture(_CaptureMode mode) async {
-    if (_capturePhase != _CapturePhase.idle) return;
+    if (_capturePhase != _CapturePhase.idle || _capture.busy) return;
     final audio = context.read<AudioService>();
     if (_jamming) await _stopJam();
     if (!mounted) return;
     // Silence the band while the mic listens — the detector is monophonic
     // and would transcribe the loop playback instead of the performer.
+    _monitor.stop();
     unawaited(_loop.stop());
     _clock.stop();
     setState(() {
       _captureMode = mode;
       _capturePhase = _CapturePhase.countIn;
-      _countdown = 4;
+      _countdown = _engine.meter.pulsesPerBar;
     });
     unawaited(audio.playTick(accent: true));
     _countInTimer = Timer.periodic(
-      Duration(milliseconds: _engine.timing.beatMs),
+      _engine.timing.pulseDuration,
       (timer) {
         if (!mounted) return timer.cancel();
         if (_countdown <= 1) {
@@ -1989,10 +2037,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     final l10n = AppLocalizations.of(context)!;
     final messenger = ScaffoldMessenger.of(context);
     _frames.clear();
-    final mic = _mic ??= MicrophonePitchService();
-    mic.echoCancel = false; // full accuracy; nothing plays during capture
     try {
-      _micSub = mic.readings.listen((reading) {
+      final started = await _capture.start((reading) {
         final frame = (
           ms: _captureClock.elapsedMilliseconds.toDouble(),
           midi: reading.hasPitch ? reading.nearestMidi : null,
@@ -2001,9 +2047,9 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
         );
         _frames.add(frame);
       });
-      await mic.start();
-    } on PitchCaptureException {
-      await _micSub?.cancel();
+      if (!started) return;
+    } catch (error) {
+      if (kDebugMode) debugPrint('[LOOP] capture failed: $error');
       if (!mounted) return;
       messenger.showSnackBar(
         SnackBar(content: Text(l10n.loopMixerSingNothing)),
@@ -2023,8 +2069,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
 
   Future<void> _finishRecording() async {
     _captureClock.stop();
-    await _mic?.stop();
-    await _micSub?.cancel();
+    await _capture.stop();
     if (!mounted) return;
     final l10n = AppLocalizations.of(context)!;
     var captured = false;
@@ -2035,6 +2080,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
           final cells = quantizeToGroove(
             [for (final f in _frames) (f.ms, f.midi)],
             totalMs: _captureMs,
+            steps: _engine.patternSteps,
           );
           if (cells != null) {
             _engine.setUserTrack(
@@ -2056,6 +2102,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
                 ),
             ],
             totalMs: _captureMs,
+            steps: _engine.patternSteps,
           );
           if (pattern != null) {
             _engine.setUserBeatTrack(pattern);
@@ -2077,20 +2124,6 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   bool _jamming = false;
   final _jamReading = ValueNotifier<PitchReading?>(null);
 
-  // Tier-3b graded jam: the native full-duplex engine plays the loop PCM we
-  // feed it AND cancels it from the mic, so the cleaned reading grades the
-  // player, not the speaker. Null in the echoCancel fallback path.
-  AecEngine? _jamAec;
-  MicrophonePitchService? _jamMic;
-  LoopReferenceScheduler? _refScheduler;
-  Timer? _refPump;
-
-  static const _kJamSampleRate = 44100;
-  static const _refPumpInterval = Duration(milliseconds: 50);
-  static const _refTickSamples =
-      _kJamSampleRate * 50 ~/ 1000; // one interval's worth
-  static const _refPrimeSamples = _refTickSamples * 2; // ~100 ms prebuffer
-
   // "Follow the melody": grade the player against the leading track's line
   // (the tune on the score panel) with the same PlayAlongEngine as Play Along,
   // looping over the groove. Null unless follow mode is on while jamming.
@@ -2104,7 +2137,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     final follow = _followEngine;
     if (follow != null) {
       follow.update(
-        elapsedMs: _clock.elapsedMilliseconds.toDouble(),
+        elapsedMs: _elapsedMs.toDouble(),
         reading: r,
       );
       _followAccuracy.value = follow.accuracy;
@@ -2161,7 +2194,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   bool get isJamming => _jamming;
 
   @override
-  bool get usesAecJam => _jamAec != null;
+  bool get usesAecJam => _capture.usesAec;
 
   @override
   PitchReading? get jamReading => _jamReading.value;
@@ -2176,103 +2209,61 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   }
 
   Future<void> _startJam() async {
-    if (_capturePhase != _CapturePhase.idle || _jamming) return;
+    if (_capturePhase != _CapturePhase.idle || _jamming || _capture.busy) {
+      return;
+    }
+    final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
     final aec = (widget.aecFactory ?? createNativeAecEngine)();
     if (aec != null) {
-      await _startAecJam(aec);
-    } else {
-      await _startEchoCancelJam();
-    }
-  }
-
-  /// Tier-3b graded jam. Hands playback to the full-duplex engine: stop the
-  /// loop player and pump the loop PCM into the engine's reference (which it
-  /// plays out the speaker AND cancels), then analyse the cleaned near-end.
-  Future<void> _startAecJam(AecEngine aec) async {
-    final l10n = AppLocalizations.of(context)!;
-    final messenger = ScaffoldMessenger.of(context);
-    final mic = MicrophonePitchService(aec: aec);
-    unawaited(_loop.stop());
-    final scheduler = LoopReferenceScheduler(_loopPcm());
-    try {
-      _micSub = mic.readings.listen(_onJamReading);
-      await mic.start();
-    } catch (e) {
-      await _micSub?.cancel();
-      await mic.dispose();
-      if (kDebugMode) {
-        debugPrint('[LOOP] AEC jam unavailable, falling back: $e');
+      _monitor.stop();
+      unawaited(_loop.stop());
+      try {
+        if (!await _capture.start(
+          _onJamReading,
+          aec: aec,
+          reference: _loopPcm(),
+        )) {
+          return;
+        }
+      } catch (error) {
+        if (!mounted) return;
+        if (kDebugMode) debugPrint('[LOOP] AEC unavailable: $error');
+        _syncPlayback();
       }
-      _syncPlayback(); // resume the audible groove
-      await _startEchoCancelJam(); // Tier 0/1 fallback
-      return;
     }
-    _jamAec = aec;
-    _jamMic = mic;
-    _refScheduler = scheduler;
-    // Prime the reference ring, then keep it fed just ahead of the drain.
-    mic.pushReference(scheduler.nextWindow(_refPrimeSamples));
-    _refPump = Timer.periodic(_refPumpInterval, (_) {
-      final s = _refScheduler;
-      if (s != null) _jamMic?.pushReference(s.nextWindow(_refTickSamples));
-    });
     if (!mounted) return;
-    setState(() => _jamming = true);
-    messenger.showSnackBar(SnackBar(content: Text(l10n.loopMixerJamHintAec)));
-  }
-
-  /// Fallback jam (tiers 0/1): the groove keeps playing on the loop player and
-  /// the platform's echo canceller pulls the speaker out of the mic (headphones
-  /// are better — the hint says so). No AEC here → the meter is just noisier.
-  Future<void> _startEchoCancelJam() async {
-    final l10n = AppLocalizations.of(context)!;
-    final messenger = ScaffoldMessenger.of(context);
-    final mic = _mic ??= MicrophonePitchService();
-    mic.echoCancel = true;
-    try {
-      _micSub = mic.readings.listen(_onJamReading);
-      await mic.start();
-    } catch (e) {
-      await _micSub?.cancel();
-      mic.echoCancel = false;
-      if (kDebugMode) debugPrint('[LOOP] jam mic unavailable: $e');
-      if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(content: Text(l10n.loopMixerSingNothing)),
-        );
+    if (!_capture.usesAec) {
+      try {
+        if (!await _capture.start(_onJamReading, echoCancel: true)) return;
+      } catch (error) {
+        if (kDebugMode) debugPrint('[LOOP] jam unavailable: $error');
+        if (mounted) {
+          messenger
+              .showSnackBar(SnackBar(content: Text(l10n.loopMixerSingNothing)));
+        }
+        return;
       }
-      return;
     }
     if (!mounted) return;
     setState(() => _jamming = true);
-    messenger.showSnackBar(SnackBar(content: Text(l10n.loopMixerJamHint)));
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          _capture.usesAec ? l10n.loopMixerJamHintAec : l10n.loopMixerJamHint,
+        ),
+      ),
+    );
   }
 
   Future<void> _stopJam() async {
-    // Flip the visible state synchronously (instant button response); the
-    // engine/mic teardown runs after and its awaits don't gate the UI.
-    _refPump?.cancel();
-    _refPump = null;
-    final aecMic = _jamMic;
-    final sub = _micSub;
-    _micSub = null;
-    _jamMic = null;
-    _jamAec = null;
-    _refScheduler = null;
+    final resume = _capture.usesAec;
     _jamReading.value = null;
     _followEngine = null;
     _followAccuracy.value = 0;
-    if (mounted) setState(() => _jamming = false);
-    if (aecMic != null) {
-      await aecMic.stop();
-      await sub?.cancel();
-      await aecMic.dispose();
-      _syncPlayback(); // hand playback back to the loop player
-      return;
-    }
-    await _mic?.stop();
-    await sub?.cancel();
-    _mic?.echoCancel = false;
+    setState(() => _jamming = false);
+    await _capture.stop();
+    if (mounted && resume) _syncPlayback();
   }
 
   /// The current loop as raw mono PCM16 (the AEC reference), stripped of the
@@ -2303,8 +2294,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   int get _currentBar {
     final t = _engine.timing;
     if (!_clock.isRunning) return 0;
-    return (_clock.elapsedMilliseconds % t.totalMs) ~/
-        (t.beatMs * LoopTiming.beatsPerBar);
+    return (_elapsedMs % t.totalMs) ~/ t.barMs;
   }
 
   @override
@@ -2318,6 +2308,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
       _engine.applySpec(spec);
       _discardSolo();
     });
+    _tempoController.text = _engine.tempoBpm.toString();
     _restartGroove();
     return true;
   }
@@ -2402,7 +2393,6 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
 
   Future<void> _openShareSheet() async {
     final l10n = AppLocalizations.of(context)!;
-    final messenger = ScaffoldMessenger.of(context);
     final action = await showModalBottomSheet<String>(
       context: context,
       // ~20 rows: without scroll control the sheet is capped at 9/16 of the
@@ -2471,6 +2461,13 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
                 enabled: _engine.enabled.isNotEmpty,
                 onTap: () => Navigator.pop(sheet, 'wav'),
               ),
+              if (_canOpenArrangement)
+                ListTile(
+                  key: const ValueKey('loop-arrangement-loops'),
+                  leading: const Icon(Icons.view_timeline_outlined),
+                  title: Text(l10n.loopArrangementLoops),
+                  onTap: () => Navigator.pop(sheet, 'arrLoops'),
+                ),
               // WS-W7: record the session as an arrangement.
               ListTile(
                 key: const ValueKey('loop-record-arrangement'),
@@ -2517,7 +2514,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
               ListTile(
                 leading: const Icon(Icons.download),
                 title: Text(l10n.beatLoadShared),
-                enabled: BeatBridge.instance.hasBeat,
+                enabled: canLoadSharedBeat,
                 onTap: () => Navigator.pop(sheet, 'loadBeat'),
               ),
               // MelodyBridge: the pitched twin — share/pull the tune.
@@ -2530,7 +2527,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
               ListTile(
                 leading: const Icon(Icons.download),
                 title: Text(l10n.tuneLoadShared),
-                enabled: MelodyBridge.instance.hasMelody,
+                enabled: canLoadSharedTune,
                 onTap: () => Navigator.pop(sheet, 'loadTune'),
               ),
             ],
@@ -2549,10 +2546,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
       case 'loadTune':
         loadSharedTune();
       case 'copy':
-        await Clipboard.setData(ClipboardData(text: grooveToken));
-        messenger.showSnackBar(
-          SnackBar(content: Text(l10n.loopMixerCodeCopied)),
-        );
+        await _copyGroove();
       case 'paste':
         await _promptForToken();
       case 'save':
@@ -2579,6 +2573,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
               ? _arrangement.stop()
               : _arrangement.start(),
         );
+      case 'arrLoops':
+        await _openArrangementLoops();
       case 'arrSend':
         sendArrangementToDaw();
       default:
@@ -2593,10 +2589,60 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
 
   @override
   String? debugSaveToSongBook(UserSongsService songs) {
-    final xml = _grooveMusicXml();
-    if (xml == null) return null;
+    final result = _grooveMusicXml();
+    if (result == null) return null;
     _writeGrooveToSongBook(songs, AppLocalizations.of(context)!.gameLoopMixer);
-    return xml;
+    return result.xml;
+  }
+
+  // An editor already writing back to a specific clip or project track must
+  // not replace it just because the user auditions a different pass.
+  bool get _canOpenArrangement =>
+      widget.onReturnToDaw == null &&
+      !hasLiveProjectLink &&
+      _capturePhase == _CapturePhase.idle &&
+      !_capture.busy &&
+      !_jamming &&
+      context.read<DawService?>() != null;
+
+  Future<void> _openArrangementLoops() async {
+    if (!_canOpenArrangement) return;
+    final daw = context.read<DawService>();
+    final pass = await showModalBottomSheet<DawGroovePass>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) => _ArrangementLoopsSheet(
+        daw: daw,
+        // A groove spec cannot hold an imported audio layer. Do not silently
+        // discard one when replacing the contents of an existing clip.
+        current: () => _engine.enabled.isEmpty ||
+                _engine.tracks.any((track) => _engine.isAudioTrack(track.id))
+            ? null
+            : GrooveSource(_engine.spec, masterFxChain: _engine.masterFxChain),
+      ),
+    );
+    if (!mounted || pass == null || !_canOpenArrangement) return;
+    if (!daw.isCurrentPass(pass)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppLocalizations.of(context)!.loopArrangementChanged),
+        ),
+      );
+      return;
+    }
+    setState(() {
+      _discardSolo();
+      _pendingLaunches.clear();
+      _pendingScene = null;
+      _chaining = false;
+      _infinite = false;
+      _engine.applySpec(pass.spec);
+      _engine.masterFxChain = List.of(pass.masterFxChain);
+    });
+    _tempoController.text = _engine.tempoBpm.toString();
+    _restartGroove();
   }
 
   /// WS-W7: the recorded session onto a new Audio Editor track, each pass a
@@ -2608,8 +2654,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     _arrangement.stop();
     final parts = <({ClipSource source, double durationMs})>[];
     for (final run in _arrangement.runs) {
-      // One source per run: its loop renders once, however many passes.
-      final source = GrooveSource(run.spec);
+      final source = GrooveSource(run.spec, masterFxChain: run.masterFxChain);
       for (var p = 0; p < run.passes; p++) {
         parts.add((source: source, durationMs: run.passMs.toDouble()));
       }
@@ -2631,21 +2676,29 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     // The spec is a value, so this is a snapshot of the current groove.
     final onReturn = widget.onReturnToDaw;
     if (onReturn != null) {
-      onReturn(_engine.spec);
+      onReturn(_engine.spec, _engine.masterFxChain);
       Navigator.of(context).pop();
       return;
     }
-    sendToMultitrack(context, GrooveSource(_engine.spec));
+    final spec = _engine.spec;
+    sendToMultitrack(
+      context,
+      GrooveSource(spec, masterFxChain: _engine.masterFxChain),
+      credits: spec.credits,
+    );
   }
 
   /// The current groove as a multi-part MusicXML string (one part per enabled
   /// pitched track), or null when nothing pitched is enabled. Shared by the
   /// Song Book save and the MusicXML export.
-  String? _grooveMusicXml() {
+  ({String xml, ScoreCredits credits})? _grooveMusicXml() {
     final l10n = AppLocalizations.of(context)!;
     final parts = grooveParts(_engine, nameOf: (id) => _trackLabel(l10n, id));
     if (parts == null) return null;
-    return multiPartToMusicXml(parts.score, partNames: parts.partNames);
+    return (
+      xml: multiPartToMusicXml(parts.score, partNames: parts.partNames),
+      credits: parts.credits
+    );
   }
 
   /// WS-X6 — one export door for Loop Studio.
@@ -2659,9 +2712,26 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   @visibleForTesting
   Future<void> debugOpenExportDoor() => _exportDoor();
 
+  Future<void> _copyGroove() async {
+    final spec = _engine.spec;
+    if (!await confirmLicenseObligations(
+          context,
+          obligationsFor(spec.credits.all),
+        ) ||
+        !mounted) {
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: encodeGrooveToken(spec)));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(AppLocalizations.of(context)!.loopMixerCodeCopied),
+      ),
+    );
+  }
+
   Future<void> _exportDoor() async {
     final l10n = AppLocalizations.of(context)!;
-    final messenger = ScaffoldMessenger.of(context);
     await showExportSheet(
       context,
       options: [
@@ -2684,12 +2754,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
           kind: ExportKind.share,
           label: AppLocalizations.of(context)!.chartShareCopy,
           detail: AppLocalizations.of(context)!.exportShareCodeDetail,
-          run: () async {
-            await Clipboard.setData(ClipboardData(text: grooveToken));
-            messenger.showSnackBar(
-              SnackBar(content: Text(l10n.loopMixerCodeCopied)),
-            );
-          },
+          run: _copyGroove,
         ),
       ],
     );
@@ -2703,36 +2768,26 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     showMusicExportSheet(
       context,
       multiPart: parts.score,
+      credits: parts.credits,
       partNames: parts.partNames,
       baseName: 'groove',
     );
   }
 
   /// Graduate the groove's pitched tracks into the Advanced Tracker to fine-edit
-  /// on the full chromatic grid (via the score bridge — one channel per track),
+  /// on the full chromatic grid, spreading chords across channels,
   /// then ROUND-TRIP: if the pro shares their edited tune back through
   /// MelodyBridge (the tracker's "Share tune" seam), fold it into the loop on
   /// return. One-way today only if they don't share; a fully-automatic
   /// publish-on-exit is a coordinated follow-up on the tracker side.
   Future<void> _openInTracker() async {
-    final l10n = AppLocalizations.of(context)!;
-    final parts = grooveParts(_engine, nameOf: (id) => _trackLabel(l10n, id));
-    if (parts == null) return;
+    final song = trackerSongFromGroove(_engine);
+    if (song == null) return;
     final before = MelodyBridge.instance.current;
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => AdvancedTrackerScreen(
-          initialSong: trackerSongFromMultiPart(
-            parts.score,
-            // Carry each track's SYNTH VOICE across. Notation cannot hold one,
-            // so without this every part arrived on the Tracker's first
-            // instrument and the groove changed timbre on the way over — the
-            // "it sounds different in the Tracker" report. Same enum, same
-            // synthesis path, so this makes them identical rather than close.
-            voices: [
-              for (final id in parts.trackIds) _engine.instrumentFor(id),
-            ],
-          ),
+          initialSong: song,
           // Auto-publish the edited tune back on exit → no manual "Share tune".
           autoShareOnExit: true,
         ),
@@ -2757,7 +2812,17 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   Future<void> _openDrumsInDrumKit() async {
     final seed = _engine.drumRowsFor(_beatTarget) ?? const DrumRowsPattern({});
     final edited = await Navigator.of(context).push<DrumRowsPattern>(
-      MaterialPageRoute(builder: (_) => DrumkitScreen(initialBeat: seed)),
+      MaterialPageRoute(
+        builder: (_) => DrumkitScreen(
+          initialBeat: seed,
+          initialTiming: LoopTiming(
+            tempoBpm: _engine.tempoBpm,
+            swing: _engine.trackSwing(_beatTarget),
+            meter: _engine.timing.meter,
+          ),
+          fixedLength: true,
+        ),
+      ),
     );
     if (edited == null || !mounted) return;
     _applyDrumKitEdit(edited);
@@ -2787,6 +2852,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
       MaterialPageRoute(
         builder: (_) => CompositionWorkshopScreen(
           initialScore: parts.score,
+          initialCredits: parts.credits,
           initialNames: parts.partNames,
         ),
       ),
@@ -2818,13 +2884,14 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// Core save (no UI) — shared by [_saveToSongBook] and the test seam.
   /// Returns false when there's no pitched track to engrave.
   bool _writeGrooveToSongBook(UserSongsService songs, String name) {
-    final xml = _grooveMusicXml();
-    if (xml == null) return false;
+    final result = _grooveMusicXml();
+    if (result == null) return false;
     songs.addSong(
-      ImportedSong(
+      ImportedSong.fromWorkshop(
+        credits: result.credits,
         id: 'groove-${DateTime.now().millisecondsSinceEpoch}',
         title: name,
-        musicXml: xml,
+        musicXml: result.xml,
       ),
     );
     return true;
@@ -2837,11 +2904,18 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   Future<void> _exportMusicXml() async {
     final l10n = AppLocalizations.of(context)!;
     final messenger = ScaffoldMessenger.of(context);
-    final xml = _grooveMusicXml();
-    if (xml == null) return;
+    final result = _grooveMusicXml();
+    if (result == null ||
+        !await confirmLicenseObligations(
+          context,
+          obligationsFor(result.credits.all),
+        ) ||
+        !mounted) {
+      return;
+    }
     await deliverExport(
       messenger,
-      bytes: Uint8List.fromList(utf8.encode(xml)),
+      bytes: Uint8List.fromList(utf8.encode(result.xml)),
       suggestedName: 'groove.musicxml',
       label: 'MusicXML',
       extension: 'musicxml',
@@ -2857,7 +2931,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     final token = await showTextPrompt(
       context,
       title: l10n.loopMixerPasteCode,
-      hint: 'KU1.…',
+      hint: 'KU1.… / KU2.…',
       confirmLabel: l10n.loopMixerLoad,
     );
     if (!mounted || token == null || token.isEmpty) return;
@@ -2889,6 +2963,13 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// Render the loop and open the shared audio-export sheet (WAV / MP3, plus
   /// Opus / AAC where the native encoder exists).
   Future<void> _saveWav() async {
+    if (!await confirmLicenseObligations(
+          context,
+          obligationsFor(_engine.creditsForParts(_engine.enabled).all),
+        ) ||
+        !mounted) {
+      return;
+    }
     final l10n = AppLocalizations.of(context)!;
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -2910,14 +2991,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   }
 
   /// The most melodic enabled track — what the score panel engraves.
-  String? get _engravedTrackId {
-    for (final id in const ['voice', 'melody', 'chords', 'sparkle', 'bass']) {
-      if (_engine.enabled.contains(id) && _engine.cellsFor(id) != null) {
-        return id;
-      }
-    }
-    return null;
-  }
+  String? get _engravedTrackId => pitchedGrooveTrackIds(_engine).firstOrNull;
 
   /// The live-engraving panel: one small labelled staff per enabled track
   /// (pitched tracks as real notes, drums/beat as a rhythm reduction), or a
@@ -2939,13 +3013,14 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
         score = grooveScore(
           cells,
           clef: staff == GrooveStaff.bass ? Clef.bass : Clef.treble,
+          meter: _engine.timing.meter,
         );
       } else {
         // Unpitched (drums / beatbox): a one-staff rhythm reduction.
-        final variant = (_engine.variants[track.id] ?? 0)
-            .clamp(0, track.variants.length - 1);
-        final pattern = track.variants[variant];
-        if (pattern is DrumRowsPattern) score = drumGrooveScore(pattern);
+        final pattern = _engine.drumRowsFor(track.id);
+        if (pattern != null) {
+          score = drumGrooveScore(pattern, meter: _engine.timing.meter);
+        }
       }
       if (score == null) continue;
       rows.add(_scoreStaffRow(l10n, track.id, score, staff: staff));
@@ -2984,7 +3059,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     return _BeatPulse(
       step: _step,
       active: _engine.enabled.contains(track.id),
-      beatsPerBar: LoopTiming.beatsPerBar,
+      beatsPerBar: _engine.timing.meter.pulsesPerBar,
       color: _colorFor(track.id),
       child: _TrackCard(
         color: _colorFor(track.id),
@@ -3009,6 +3084,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
         lockTooltip: _engine.lockedTracks.contains(track.id)
             ? l10n.loopStyleUnlock(_trackLabel(l10n, track.id))
             : l10n.loopStyleLock(_trackLabel(l10n, track.id)),
+        patternSteps: _engine.patternSteps,
         steps: _engine.trackSteps(track.id),
         onCycleSteps: () => _cycleTrackSteps(track.id),
         stepsTooltip: l10n.loopMixerTrackLength,
@@ -3019,8 +3095,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
         soloed: _soloTrack == track.id,
         onSolo: () => _toggleSolo(track.id),
         voiced: _engine.trackVoice(track.id) != null,
-        onVoice:
-            _trackIsPitched(track) ? () => _pickVoice(l10n, track.id) : null,
+        onVoice: track.isPitched ? () => _pickVoice(l10n, track.id) : null,
         // Only captured layers (sung / beatboxed) can be removed; the five
         // built-in band cards are the fixed groove.
         onDelete: (track.id == LoopEngine.userTrackId ||
@@ -3162,7 +3237,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
                                           ? 1.0
                                           : 0.4 + 0.6 * _beatVelAt(drum, s),
                                     )
-                                  : (s % 4 == 0
+                                  : (s % _engine.meter.stepsPerPulse == 0
                                       ? scheme.surfaceContainerHighest
                                       : scheme.surfaceContainerHigh),
                               borderRadius: BorderRadius.circular(3),
@@ -3230,7 +3305,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
                 for (final id in _tuneTargets)
                   ChoiceChip(
                     label: Text(
-                      id == LoopEngine.userTrackId
+                      id == LoopEngine.userTrackId &&
+                              _engine.trackName(id) == null
                           ? l10n.loopMixerTuneMine
                           : _trackLabel(l10n, id),
                     ),
@@ -3244,10 +3320,12 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
             ValueListenableBuilder<int>(
               valueListenable: _hlStep,
               builder: (context, hl, _) => StepGridView(
+                stepsPerBar: _engine.meter.stepsPerBar,
+                stepsPerPulse: _engine.meter.stepsPerPulse,
                 cells: _tuneStepCells(),
-                steps: kPatternSteps,
+                steps: _engine.patternSteps,
                 melodyRows: _tuneRows,
-                playStep: hl >= 0 ? hl % kPatternSteps : null,
+                playStep: hl >= 0 ? hl % _engine.patternSteps : null,
                 onToggle: _toggleTuneCell,
                 // Long-press a note to cycle its dynamics soft ↔ normal.
                 onLongPress: _cycleTuneCellVelocity,
@@ -3282,9 +3360,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
 
   /// Whether track [id] has an in-place editor (score → tap-to-edit).
   bool _trackIsEditableById(String id) =>
-      id == 'drums' ||
-      id == LoopEngine.beatTrackId ||
-      _tuneTargets.contains(id);
+      _beatTargets.contains(id) || _tuneTargets.contains(id);
 
   Widget _scoreStaffRow(
     AppLocalizations l10n,
@@ -3338,8 +3414,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
                     child: ValueListenableBuilder<int>(
                       valueListenable: _hlStep,
                       builder: (context, step, _) {
-                        final totalSteps =
-                            score.measures.length * LoopTiming.stepsPerBar;
+                        final totalSteps = score.measures.length *
+                            _engine.timing.meter.stepsPerBar;
                         final ids = <String>{};
                         if (step >= 0 && totalSteps > 0) {
                           final id =
@@ -3377,6 +3453,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   }
 
   bool get _fillDue =>
+      _engine.supportsVariations &&
       _engine.enabled.contains('drums') &&
       _iteration % LoopMixerScreen.fillEvery == LoopMixerScreen.fillEvery - 1;
 
@@ -3386,7 +3463,11 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   void _onLoopWrap() {
     // WS-W7: the pass that just ended, with the mix that PLAYED — logged
     // before anything armed for this seam lands.
-    _arrangement.passEnded(_engine.spec, _engine.timing.totalMs);
+    _arrangement.passEnded(
+      _engine.spec,
+      _engine.timing.totalMs,
+      masterFxChain: _engine.masterFxChain,
+    );
     _iteration++;
     // A running scene chain advances to its next section on the beat.
     _advanceChain();
@@ -3399,11 +3480,13 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     }
     // Armed (quantized) card changes land here, on the beat.
     if (_applyPendingLaunches() && _engine.enabled.isEmpty) {
+      _offsetMs = 0;
       _clock
         ..stop()
         ..reset();
       _lastPhaseMs = 0;
       _currentWav = null;
+      _monitor.stop();
       _loop.stop();
       return;
     }
@@ -3417,16 +3500,11 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     _currentWav = wanted;
     // AEC jam owns audio via the reference pump: queue the new loop for the
     // scheduler's next seam instead of restarting the (stopped) loop player.
-    if (_jamAec != null) {
-      _refScheduler?.swap(_pcmOf(wanted));
+    if (_capture.usesAec) {
+      _capture.swap(_pcmOf(wanted));
       return;
     }
-    _loop.playLoop(
-      _seamSafeWav(wanted),
-      position: Duration(
-        milliseconds: _clock.elapsedMilliseconds % _engine.timing.totalMs,
-      ),
-    );
+    _playLoopAudio(wanted);
   }
 
   /// Audio elements can expose a tiny discontinuity when their native loop
@@ -3526,10 +3604,6 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
 
   /// A track is pitched — and so can be voiced by a saved instrument — if it
   /// re-voices per chord (a follower) or any variant plays notes (melodic).
-  /// Drum tracks have no midi cells, so a voice would be a no-op.
-  bool _trackIsPitched(LoopTrack t) =>
-      t.chordFollower != null || t.variants.any((v) => v is MelodicPattern);
-
   /// Long-press a pitched track → voice it with a saved "My Instruments" sound
   /// (a formula synth OR a sampled soundbank voice — both render the same way),
   /// or reset it to its built-in timbre. SoundFont-reference saves need their
@@ -3599,9 +3673,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   void _toggleSmearPad() => setState(() => _showSmear = !_showSmear);
 
   // The current position within the loop, for timestamping a smeared note.
-  double _smearPhaseMs() => _clock.isRunning
-      ? (_clock.elapsedMilliseconds % _engine.timing.totalMs).toDouble()
-      : 0.0;
+  double _smearPhaseMs() =>
+      _clock.isRunning ? (_elapsedMs % _engine.timing.totalMs).toDouble() : 0.0;
 
   // Play an in-key note as a short blip over the running groove, and record it
   // (with its loop phase) so the improvisation can be kept as a layer.
@@ -3626,6 +3699,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     final cells = quantizeToGroove(
       _smearSamples,
       totalMs: _engine.timing.totalMs,
+      steps: _engine.patternSteps,
     );
     if (cells == null) return;
     setState(() {
@@ -3710,12 +3784,6 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     setState(() => _chaining = !_chaining);
   }
 
-  /// Repeats for [_capturedScenes], in the same order — both walk [_songSlots],
-  /// so the two lists stay aligned AND follow a reordered arrangement.
-  List<int> _capturedRepeats() => [
-        for (final i in _songSlots) _sceneRepeats[i],
-      ];
-
   /// Steps section [i]'s repeat count: 1 → 2 → 4 → 8 → 1.
   void _cycleSceneRepeats(int i) {
     const ladder = [1, 2, 4, 8];
@@ -3726,25 +3794,38 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     });
   }
 
-  /// The captured scenes in PLAY order (skipping empty slots).
-  ///
-  /// Was "A→D order", i.e. the slot array. It follows [_songSlots] now, which
-  /// is what keeps the bounce playing the same song as the screen once the
-  /// arrangement can be reordered.
-  List<GrooveScene> _capturedScenes() => [
-        for (final i in _songSlots) _scenes[i]!,
+  /// Keep the scene and its repeat count together across the license prompt.
+  List<({GrooveScene scene, int repeats})> _capturedSections() => [
+        for (final i in _songSlots)
+          (scene: _scenes[i]!, repeats: _sceneRepeats[i]),
       ];
+
+  ({Float64List left, Float64List? right}) _renderSections(
+    List<({GrooveScene scene, int repeats})> sections,
+  ) =>
+      _engine.renderArrangement(
+        [for (final section in sections) section.scene],
+        repeats: [for (final section in sections) section.repeats],
+      );
 
   // Bake the section chain into one arranged track and offer WAV/MP3 export.
   Future<void> _exportArrangement() async {
-    final scenes = _capturedScenes();
-    if (scenes.isEmpty) return;
+    final sections = _capturedSections();
+    if (sections.isEmpty) return;
+    final ids = sections.expand((s) => s.scene.enabled).toSet();
+    if (!await confirmLicenseObligations(
+          context,
+          obligationsFor(_engine.creditsForParts(ids).all),
+        ) ||
+        !mounted) {
+      return;
+    }
     final messenger = ScaffoldMessenger.of(context);
     final failed = AppLocalizations.of(context)!.audioExportFailed;
     try {
       // Stereo whenever a section pans a track — the same channel layout as
       // the single-loop export, so the sections file keeps its stereo image.
-      final pcm = _engine.renderArrangement(scenes);
+      final pcm = _renderSections(sections);
       await showAudioExportSheet(
         context,
         pcm: pcm.left,
@@ -3888,6 +3969,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     await showLoopStyleGallery(
       context,
       currentRecipeId: _engine.recipeId,
+      currentMeter: _engine.meter,
       presets: presets,
       onLoadPreset: loadGrooveToken,
       onSavePreset: _engine.enabled.isEmpty ? null : _saveGrooveSlot,
@@ -3906,9 +3988,20 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// grid, so restart from the top like a style change. One undoable edit —
   /// it lands through [_syncPlayback]'s history hook like everything else.
   void _pickRecipe(String id, {int? seed}) {
+    final recipe = styleRecipeById(id);
+    if (recipe == null) return;
+    final nextSeed = seed ?? _rng.nextInt(kMaxRecipeSeed);
     setState(() {
       _discardSolo();
-      _engine.rollGroove(id, seed ?? _rng.nextInt(kMaxRecipeSeed));
+      if (recipe.meter != _engine.meter) {
+        // A new meter gets a fresh grid. The history hook swaps the section
+        // chain and track locks as part of this same undoable edit.
+        _engine
+          ..applySpec(GrooveSpec(meter: recipe.meter))
+          ..setRecipe(id, nextSeed);
+      } else {
+        _engine.rollGroove(id, nextSeed);
+      }
       // A style you cannot hear is no style: bring the band in when nothing
       // generated is playing yet (sparkle stays an opt-in garnish).
       if (!kRecipeTrackIds.any(_engine.enabled.contains)) {
@@ -3942,9 +4035,12 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// The whole-groove 🎲: a random style (a different one when possible) and
   /// seed, with a snackbar offering the undo right where the child looks.
   void _rollStyleGroove() {
-    final others =
-        kStyleRecipes.where((r) => r.id != _engine.recipeId).toList();
-    final pick = others[_rng.nextInt(others.length)];
+    final choices =
+        kStyleRecipes.where((r) => r.meter == _engine.meter).toList();
+    if (choices.length > 1) {
+      choices.removeWhere((r) => r.id == _engine.recipeId);
+    }
+    final pick = choices[_rng.nextInt(choices.length)];
     _pickRecipe(pick.id);
     final l10n = AppLocalizations.of(context)!;
     ScaffoldMessenger.maybeOf(context)
@@ -3976,8 +4072,10 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// the player needs the new buffer even if this track is muted.
   void _cycleTrackSteps(String id) {
     final current = _engine.trackSteps(id);
-    final i = kLoopTrackLengths.indexOf(current);
-    final next = kLoopTrackLengths[(i + 1) % kLoopTrackLengths.length];
+    final next = kLoopTrackLengths.firstWhere(
+      (n) => n > current && n <= _engine.patternSteps,
+      orElse: () => kLoopTrackLengths.first,
+    );
     setState(() => _engine.setTrackSteps(id, next));
     _syncPlayback();
   }
@@ -4000,10 +4098,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// Whether track [id] has an in-place event editor: drums/beat → the beat
   /// grid, any pitched track → the tune grid.
   bool _trackIsEditable(LoopTrack t) =>
-      t.id == 'drums' ||
-      t.id == LoopEngine.beatTrackId ||
-      _tuneTargets.contains(t.id) ||
-      _trackIsPitched(t);
+      t.isPitched || t.variants.first is DrumRowsPattern;
 
   /// Per-track Edit (Loop Studio contract): open the pattern editor on THIS
   /// track's actual events, and make sure it's audible while editing.
@@ -4045,6 +4140,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
       initialTrackId: id,
       labelOf: (tid) => _trackLabel(l10n, tid),
       playStep: _hlStep,
+      midiControllerFactory: widget.midiControllerFactory,
       onChanged: () {
         if (!mounted) return;
         setState(() {});
@@ -4119,14 +4215,20 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
                       maxHeight: MediaQuery.of(sheetContext).size.height * 0.5,
                     ),
                     child: SingleChildScrollView(
-                      child: FxRack(
-                        key: const ValueKey('loop-master-fx'),
-                        chain: _engine.masterFxChain,
-                        dense: true,
-                        onChanged: (next) {
-                          setMasterFxChain(next);
-                          setSheetState(() {});
-                        },
+                      child: Listener(
+                        // Audition every slider position but undo a drag in one step.
+                        onPointerDown: (_) => _masterFxGesture = Object(),
+                        onPointerUp: (_) => _masterFxGesture = null,
+                        onPointerCancel: (_) => _masterFxGesture = null,
+                        child: FxRack(
+                          key: const ValueKey('loop-master-fx'),
+                          chain: _engine.masterFxChain,
+                          dense: true,
+                          onChanged: (next) {
+                            setMasterFxChain(next);
+                            setSheetState(() {});
+                          },
+                        ),
                       ),
                     ),
                   ),
@@ -4154,7 +4256,15 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
         offset: _engine.tempoBpm.toString().length,
       ),
     );
-    _restartGroove();
+    if (_clock.isRunning || _paused) {
+      // A BPM change alters the grid and the buffer length. Re-enter at
+      // the same millisecond without synthesizing a scene-chain advance.
+      _lastPhaseMs = _phaseMs;
+      if (_followEngine != null) _followEngine = _buildFollowEngine();
+      _syncPlayback();
+    } else {
+      _restartGroove();
+    }
   }
 
   // The harmonic function of a groove chord degree (all in C major).
@@ -4312,6 +4422,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   /// A new grid (tempo or bar count changed) — restart from the top.
   void _restartGroove() {
     _paused = false;
+    _offsetMs = 0;
     _clock
       ..stop()
       ..reset();
@@ -4338,6 +4449,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     if (_clock.isRunning) {
       _paused = true;
       _clock.stop();
+      _monitor.stop();
       unawaited(_loop.pause());
       return;
     }
@@ -4359,25 +4471,75 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   // Undo / redo — snapshot the engine's GrooveSpec whenever a content edit lands.
   // ---------------------------------------------------------------------------
 
+  /// Sections are edited outside the groove snapshot. Swap them when the
+  /// meter changes so a redo can also recover edits made on the new grid.
+  VoidCallback _detachArrangement() {
+    final scenes = _scenes.toList();
+    final repeats = _sceneRepeats.toList();
+    final order = _chainOrder.toList();
+    final chaining = _chaining;
+    final index = _chainIndex;
+    final pass = _chainPass;
+    final locks = _engine.lockedTracks.toSet();
+    _scenes.fillRange(0, _scenes.length, null);
+    _sceneRepeats.fillRange(0, _sceneRepeats.length, 1);
+    for (var i = 0; i < _chainOrder.length; i++) {
+      _chainOrder[i] = i;
+    }
+    _chaining = false;
+    _chainIndex = 0;
+    _chainPass = 0;
+    _pendingScene = null;
+    _pendingLaunches.clear();
+    _engine.lockedTracks.clear();
+    return () {
+      _scenes.setAll(0, scenes);
+      _sceneRepeats.setAll(0, repeats);
+      _chainOrder.setAll(0, order);
+      _chaining = chaining;
+      _chainIndex = index;
+      _chainPass = pass;
+      _engine.lockedTracks.addAll(locks);
+    };
+  }
+
   /// Records the pre-edit state onto the undo stack when the groove actually
   /// changed since the last record. Called from [_syncPlayback], which nearly
   /// every content edit funnels through, so a single hook covers them all;
-  /// pause/resume/jam-handoff calls don't change the spec, so they don't record.
+  /// pause and resume leave both the groove and its master rack unchanged.
   void _recordHistory() {
-    final current = _engine.spec;
+    final current = _engine.snapshot();
     final base = _historyBase;
-    if (base != null && current.cacheKey == base.cacheKey) return;
     if (base != null) {
+      final sameGroove = current.spec.cacheKey == base.spec.cacheKey;
+      if (sameGroove &&
+          loopMasterFxKey(current.masterFxChain) ==
+              loopMasterFxKey(base.masterFxChain)) {
+        return;
+      }
+      final newMeter = current.spec.meter != base.spec.meter;
+      var restoreSections = newMeter ? _detachArrangement() : _pruneSections();
+      void restore(LoopSnapshot target) {
+        if (!mounted) return;
+        final other = newMeter ? _detachArrangement() : null;
+        restoreSections();
+        _applyHistory(target);
+        restoreSections = other ?? _pruneSections();
+      }
+
       _undo.push(
         UndoEntry(
           // Derived from the two snapshots rather than set at each edit site:
           // every edit here funnels through ONE hook, which is why one hook
           // could cover them all — and a label each of twenty call sites had to
           // remember to set is a label that drifts.
-          label: describeGrooveChange(base, current),
+          coalesceKey: sameGroove ? _masterFxGesture : null,
+          label: sameGroove
+              ? AppLocalizations.of(context)!.loopMixerMasterFx
+              : describeGrooveChange(base.spec, current.spec),
           scope: kLoopUndoScope,
-          undo: () => _applyHistory(base),
-          redo: () => _applyHistory(current),
+          undo: () => restore(base),
+          redo: () => restore(current),
         ),
       );
     }
@@ -4391,7 +4553,33 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
   bool get _canUndo => _undo.canUndoScope(kLoopUndoScope);
   bool get _canRedo => _undo.canRedoScope(kLoopUndoScope);
 
-  void _applyHistory(GrooveSpec target) {
+  /// Drop deleted ids before they can be reused by an unrelated new track.
+  /// Undo restores only sections that have not since been edited.
+  VoidCallback _pruneSections() {
+    final ids = {for (final track in _engine.tracks) track.id};
+    final changed = <int, ({GrooveScene before, GrooveScene after})>{};
+    for (var i = 0; i < _scenes.length; i++) {
+      final scene = _scenes[i];
+      if (scene == null ||
+          (scene.enabled.every(ids.contains) &&
+              scene.variants.keys.every(ids.contains))) {
+        continue;
+      }
+      final after = GrooveScene(
+        scene.enabled.intersection(ids),
+        {...scene.variants}..removeWhere((id, _) => !ids.contains(id)),
+      );
+      changed[i] = (before: scene, after: after);
+      _scenes[i] = after;
+    }
+    return () {
+      changed.forEach((i, change) {
+        if (identical(_scenes[i], change.after)) _scenes[i] = change.before;
+      });
+    };
+  }
+
+  void _applyHistory(LoopSnapshot target) {
     // These closures outlive the screen: an entry pushed here sits in a service
     // that the Audio Editor keeps, and this is a game screen — pushed and
     // popped. `dispose` drops this scope for exactly that reason, so reaching
@@ -4401,11 +4589,17 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     // Solo is a transient screen mode layered over `enabled`; drop it so the
     // restored enabled-set isn't immediately overwritten by the solo re-assert.
     _discardSolo();
-    setState(() => _engine.applySpec(target));
+    final newMeter = _engine.meter != target.spec.meter;
+    setState(() => _engine.restoreSnapshot(target));
+    _tempoController.text = _engine.tempoBpm.toString();
     // Anchor the base to the post-apply state so _syncPlayback's own record call
     // (applySpec may clamp/drop ids) doesn't push a spurious history entry.
-    _historyBase = _engine.spec;
-    _syncPlayback();
+    _historyBase = _engine.snapshot();
+    if (newMeter) {
+      _restartGroove();
+    } else {
+      _syncPlayback();
+    }
     _checkCombo();
   }
 
@@ -4425,14 +4619,20 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     } else {
       return;
     }
-    if (_soloTrack == id) {
-      _discardSolo();
-    }
     _syncPlayback();
     _checkCombo();
   }
 
   void _syncPlayback() {
+    _publishGrid();
+    final ids = {for (final track in _engine.tracks) track.id};
+    _pendingLaunches.retainAll(ids);
+    _enabledBeforeSolo?.retainAll(ids);
+    if (_soloTrack != null && !ids.contains(_soloTrack)) _leaveSolo();
+    if (_beatTarget != LoopEngine.beatTrackId && !ids.contains(_beatTarget)) {
+      _beatTarget = 'drums';
+    }
+    if (!ids.contains(_tuneTarget)) _tuneTarget = LoopEngine.userTrackId;
     _recordHistory();
     // WS-X1 follow-up — a live link that nothing ever writes to is an inert
     // link: `writeBackToProject` shipped with the link but had no caller, so
@@ -4451,17 +4651,19 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     }
     // AEC jam owns audio: a live edit (variant/level/swing) re-feeds the
     // reference scheduler; the loop player stays silent until jam ends.
-    if (_jamAec != null) {
-      if (_engine.enabled.isNotEmpty) _refScheduler?.swap(_loopPcm());
+    if (_capture.usesAec) {
+      if (_engine.enabled.isNotEmpty) _capture.swap(_loopPcm());
       return;
     }
     if (_engine.enabled.isEmpty) {
+      _offsetMs = 0;
       _clock
         ..stop()
         ..reset();
       _lastPhaseMs = 0;
       _iteration = 0;
       _currentWav = null;
+      _monitor.stop();
       _loop.stop();
       return;
     }
@@ -4475,11 +4677,24 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     }
     _currentWav = wav;
     if (_paused) return;
-    _loop.playLoop(
-      _seamSafeWav(wav),
-      position: Duration(
-        milliseconds: _clock.elapsedMilliseconds % _engine.timing.totalMs,
-      ),
+    _playLoopAudio(wav);
+  }
+
+  void _playLoopAudio(Uint8List wav) {
+    final audio = context.read<AudioService>();
+    _monitor.playWav(
+      wav,
+      projects: _projects,
+      link: _projectLink,
+      emit: (bytes) {
+        if (!audio.soundOn) return;
+        _loop.playLoop(
+          _seamSafeWav(bytes),
+          position: Duration(
+            milliseconds: _elapsedMs % _engine.timing.totalMs,
+          ),
+        );
+      },
     );
   }
 
@@ -4523,17 +4738,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     AutomationParam.filter: [0.5, 0.25, 0.0, 0.75, 1.0],
   };
 
-  /// How many steps the lane strip draws: the loop's ACTUAL length.
-  ///
-  /// WS-L2 (a). This was a hard-coded `kPatternSteps`, i.e. always 16 — but
-  /// polymeter makes the rendered loop `lcm(16, trackLengths)`, up to 48. Lanes
-  /// tile, so nothing SOUNDED wrong; the back two-thirds of a polymetric loop
-  /// simply could not be seen or edited. `timing.totalSteps` already carried
-  /// the right number and the strip was ignoring it.
-  int get _stripSteps {
-    final steps = _engine.timing.totalSteps;
-    return steps < kPatternSteps ? kPatternSteps : steps;
-  }
+  /// Draw every step in the rendered loop, including polymetric repeats.
+  int get _stripSteps => _engine.timing.totalSteps;
 
   /// [id]'s lane for [param], ready to have [step] written into it.
   ///
@@ -4696,7 +4902,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     _syncPlayback();
   }
 
-  /// One 16-step lane per track for the parameter on show: tap a step to cycle
+  /// One lane per track for the parameter on show: tap a step to cycle
   /// it, hold the track name to clear the lane, switch parameters above.
   Widget _automationRows(AppLocalizations l10n) => Column(
         mainAxisSize: MainAxisSize.min,
@@ -4745,7 +4951,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
                   // default case is deliberately unchanged rather than
                   // "scrolling always" — every existing lane test taps cells by
                   // key and a horizontally scrolled strip would move them.
-                  if (_stripSteps > kPatternSteps)
+                  if (_stripSteps > _engine.patternSteps)
                     Expanded(
                       child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
@@ -5016,6 +5222,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
                   ),
                   label: Text(
                     _trackLabel(l10n, track.id),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontSize: 12),
                   ),
                   onPressed: () => _duplicateTrack(track.id),
@@ -5174,35 +5382,25 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
       title: l10n.loopMixerRenameTrack,
       initial: _engine.trackName(id) ?? '',
       hint: l10n.loopMixerRenameHint,
-      maxLength: 40,
+      maxLength: LoopEngine.maxTrackNameLength,
       cancelLabel: l10n.loopMixerCancel,
       confirmLabel: l10n.loopMixerSave,
       fieldKey: const Key('loop-rename-field'),
       confirmKey: const Key('loop-rename-ok'),
     );
     if (!mounted || name == null) return;
-    setState(() => _engine.setTrackName(id, name));
+    renameTrack(id, name);
   }
 
-  /// One chip per ADDED track: tap to rename it.
-  ///
-  /// Hidden while there are none, like the session grid: the base band is
-  /// already named in the player's own language, and a rename row over five
-  /// tracks that do not need it is noise. "Track 2" is what makes this
-  /// necessary, so it appears exactly when a track called that exists.
+  /// Names are attached to track ids across all sections.
   Widget _renameRow(AppLocalizations l10n) {
-    final added = [
-      for (final t in _engine.tracks)
-        if (_engine.isExtraTrack(t.id)) t,
-    ];
-    if (added.isEmpty) return const SizedBox.shrink();
     return _inspectorSection(
       l10n.loopMixerRenameTrack,
       Wrap(
         spacing: 6,
         runSpacing: 4,
         children: [
-          for (final track in added)
+          for (final track in _engine.tracks)
             Tooltip(
               message: l10n.loopMixerRenameTrackHint,
               child: ActionChip(
@@ -5215,6 +5413,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
                 ),
                 label: Text(
                   _trackLabel(l10n, track.id),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 12),
                 ),
                 onPressed: () => _renameTrack(track.id),
@@ -5283,23 +5483,76 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
         ],
       );
 
-  /// WS-L2 (b) — the arrangement, as a picture of time.
-  ///
-  /// The data has been here since sections shipped: which sections exist, in
-  /// what order the chain plays them, and how many passes each gets. It was
-  /// only ever readable as a row of lettered pads and a matrix, so a player
-  /// could build a song and never see its SHAPE.
-  ///
-  /// READ-ONLY on purpose (the maintainer's call): this is the cheapest way to
-  /// find out whether a song-level view is the right idea before it becomes an
-  /// editor. Drag-to-reorder is the next step, not this one.
-  ///
-  /// Width is proportional to repeats, because that IS the length of the
-  /// section in time — a block that played four times drawn the same size as
-  /// one that played once would be a picture of the wrong thing.
+  bool get _canOpenSection => _canOpenArrangement && !_arrangement.isRecording;
+
+  Future<void> _openSection(int slot) async {
+    if (_inAudioEditor || !_canOpenSection) return;
+    final position = _songSlots.indexOf(slot);
+    if (position < 0) return;
+    final l10n = AppLocalizations.of(context)!;
+    if (_engine.tracks.any((track) => _engine.isAudioTrack(track.id))) {
+      // A recent send can still be showing its success message.
+      ScaffoldMessenger.of(context)
+        ..removeCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(l10n.loopSectionAudio)));
+      return;
+    }
+
+    final daw = context.read<DawService>();
+    final song =
+        LoopSectionArrangement.capture(_engine, _capturedSections(), position);
+    var focus = song.findIn(daw.timeline);
+    if (focus == null) {
+      final add = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: Text(l10n.loopSectionAddTitle),
+          content: Text(l10n.loopSectionAddBody),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(l10n.loopMixerCancel),
+            ),
+            FilledButton(
+              key: const Key('loop-section-add'),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(l10n.loopSectionAdd),
+            ),
+          ],
+        ),
+      );
+      if (add != true || !mounted || !_canOpenSection) return;
+      focus = song.findIn(daw.timeline) ??
+          song.range(
+            daw.addArrangement(song.parts, name: l10n.loopArrangementTrack),
+          );
+    }
+
+    // Only the visible editor should respond to the shared play button.
+    _inAudioEditor = true;
+    if (_clock.isRunning) _pauseOrResume();
+    _transport?.pause();
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => DawScreen(initialRange: focus),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        _transport?.pause();
+        _inAudioEditor = false;
+      }
+    }
+  }
+
+  /// The strip shows play order and repeats. Use the Audio Editor's existing
+  /// timeline for positioning, zoom and range edits.
   Widget _arrangementStrip(AppLocalizations l10n) {
     final song = _songSlots;
     if (song.isEmpty) return const SizedBox.shrink();
+    final canOpen = _canOpenSection;
     final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(top: 8),
@@ -5311,15 +5564,14 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
             l10n.loopMixerArrangementStrip,
             style: Theme.of(context).textTheme.labelSmall,
           ),
+          if (canOpen)
+            Text(
+              l10n.loopSectionHint,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           const SizedBox(height: 4),
-          // WS-L2 — the strip became an EDITOR here. Drag a block to change the
-          // order the song plays in. `ReorderableListView` rather than a
-          // hand-rolled drag: it handles the press-and-hold, the gap and the
-          // drop animation that make a reorder feel like moving a thing rather
-          // than issuing a command, and getting those wrong is most of what
-          // makes a custom one feel broken.
           SizedBox(
-            height: 34,
+            height: 48,
             child: ReorderableListView.builder(
               scrollDirection: Axis.horizontal,
               buildDefaultDragHandles: false,
@@ -5328,39 +5580,46 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
               itemBuilder: (context, position) {
                 final index = song[position];
                 final repeats = _sceneRepeats[index];
-                return ReorderableDragStartListener(
+                final letter = String.fromCharCode(65 + index);
+                final block = Container(
+                  key: Key('loop-arrange-$index'),
+                  width: 48.0 * repeats,
+                  height: 48,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    // The section PLAYING now is the one a player is
+                    // looking for; everything else is context.
+                    color: _chaining && _chainIndex == index
+                        ? scheme.primary
+                        : scheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    repeats > 1 ? '$letter×$repeats' : letter,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: _chaining && _chainIndex == index
+                          ? scheme.onPrimary
+                          : scheme.onPrimaryContainer,
+                    ),
+                  ),
+                );
+                return ReorderableDelayedDragStartListener(
                   key: ValueKey('arrange-$index'),
                   index: position,
                   child: Padding(
                     padding: const EdgeInsets.only(right: 3),
-                    child: Container(
-                      key: Key('loop-arrange-$index'),
-                      // 18px per pass: a section that plays four times is four
-                      // times as wide, and the shortest is still readable.
-                      width: 18.0 * repeats + 10,
-                      height: 26,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        // The section PLAYING now is the one a player is
-                        // looking for; everything else is context.
-                        color: _chaining && _chainIndex == index
-                            ? scheme.primary
-                            : scheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        repeats > 1
-                            ? '${String.fromCharCode(65 + index)}×$repeats'
-                            : String.fromCharCode(65 + index),
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: _chaining && _chainIndex == index
-                              ? scheme.onPrimary
-                              : scheme.onPrimaryContainer,
-                        ),
-                      ),
-                    ),
+                    child: canOpen
+                        ? Semantics(
+                            button: true,
+                            label: l10n.loopSectionOpen(letter),
+                            child: InkWell(
+                              onTap: () => _openSection(index),
+                              child: block,
+                            ),
+                          )
+                        : block,
                   ),
                 );
               },
@@ -5443,7 +5702,13 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
                 children: [
                   CircleAvatar(backgroundColor: _colorFor(id), radius: 8),
                   const SizedBox(width: 8),
-                  Text(_trackLabel(l10n, id)),
+                  Flexible(
+                    child: Text(
+                      _trackLabel(l10n, id),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -5496,6 +5761,8 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
                 ),
                 label: Text(
                   _trackLabel(l10n, track.id),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 12),
                 ),
                 onPressed: () => _copyPatternFrom(track.id),
@@ -5809,18 +6076,23 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
     // would be exactly the "lossy drop that did not ask" the protocol exists to
     // prevent, so it is added to the same confirmation.
     final overflow = document is List<PatternCell>
-        ? document.fold<int>(0, (sum, c) => sum + c.steps) - kPatternSteps
+        ? document.fold<int>(0, (sum, c) => sum + c.steps) -
+            _engine.patternSteps
         : 0;
+    final l10n = AppLocalizations.of(context)!;
+    final assignMeter =
+        !_fourFour && document is List<PatternCell> && document.isNotEmpty;
     final lines = <String>[
+      if (assignMeter)
+        '• ${l10n.loopMixerAssignMeter(_engine.meter.signature)}',
       if (decision.report case final report?) ...[
         for (final lost in report.lost) '• $lost',
         for (final near in report.approximated) '~ $near',
       ],
-      if (overflow > 0)
-        '• only the first two bars fit here — $overflow steps are trimmed',
+      if (overflow > 0) '• ${l10n.loopMixerTrimSteps(overflow)}',
     ];
 
-    if (decision.needsConfirmation || overflow > 0) {
+    if (decision.needsConfirmation || overflow > 0 || assignMeter) {
       // Only a LOSSY drop asks. Making people dismiss a dialog on every drop is
       // how they learn to dismiss the one that mattered.
       final proceed = await showDialog<bool>(
@@ -5863,7 +6135,11 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
           // converted melody has no reason to, which is the whole hazard of
           // accepting one from another surface.
           _engine.setUserTrack(
-            tileCellsTo(takeSteps(cells, kPatternSteps), kPatternSteps),
+            tileCellsTo(
+              takeSteps(cells, _engine.patternSteps),
+              _engine.patternSteps,
+            ),
+            credits: payload.melodyCredits,
           );
           // `setUserTrack` creates the track but does NOT enable it — every
           // other caller in this file pairs the two, and without it a dropped
@@ -6026,7 +6302,7 @@ class _LoopMixerScreenState extends State<LoopMixerScreen>
           Expanded(
             child: _ProgressPlayhead(
               progress: _progress,
-              bars: _engine.timing.bars,
+              timing: _engine.timing,
             ),
           ),
           if (_foundCombos.isNotEmpty)
@@ -6244,10 +6520,10 @@ class _CaptureButton extends StatelessWidget {
 /// fills behind itself, so you can watch the loop breathe. [progress] is the
 /// loop phase 0..1 (negative while stopped).
 class _ProgressPlayhead extends StatelessWidget {
-  const _ProgressPlayhead({required this.progress, required this.bars});
+  const _ProgressPlayhead({required this.progress, required this.timing});
 
   final ValueListenable<double> progress;
-  final int bars;
+  final LoopTiming timing;
 
   @override
   Widget build(BuildContext context) {
@@ -6260,8 +6536,8 @@ class _ProgressPlayhead extends StatelessWidget {
           size: const Size(double.infinity, 16),
           painter: _PlayheadPainter(
             progress: p,
-            beats: bars * LoopTiming.beatsPerBar,
-            beatsPerBar: LoopTiming.beatsPerBar,
+            beats: timing.bars * timing.meter.pulsesPerBar,
+            beatsPerBar: timing.meter.pulsesPerBar,
             color: base,
           ),
         ),
@@ -6327,7 +6603,10 @@ class _PlayheadPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_PlayheadPainter old) =>
-      old.progress != progress || old.beats != beats || old.color != color;
+      old.progress != progress ||
+      old.beats != beats ||
+      old.beatsPerBar != beatsPerBar ||
+      old.color != color;
 }
 
 /// Wraps a track card so it pulses and glows on every beat while enabled — a
@@ -6431,6 +6710,7 @@ class _TrackCard extends StatelessWidget {
     required this.level,
     required this.onTap,
     required this.onCycleVariant,
+    required this.patternSteps,
     required this.steps,
     required this.onCycleSteps,
     required this.stepsTooltip,
@@ -6472,7 +6752,8 @@ class _TrackCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onCycleVariant;
 
-  /// This track's loop length in eighth-steps ([kPatternSteps] = the full grid).
+  /// This track's loop length in eighth-steps ([patternSteps] = the full grid).
+  final int patternSteps;
   final int steps;
   final VoidCallback onCycleSteps;
   final String stepsTooltip;
@@ -6767,14 +7048,14 @@ class _TrackCard extends StatelessWidget {
             child: CircleAvatar(
               radius: 10,
               backgroundColor: foreground.withValues(
-                alpha: steps == kPatternSteps ? 0.10 : 0.22,
+                alpha: steps == patternSteps ? 0.10 : 0.22,
               ),
               child: Text(
-                steps == kPatternSteps ? '∞' : '$steps',
+                steps == patternSteps ? '∞' : '$steps',
                 style: TextStyle(
                   color: foreground,
                   fontWeight: FontWeight.bold,
-                  fontSize: steps == kPatternSteps ? 12 : 11,
+                  fontSize: steps == patternSteps ? 12 : 11,
                 ),
               ),
             ),

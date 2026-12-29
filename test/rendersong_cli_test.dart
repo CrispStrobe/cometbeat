@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:crisp_notation_core/crisp_notation_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'sf2_fixture.dart';
@@ -92,6 +93,29 @@ void main() {
     File(abc).writeAsStringSync(_abc);
   });
   tearDown(() => dir.deleteSync(recursive: true));
+
+  test(
+    'Guitar Pro playback includes a sounding second track after a silent first',
+    () async {
+      final score = MultiPartScore([
+        const Score(
+          clef: Clef.treble,
+          measures: [
+            Measure([RestElement(NoteDuration.whole)]),
+          ],
+        ),
+        Score.simple(notes: 'g4:w'),
+      ]);
+      final input = File('${dir.path}/parts.gp')
+        ..writeAsBytesSync(writeGpFromGpif(multiPartToGpif(score)));
+      final out = File('${dir.path}/parts.wav');
+      final result = await _render(input.path, out.path);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      final (peak, _) = _peakRms(out.readAsBytesSync());
+      expect(peak, greaterThan(0.01));
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
 
   test(
     'ABC → WAV: a real RIFF file with audio',

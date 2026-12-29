@@ -311,6 +311,24 @@ void main() {
       expect(t.positionMs, closeTo(beatMs, 1e-9));
     });
 
+    test('tempo and seek preserve the number of count-in beats left', () {
+      final t = TransportService()
+        ..countInBars = 1
+        ..play()
+        ..advance(500);
+      expect(t.countInRemainingMs, 1500);
+      t.tempo = TempoMap([
+        const TempoChange(ms: 0, bpm: 60),
+        const TempoChange(ms: 4000, bpm: 180),
+      ]);
+      expect(t.countInRemainingMs, 3000);
+      t.seekMs(4000);
+      expect(t.countInRemainingMs, closeTo(1000, .001));
+      t.advance(1000);
+      expect(t.isCountingIn, isFalse);
+      expect(t.positionMs, 4000);
+    });
+
     test('play is idempotent, so a shortcut and a button cannot restart it',
         () {
       final t = TransportService()..countInBars = 2;

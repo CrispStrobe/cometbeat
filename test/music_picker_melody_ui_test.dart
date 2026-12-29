@@ -67,14 +67,20 @@ class _FakeSource implements ContentSource {
       );
 }
 
-LibraryItem _item(String id, String title, List<int> incipit) => LibraryItem(
+LibraryItem _item(
+  String id,
+  String title,
+  List<int> incipit, {
+  String license = 'CC0',
+}) =>
+    LibraryItem(
       sourceId: 'fake',
       sourceName: 'Fake',
       id: id,
       title: title,
       composer: 'Anon',
       collection: 'score',
-      declaredLicense: 'CC0',
+      declaredLicense: license,
       downloadUrl: Uri.parse('https://example.invalid/$id'),
       format: 'abc',
       music: MusicInfo(incipit: incipit),
@@ -128,6 +134,35 @@ Future<void> _switchToMelody(WidgetTester tester, AppLocalizations l10n) async {
 void main() {
   sungUiTests();
   seededQueryTests();
+
+  testWidgets('teaching scores filter title and melody results alike',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final catalog = _FakeSource([
+      _item(
+        'restricted',
+        'Restricted study',
+        const [60, 61, 64, 65],
+        license: 'CC BY-SA 4.0',
+      ),
+      _item('open', 'Open study', const [60, 61, 64, 65], license: 'CC BY 4.0'),
+    ]);
+    await tester.pumpWidget(
+      _wrap(CatalogMusicSheet(source: catalog, teachingOnly: true)),
+    );
+    await tester.pump();
+    final l10n = await AppLocalizations.delegate.load(const Locale('en'));
+    expect(find.text(l10n.songTeachingCatalog), findsOneWidget);
+    expect(find.text('Open study'), findsOneWidget);
+    expect(find.text('Restricted study'), findsNothing);
+    await _switchToMelody(tester, l10n);
+    for (final pitch in [60, 61, 64, 65]) {
+      await _tapKey(tester, pitch);
+    }
+    expect(find.text('Open study'), findsOneWidget);
+    expect(find.text('Restricted study'), findsNothing);
+  });
 
   testWidgets('the melody lens is offered and can be entered', (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));

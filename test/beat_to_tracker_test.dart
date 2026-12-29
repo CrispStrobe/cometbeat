@@ -16,6 +16,29 @@ void main() {
   List<bool> row(List<int> hits, {int len = 8}) =>
       [for (var i = 0; i < len; i++) hits.contains(i)];
 
+  test('percussion renders the shared beat’s hit volumes after rests', () {
+    Float64List render(double gain) {
+      final song = drumSongFromBeat(
+        SharedBeat(
+          rows: {
+            Drum.kick: row([1]),
+          },
+          velocities: {
+            Drum.kick: [1.0, gain],
+          },
+          tempoBpm: 120,
+        ),
+      );
+      final channel = song.channels.single;
+      return channel.instrument.renderChannel(channel.cells, song.timing);
+    }
+
+    final full = render(1.0);
+    expect(full.any((sample) => sample != 0), isTrue);
+    expect(render(0.5), orderedEquals(full.map((sample) => sample * 0.5)));
+    expect(render(0.0), everyElement(0.0));
+  });
+
   test('builds one percussion channel per active drum, polyphony preserved',
       () {
     // kick + hat share step 0 — a tracker channel is monophonic, so they must

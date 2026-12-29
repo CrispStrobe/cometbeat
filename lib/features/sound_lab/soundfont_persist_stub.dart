@@ -24,4 +24,4 @@ Future<SavedInstrument?> persistSoundFontPreset({
 
 /// Embedded voices still resolve; a `soundfont_ref` can't (no font file on web).
 Future<TrackerInstrument?> resolveSavedVoice(SavedInstrument saved) async =>
-    saved.isReference ? null : saved.instrument;
+    saved.isReference ? null : saved.playbackInstrument;

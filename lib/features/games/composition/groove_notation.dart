@@ -8,6 +8,7 @@
 
 import 'package:comet_beat/core/audio/loop_engine.dart';
 import 'package:comet_beat/core/audio/synth.dart' show Drum;
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/shared/midi_pitch.dart';
 import 'package:crisp_notation/crisp_notation.dart';
 
@@ -27,11 +28,12 @@ const _durations = [
   (1, NoteDuration.eighth),
 ];
 
-/// Engraves groove [cells] (eighth-step grid) as a Score: 4/4 bars of
-/// [LoopTiming.stepsPerBar] steps, cells split at barlines, runs decomposed
-/// greedily (8 → whole, 3 → dotted quarter, …). Split notes re-attack rather
-/// than tie — fine for a groove lead-sheet.
-Score grooveScore(List<PatternCell> cells, {Clef clef = Clef.treble}) {
+/// Engrave the eighth-step grid, splitting cells at the meter's barlines.
+Score grooveScore(
+  List<PatternCell> cells, {
+  Clef clef = Clef.treble,
+  LoopMeter meter = LoopMeter.fourFour,
+}) {
   final measures = <Measure>[];
   var bar = <MusicElement>[];
   var posInBar = 0;
@@ -40,7 +42,7 @@ Score grooveScore(List<PatternCell> cells, {Clef clef = Clef.treble}) {
   void emit(List<int>? midis, int steps) {
     var remaining = steps;
     while (remaining > 0) {
-      final roomInBar = LoopTiming.stepsPerBar - posInBar;
+      final roomInBar = meter.stepsPerBar - posInBar;
       final fit = remaining > roomInBar ? roomInBar : remaining;
       final (chunk, duration) = _durations.firstWhere((d) => d.$1 <= fit);
       if (midis == null || midis.isEmpty) {
@@ -56,7 +58,7 @@ Score grooveScore(List<PatternCell> cells, {Clef clef = Clef.treble}) {
       }
       posInBar += chunk;
       remaining -= chunk;
-      if (posInBar == LoopTiming.stepsPerBar) {
+      if (posInBar == meter.stepsPerBar) {
         measures.add(Measure(bar));
         bar = <MusicElement>[];
         posInBar = 0;
@@ -69,7 +71,14 @@ Score grooveScore(List<PatternCell> cells, {Clef clef = Clef.treble}) {
   }
   if (bar.isNotEmpty) measures.add(Measure(bar));
 
-  return Score(clef: clef, measures: measures);
+  return Score(
+    clef: clef,
+    // Keep the compact, unmarked staff of existing 4/4 grooves.
+    timeSignature: meter == LoopMeter.fourFour
+        ? null
+        : TimeSignature(meter.numerator, meter.denominator),
+    measures: measures,
+  );
 }
 
 /// Selects a practical single staff for a pitched groove voice. A low median
@@ -160,8 +169,8 @@ int _durationSteps(NoteDuration d) {
   return 1;
 }
 
-/// The id of the note sounding at [step] (0-based, [LoopTiming.stepsPerBar] per
-/// bar) in a [grooveScore], or null (a rest, or past the end) — the seam the
+/// The id of the note sounding at eighth [step] in a [grooveScore],
+/// or null during a rest or past the end. This is the position the
 /// Loop Mixer's live sheet-music highlight (LM-UX3) reads from its loop clock.
 String? grooveNoteIdAtStep(Score score, int step) {
   if (step < 0) return null;
@@ -184,7 +193,11 @@ String? grooveNoteIdAtStep(Score score, int step) {
 /// merge into one rest. A compact "your beat, as notes" view — a reduction, not
 /// real percussion notation (the kid theme has no drum staff yet). Treble clef
 /// keeps it consistent with [drumParts]'s shipped export.
-Score drumGrooveScore(DrumRowsPattern pattern, {Clef clef = Clef.treble}) {
+Score drumGrooveScore(
+  DrumRowsPattern pattern, {
+  Clef clef = Clef.treble,
+  LoopMeter meter = LoopMeter.fourFour,
+}) {
   final steps = pattern.rows.values.fold<int>(
     0,
     (m, row) => row.length > m ? row.length : m,
@@ -214,7 +227,7 @@ Score drumGrooveScore(DrumRowsPattern pattern, {Clef clef = Clef.treble}) {
       i = j;
     }
   }
-  return grooveScore(cells, clef: clef);
+  return grooveScore(cells, clef: clef, meter: meter);
 }
 
 /// The pitched Loop Mixer tracks, in the engraving priority the live score
@@ -222,14 +235,22 @@ Score drumGrooveScore(DrumRowsPattern pattern, {Clef clef = Clef.treble}) {
 /// are unpitched and deliberately absent.
 const grooveTrackOrder = ['voice', 'melody', 'chords', 'sparkle', 'bass'];
 
+/// Keep the built-in lead first, then include every added pitched track.
+Iterable<String> pitchedGrooveTrackIds(LoopEngine engine) sync* {
+  final ids = {
+    for (final track in engine.tracks)
+      if (engine.enabled.contains(track.id) && track.isPitched) track.id,
+  };
+  for (final id in grooveTrackOrder) {
+    if (ids.remove(id)) yield id;
+  }
+  yield* ids;
+}
+
 /// The [engine]'s enabled pitched tracks engraved as one multi-part score —
 /// the Loop Mixer's "your groove IS a score" export ("Save to Song Book").
-/// One [Score] per enabled pitched track in [grooveTrackOrder] (bass clef for
-/// `bass`, treble elsewhere); [nameOf] resolves each track id to a display
-/// part name (pass the resolved `loopMixerTrack*` l10n strings in, so this
-/// module stays Flutter-free). All parts share the same bar count — a vamp
-/// engraves 2 bars per part, a 4-bar progression 4 — because [cellsFor]
-/// resolves and tiles every track to the same length.
+/// One [Score] per track in [pitchedGrooveTrackIds]. Custom names take
+/// precedence over the localized defaults supplied by [nameOf].
 ///
 /// Drums/beat are skipped: the kid theme has no percussion staff yet, so
 /// there is nothing honest to engrave for them (v1).
@@ -239,6 +260,7 @@ const grooveTrackOrder = ['voice', 'melody', 'chords', 'sparkle', 'bass'];
   MultiPartScore score,
   List<String> partNames,
   List<String> trackIds,
+  ScoreCredits credits,
 })? grooveParts(
   LoopEngine engine, {
   required String Function(String id) nameOf,
@@ -246,13 +268,18 @@ const grooveTrackOrder = ['voice', 'melody', 'chords', 'sparkle', 'bass'];
   final parts = <Score>[];
   final partNames = <String>[];
   final trackIds = <String>[];
-  for (final id in grooveTrackOrder) {
-    if (!engine.enabled.contains(id)) continue;
+  for (final id in pitchedGrooveTrackIds(engine)) {
     // Transposed to the current key/scale, so the saved score matches the sound.
     final cells = engine.engravedCellsFor(id);
     if (cells == null) continue; // defensive: an unpitched id in the order
-    parts.add(grooveScore(cells, clef: clefForGrooveCells(cells)));
-    partNames.add(nameOf(id));
+    parts.add(
+      grooveScore(
+        cells,
+        clef: clefForGrooveCells(cells),
+        meter: engine.timing.meter,
+      ),
+    );
+    partNames.add(engine.trackName(id) ?? nameOf(id));
     // The track each part CAME FROM, so a caller can recover what notation
     // cannot carry — the synth voice above all. Returned rather than
     // re-derived: the enabled/pitched filter above is the thing that decides
@@ -265,6 +292,7 @@ const grooveTrackOrder = ['voice', 'melody', 'chords', 'sparkle', 'bass'];
     score: MultiPartScore(parts),
     partNames: partNames,
     trackIds: trackIds,
+    credits: engine.creditsForParts(trackIds),
   );
 }
 
@@ -321,13 +349,16 @@ List<PatternCell> _drumRowCells(List<bool> row, int midi) {
 ({MultiPartScore score, List<String> partNames})? drumParts(
   DrumRowsPattern pattern, {
   required String Function(Drum drum) nameOf,
+  LoopMeter meter = LoopMeter.fourFour,
 }) {
   final parts = <Score>[];
   final partNames = <String>[];
   for (final drum in Drum.values) {
     final row = pattern.rows[drum];
     if (row == null || !row.contains(true)) continue;
-    parts.add(grooveScore(_drumRowCells(row, _drumMidi(drum))));
+    parts.add(
+      grooveScore(_drumRowCells(row, _drumMidi(drum)), meter: meter),
+    );
     partNames.add(nameOf(drum));
   }
   if (parts.isEmpty) return null;

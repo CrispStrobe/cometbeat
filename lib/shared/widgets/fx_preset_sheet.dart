@@ -14,7 +14,9 @@ import 'package:comet_beat/core/audio/fx/fx_chain_codec.dart';
 import 'package:comet_beat/core/audio/fx/fx_spec.dart';
 import 'package:comet_beat/core/services/fx_preset_store.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
+import 'package:comet_beat/shared/widgets/sound_browser_drag.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Show the saved-chain sheet.
@@ -52,8 +54,6 @@ class _FxPresetSheet extends StatefulWidget {
 }
 
 class _FxPresetSheetState extends State<_FxPresetSheet> {
-  late List<SavedFxPreset> _presets = widget.store.list();
-
   /// ⚠️ Owned by the STATE, not created per dialog.
   ///
   /// The obvious shape — a controller made when the dialog opens and disposed
@@ -94,10 +94,9 @@ class _FxPresetSheetState extends State<_FxPresetSheet> {
       ),
     );
     if (name == null || name.trim().isEmpty || !mounted) return;
-    final saved = await widget.store.save(name, widget.current);
+    await widget.store.save(name, widget.current);
     if (!mounted) return;
     _nameController.clear();
-    setState(() => _presets = saved);
   }
 
   @override
@@ -153,52 +152,109 @@ class _FxPresetSheetState extends State<_FxPresetSheet> {
                 ),
             ],
             const SizedBox(height: 8),
-            if (_presets.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 24),
-                child: Text(
-                  l10n.fxPresetsEmpty,
-                  style: theme.textTheme.bodyMedium,
-                ),
-              )
-            else
-              ConstrainedBox(
+            Flexible(
+              child: ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 320),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: _presets.length,
-                  itemBuilder: (context, i) {
-                    final preset = _presets[i];
-                    return ListTile(
-                      key: ValueKey<String>('fx-preset-${preset.name}'),
-                      dense: true,
-                      title: Text(preset.name),
-                      // The chain itself, because it IS readable — that is half
-                      // the reason presets are stored as text.
-                      subtitle: Text(
-                        preset.chain,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      onTap: () => Navigator.of(context).pop(preset.specs),
-                      trailing: IconButton(
-                        icon: const Icon(Icons.delete_outline, size: 18),
-                        tooltip: MaterialLocalizations.of(
-                          context,
-                        ).deleteButtonTooltip,
-                        onPressed: () async {
-                          final left = await widget.store.remove(preset.name);
-                          if (!context.mounted) return;
-                          setState(() => _presets = left);
-                        },
-                      ),
-                    );
-                  },
+                child: FxPresetList(
+                  onPick: (chain) => Navigator.of(context).pop(chain),
                 ),
               ),
+            ),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// One list for rack pickers, the Home browser and inline drag sources.
+class FxPresetList extends StatefulWidget {
+  const FxPresetList({this.onPick, this.draggable = false, super.key});
+
+  final ValueChanged<List<FxSpec>>? onPick;
+  final bool draggable;
+
+  @override
+  State<FxPresetList> createState() => _FxPresetListState();
+}
+
+class _FxPresetListState extends State<FxPresetList> {
+  late final _store = SharedPreferences.getInstance().then(FxPresetStore.new);
+
+  Future<void> _copy(SavedFxPreset preset) async {
+    await Clipboard.setData(ClipboardData(text: preset.chain));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(AppLocalizations.of(context)!.fxPresetCopied)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<FxPresetStore>(
+        future: _store,
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Text(AppLocalizations.of(context)!.libraryLoadFailed);
+          }
+          final store = snapshot.data;
+          if (store == null) return const LinearProgressIndicator();
+          return ListenableBuilder(
+            listenable: FxPresetStore.changes,
+            builder: (_, __) => _list(store),
+          );
+        },
+      );
+
+  Widget _list(FxPresetStore store) {
+    final l10n = AppLocalizations.of(context)!;
+    final presets = store.list();
+    if (presets.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(20),
+        child: Text(l10n.fxPresetsEmpty),
+      );
+    }
+    return ListView.builder(
+      shrinkWrap: widget.onPick != null,
+      itemCount: presets.length,
+      itemBuilder: (context, index) {
+        final preset = presets[index];
+        final key = ValueKey('fx-preset-${preset.name}');
+        final valid = preset.specs.isNotEmpty;
+        final pick = widget.onPick;
+        final tile = ListTile(
+          key: widget.draggable && valid ? null : key,
+          dense: true,
+          title: Text(preset.name),
+          subtitle: Text(
+            valid ? preset.chain : l10n.fxPresetInvalid,
+            maxLines: widget.draggable ? 2 : null,
+            overflow: widget.draggable ? TextOverflow.ellipsis : null,
+          ),
+          onTap: pick == null || !valid ? null : () => pick(preset.specs),
+          trailing: pick != null
+              ? IconButton(
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  tooltip:
+                      MaterialLocalizations.of(context).deleteButtonTooltip,
+                  onPressed: () => store.remove(preset.name),
+                )
+              : widget.draggable
+                  ? Icon(valid ? Icons.drag_indicator : Icons.warning_amber)
+                  : IconButton(
+                      tooltip: l10n.dawCopyChain,
+                      icon: const Icon(Icons.copy),
+                      onPressed: () => _copy(preset),
+                    ),
+        );
+        if (!widget.draggable || !valid) return tile;
+        return SoundBrowserDrag<SavedFxPreset>(
+          key: key,
+          data: preset,
+          label: preset.name,
+          child: tile,
+        );
+      },
     );
   }
 }

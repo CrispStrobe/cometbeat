@@ -71,6 +71,21 @@ void main() {
       cacheDirOverride: cache.path,
     );
     expect(sampleFetches, 1, reason: 'cached — not fetched again');
+    expect(await installedSfzIds(cacheDirOverride: cache.path), ['My_Inst']);
+    final reopened =
+        await loadInstalledSfz('My_Inst', cacheDirOverride: cache.path);
+    expect(reopened?.fileCount, 2);
+    expect(reopened?.instrument.id, 'My_Inst');
+    File('${cache.path}/instruments/My_Inst/samples/a.wav').deleteSync();
+    expect(
+      await loadInstalledSfz('My_Inst', cacheDirOverride: cache.path),
+      isNull,
+    );
+    expect(await loadInstalledSfz('..', cacheDirOverride: cache.path), isNull);
+    expect(
+      await loadInstalledSfz('Other', cacheDirOverride: cache.path),
+      isNull,
+    );
   });
 
   test('instrumentInstallSupported is true on native', () {

@@ -29,14 +29,14 @@ import 'package:comet_beat/core/audio/fx/fx_spec.dart';
 import 'package:comet_beat/core/audio/tracker_engine.dart'
     show TrackerInstrument;
 import 'package:comet_beat/core/licensing/license_obligations.dart'
-    show LicensedWork;
+    show LicensedWork, ScoreCredits;
 
 export 'package:comet_beat/core/audio/fx/fx_chain.dart';
 export 'package:comet_beat/core/audio/fx/fx_spec.dart';
 // Re-exported so anything holding a Clip can read its provenance without a
 // second import.
 export 'package:comet_beat/core/licensing/license_obligations.dart'
-    show LicensedWork;
+    show LicensedWork, ScoreCredits;
 
 /// The default render rate (matches `synth.kSampleRate`), kept inline so this
 /// core stays dependency-light.
@@ -151,8 +151,11 @@ class Clip {
     this.warpQuality = StretchQuality.balanced,
     this.takes = const [],
     this.takeIndex = 0,
-    this.provenance,
-  });
+    LicensedWork? provenance,
+    ScoreCredits? credits,
+  })  : assert(provenance == null || credits == null),
+        _provenance = provenance,
+        _credits = credits;
 
   final ClipSource source;
   final double startMs;
@@ -253,9 +256,24 @@ class Clip {
   /// export time and share-alike material would leave the app silently. It is
   /// saved in the project for the same reason — an obligation that disappears
   /// on reload is worse than none, because it looks discharged.
-  final LicensedWork? provenance;
+  final LicensedWork? _provenance;
+  final ScoreCredits? _credits;
 
+  /// Single-source callers can still read the primary credit.
+  LicensedWork? get provenance => _provenance ?? _credits?.all.firstOrNull;
+
+  ScoreCredits get scoreCredits =>
+      _credits ??
+      (_provenance == null
+          ? const ScoreCredits.empty()
+          : ScoreCredits.shared([_provenance]));
+
+  List<LicensedWork> get credits => scoreCredits.all;
+
+  /// Replacing the playing source also replaces the active take. Pass the
+  /// take list explicitly when switching takes, so neither take is overwritten.
   Clip copyWith({
+    ClipSource? source,
     double? startMs,
     double? gain,
     double? pan,
@@ -270,36 +288,46 @@ class Clip {
     List<DawClipEffect>? effects,
     List<DawAutomationPoint>? gainAutomation,
     int? groupId,
+    bool clearGroup = false,
     bool? warp,
     double? nativeBpm,
     StretchQuality? warpQuality,
     List<ClipSource>? takes,
     int? takeIndex,
     LicensedWork? provenance,
-  }) =>
-      Clip(
-        source: source,
-        startMs: startMs ?? this.startMs,
-        gain: gain ?? this.gain,
-        pan: pan ?? this.pan,
-        width: width ?? this.width,
-        muted: muted ?? this.muted,
-        fadeInMs: fadeInMs ?? this.fadeInMs,
-        fadeOutMs: fadeOutMs ?? this.fadeOutMs,
-        fadeInCurve: fadeInCurve ?? this.fadeInCurve,
-        fadeOutCurve: fadeOutCurve ?? this.fadeOutCurve,
-        trimStartMs: trimStartMs ?? this.trimStartMs,
-        trimEndMs: trimEndMs ?? this.trimEndMs,
-        effects: effects ?? this.effects,
-        gainAutomation: gainAutomation ?? this.gainAutomation,
-        groupId: groupId ?? this.groupId,
-        warp: warp ?? this.warp,
-        nativeBpm: nativeBpm ?? this.nativeBpm,
-        warpQuality: warpQuality ?? this.warpQuality,
-        takes: takes ?? this.takes,
-        takeIndex: takeIndex ?? this.takeIndex,
-        provenance: provenance ?? this.provenance,
-      );
+    ScoreCredits? credits,
+  }) {
+    assert(provenance == null || credits == null);
+    final active = takeIndex ?? this.takeIndex;
+    var versions = takes ?? this.takes;
+    if (source != null && takes == null && versions.isNotEmpty) {
+      versions = List.of(versions)..[active] = source;
+    }
+    return Clip(
+      source: source ?? this.source,
+      startMs: startMs ?? this.startMs,
+      gain: gain ?? this.gain,
+      pan: pan ?? this.pan,
+      width: width ?? this.width,
+      muted: muted ?? this.muted,
+      fadeInMs: fadeInMs ?? this.fadeInMs,
+      fadeOutMs: fadeOutMs ?? this.fadeOutMs,
+      fadeInCurve: fadeInCurve ?? this.fadeInCurve,
+      fadeOutCurve: fadeOutCurve ?? this.fadeOutCurve,
+      trimStartMs: trimStartMs ?? this.trimStartMs,
+      trimEndMs: trimEndMs ?? this.trimEndMs,
+      effects: effects ?? this.effects,
+      gainAutomation: gainAutomation ?? this.gainAutomation,
+      groupId: clearGroup ? null : groupId ?? this.groupId,
+      warp: warp ?? this.warp,
+      nativeBpm: nativeBpm ?? this.nativeBpm,
+      warpQuality: warpQuality ?? this.warpQuality,
+      takes: versions,
+      takeIndex: active,
+      provenance: provenance,
+      credits: provenance == null ? credits ?? scoreCredits : null,
+    );
+  }
 }
 
 /// A per-track insert effect applied to the lane's summed audio at bake time.

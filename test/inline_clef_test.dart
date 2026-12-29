@@ -38,13 +38,43 @@ void main() {
     expect(bars[0], [InlineClefChange(_half, Clef.bass)]);
   });
 
-  test('an anchor on the first note of a bar produces no inline mark (onset 0)',
-      () {
+  test('an inline anchor on the first note renders as a bar-start clef', () {
     final d = ScoreDocument();
     final ids = fill(d, 4);
-    // onset 0 → a bar-start change, not inline
     d.setInlineClefAt(ids[0], Clef.bass);
     expect(_inlinePerBar(d), [<InlineClefChange>[]]);
+    expect(d.buildScore().measures.first.clefChange, Clef.bass);
+  });
+
+  test('a clef moved to the next bar survives MusicXML export', () {
+    final d = ScoreDocument();
+    final ids = fill(d, 8);
+    d.setInlineClefAt(ids[3], Clef.bass);
+    expect(
+      d.buildScore().measures.first.inlineClefs,
+      [InlineClefChange(Fraction(3, 4), Clef.bass)],
+    );
+
+    d.selectIndex(0);
+    d.insertNote(_p(Step.d), _quarter);
+    final parsed = scoreFromMusicXml(scoreToMusicXml(d.buildScore()));
+    expect(parsed.measures.first.inlineClefs, isEmpty);
+    expect(parsed.measures[1].clefChange, Clef.bass);
+    expect(parsed.measures[1].inlineClefs, isEmpty);
+  });
+
+  test('a bar-start clef can restore the clef after an inline change', () {
+    final d = ScoreDocument();
+    final ids = fill(d, 8);
+    d.setInlineClefAt(ids[2], Clef.bass);
+    d.setClefChangeAt(ids[4], Clef.treble);
+
+    final parsed = scoreFromMusicXml(scoreToMusicXml(d.buildScore()));
+    expect(
+      parsed.measures.first.inlineClefs,
+      [InlineClefChange(_half, Clef.bass)],
+    );
+    expect(parsed.measures[1].clefChange, Clef.treble);
   });
 
   test('the anchor rides re-barring: it stays with its note', () {

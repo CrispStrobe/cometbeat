@@ -41,6 +41,59 @@ PlayAlongEngine _run(
 }
 
 void main() {
+  group('target-relative intonation', () {
+    NoteState play(List<PitchReading> readings, {double tolerance = 25}) {
+      final engine = PlayAlongEngine(
+        const PlayAlongChart(
+          name: 'Target',
+          bpm: 60,
+          notes: [TargetNote(midi: 69, startBeat: 0, beats: 1)],
+          octaveAgnostic: true,
+        ),
+        centsTolerance: tolerance,
+        leadInBeats: 0,
+      );
+      for (final (i, reading) in readings.indexed) {
+        engine.update(elapsedMs: i * 1000 / readings.length, reading: reading);
+      }
+      engine.update(elapsedMs: 1000, reading: PitchReading.silent());
+      return engine.notes.single;
+    }
+
+    test('a sustained out-of-tune attempt keeps its sign in another octave',
+        () {
+      for (final error in [-38.0, 38.0]) {
+        final note = play(List.filled(10, _reading(57, cents: error)));
+        expect(note.result, NoteResult.missed);
+        expect(
+          note.intonationMiss(tolerance: 25, coverage: 0.4),
+          closeTo(error, 0.001),
+        );
+      }
+    });
+
+    test('a short attack or another note does not imply sharp or flat', () {
+      for (final note in [
+        play([
+          _reading(69, cents: 32),
+          ...List.filled(9, PitchReading.silent()),
+        ]),
+        play(List.filled(10, _reading(70))),
+        play(List.filled(10, PitchReading.silent())),
+      ]) {
+        expect(note.result, NoteResult.missed);
+        expect(note.intonationMiss(tolerance: 25, coverage: 0.4), isNull);
+      }
+    });
+
+    test('the easy window extends across the semitone midpoint', () {
+      final note = play([_reading(69, cents: 60)], tolerance: 70);
+      expect(note.result, NoteResult.hit);
+      expect(note.avgCents, closeTo(60, 0.001));
+      expect(play([_reading(70)], tolerance: 70).result, NoteResult.missed);
+    });
+  });
+
   test('perfect performance hits every note', () {
     final engine = _run(
       PlayAlongCharts.celloFirstPosition,

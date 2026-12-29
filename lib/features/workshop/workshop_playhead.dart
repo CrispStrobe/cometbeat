@@ -19,6 +19,9 @@ enum PlayheadAction { play, restartLoop, stop }
 /// The schedule plus the count-in and loop state of one playback run.
 class WorkshopPlayhead {
   List<ScheduledElement> _schedule = const [];
+  final _active = <ScheduledElement>[];
+  int _next = 0;
+  double _lastTime = double.negativeInfinity;
   double _endSeconds = 0;
   double _countInSeconds = 0;
   bool _looping = false;
@@ -38,7 +41,10 @@ class WorkshopPlayhead {
     double countInSeconds = 0,
     bool loop = false,
   }) {
-    _schedule = schedule;
+    // A multipart schedule arrives in staff order. Sort a private copy
+    // once, then each forward tick only visits active and newly due notes.
+    _schedule = [...schedule]..sort((a, b) => a.start.compareTo(b.start));
+    _rewind();
     _endSeconds = endSeconds;
     _countInSeconds = countInSeconds;
     _looping = loop;
@@ -53,23 +59,48 @@ class WorkshopPlayhead {
     if (t >= _endSeconds) {
       if (_looping) {
         _countInSeconds = 0; // the count-in leads in the first pass only
-        return (action: PlayheadAction.restartLoop, changed: false);
+        _rewind();
+        return (action: PlayheadAction.restartLoop, changed: _advance(0));
       }
       return (action: PlayheadAction.stop, changed: false);
     }
-    final now = <String>{
-      if (t >= 0)
-        for (final s in _schedule)
-          if (t >= s.start && t < s.end) s.id,
-    };
-    final changed =
-        now.length != _sounding.length || !now.every(_sounding.contains);
-    if (changed) _sounding = now;
-    return (action: PlayheadAction.play, changed: changed);
+    return (action: PlayheadAction.play, changed: _advance(t));
   }
 
-  /// Ends the run: no loop, nothing sounding.
+  void _rewind() {
+    _active.clear();
+    _next = 0;
+    _lastTime = double.negativeInfinity;
+  }
+
+  bool _advance(double t) {
+    final backward = t < _lastTime;
+    if (backward) _rewind();
+    _lastTime = t;
+    final before = _active.length;
+    _active.removeWhere((note) => note.end <= t);
+    var crossed = backward || _active.length != before;
+    while (t >= 0 && _next < _schedule.length && _schedule[_next].start <= t) {
+      final note = _schedule[_next++];
+      if (note.end <= t) continue; // a delayed tick skipped this entire note
+      _active.add(note);
+      crossed = true;
+    }
+    if (!crossed) return false;
+    final now = {for (final note in _active) note.id};
+    if (now.length == _sounding.length && now.every(_sounding.contains)) {
+      return false;
+    }
+    _sounding = now;
+    return true;
+  }
+
+  /// Ends the run and releases the previous score's timeline.
   void stop() {
+    _rewind();
+    _schedule = const [];
+    _endSeconds = 0;
+    _countInSeconds = 0;
     _looping = false;
     _sounding = const {};
   }

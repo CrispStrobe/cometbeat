@@ -23,13 +23,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/game_test_support.dart';
 
-SavedInstrument _saved(String name) {
+SavedInstrument _saved(String name, {int? sampleRate}) {
   final pcm = Float64List(2048);
   for (var i = 0; i < pcm.length; i++) {
     pcm[i] = 0.4 * math.sin(2 * math.pi * 220 * i / 44100);
   }
   return SavedInstrument(
     name: name,
+    sampleRate: sampleRate,
     json: instrumentToJsonString(SampleInstrument(name, pcm)),
     source: 'Voice Lab',
   );
@@ -81,10 +82,18 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byTooltip(l10n.soundLibraryBrowseCatalog), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    await tester.pumpAndSettle();
+    expect(
+      find.byTooltip(l10n.soundLibraryBrowseCatalog).hitTestable(),
+      findsOneWidget,
+    );
     expect(find.byTooltip(l10n.musicPickerTitle), findsOneWidget);
     expect(find.byTooltip(l10n.trackerModArchive), findsOneWidget);
-    expect(find.byTooltip(l10n.trackerLoadSoundFont), findsOneWidget);
+    expect(
+      find.byTooltip(l10n.trackerLoadSoundFont).hitTestable(),
+      findsOneWidget,
+    );
     expect(find.byTooltip(l10n.mySamplesImport), findsOneWidget);
   });
 
@@ -150,7 +159,7 @@ void main() {
   testWidgets('the 🎹 button opens the live-play keyboard screen',
       (tester) async {
     final store = InstrumentLibraryStore();
-    await store.save(_saved('bell'));
+    await store.save(_saved('bell', sampleRate: 22050));
     await pumpGame(
       tester,
       _hosted(MyInstrumentsSheet(store: InstrumentLibraryStore())),
@@ -162,12 +171,19 @@ void main() {
 
     expect(find.byType(InstrumentPlayScreen), findsOneWidget);
     expect(find.byType(PianoKeyboard), findsOneWidget);
+    final keyboard = tester.widget<InstrumentPlayScreen>(
+      find.byType(InstrumentPlayScreen),
+    );
+    expect((keyboard.instrument as SampleInstrument).sample, hasLength(4096));
   });
 
   testWidgets('New FX generates and saves an sfxr instrument into the library',
       (tester) async {
     final store = InstrumentLibraryStore();
-    await pumpGame(tester, _hosted(MyInstrumentsSheet(store: store)));
+    await pumpGame(
+      tester,
+      _hosted(MyInstrumentsSheet(store: store, includeBuiltIns: true)),
+    );
     await tester.pumpAndSettle();
 
     // Open the "create" menu, then the FX generator, pick a preset, then save.
@@ -184,6 +200,13 @@ void main() {
 
     final fx = (await store.load()).where((s) => s.kind == 'sfxr').toList();
     expect(fx, isNotEmpty);
+    final builtIns =
+        _sheet(tester).instruments.where((item) => item.source == 'Built-in');
+    expect(builtIns, hasLength(kTrackerInstruments.length));
+    expect(
+      builtIns.map((item) => item.name).toSet(),
+      hasLength(builtIns.length),
+    );
     expect(fx.any((s) => s.name == 'laser' && s.category == 'FX'), isTrue);
   });
 

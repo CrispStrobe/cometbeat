@@ -12,12 +12,13 @@
 // for its inspector (volume + fades, freeze, remove), ✕ to remove; Merge-all,
 // undo/redo, project save/load, direct audio import, and WAV/MP3 export.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/beat_to_tracker.dart'
-    show drumSongFromBeat;
+    show drumSongFromClip;
 import 'package:comet_beat/core/audio/crisp_dsp/loudness.dart';
 import 'package:comet_beat/core/audio/crisp_dsp/resample.dart';
 import 'package:comet_beat/core/audio/crisp_dsp/time_stretch.dart'
@@ -38,9 +39,11 @@ import 'package:comet_beat/core/audio/loop_engine.dart'
         DrumRowsPattern,
         GrooveSpec,
         LoopEngine,
+        LoopMeter,
         LoopTiming,
         PatternCell,
         kPatternSteps;
+import 'package:comet_beat/core/audio/loop_track_length.dart' show takeSteps;
 import 'package:comet_beat/core/audio/loudness_advice.dart';
 import 'package:comet_beat/core/audio/synth.dart'
     show Drum, kSampleRate, wavBytes;
@@ -50,12 +53,13 @@ import 'package:comet_beat/core/audio/tracker_song.dart' show TrackerSong;
 import 'package:comet_beat/core/audio/transcription/transcription_service.dart'
     show transcribePcmToScore;
 import 'package:comet_beat/core/audio/voice_clip_recorder.dart';
+import 'package:comet_beat/core/interop/daw_lane.dart';
 import 'package:comet_beat/core/interop/drag_payload.dart';
 import 'package:comet_beat/core/interop/project_bridge.dart'
     show AppMode, ProjectBridge;
 import 'package:comet_beat/core/project/project_link.dart';
+import 'package:comet_beat/core/project/project_monitor.dart';
 import 'package:comet_beat/core/services/audio_service.dart';
-import 'package:comet_beat/core/services/beat_bridge.dart' show SharedBeat;
 import 'package:comet_beat/core/services/daw_service.dart';
 import 'package:comet_beat/core/services/project_service.dart';
 import 'package:comet_beat/core/services/transport_service.dart';
@@ -63,6 +67,8 @@ import 'package:comet_beat/core/tray/tray.dart';
 import 'package:comet_beat/features/games/composition/automation_curve_editor.dart';
 import 'package:comet_beat/features/games/composition/daw_help_sheet.dart';
 import 'package:comet_beat/features/games/composition/daw_marked_range.dart';
+import 'package:comet_beat/features/games/composition/daw_selection.dart';
+import 'package:comet_beat/features/games/composition/editor_transport.dart';
 import 'package:comet_beat/features/games/composition/groove_notation.dart'
     show grooveParts;
 import 'package:comet_beat/features/games/composition/mixer_console_screen.dart'
@@ -75,6 +81,8 @@ import 'package:comet_beat/features/sound_lab/my_instruments_sheet.dart'
 import 'package:comet_beat/features/sound_lab/my_samples_sheet.dart';
 import 'package:comet_beat/features/sound_lab/sample_clip_store.dart';
 import 'package:comet_beat/features/sound_lab/sample_extractor_screen.dart';
+import 'package:comet_beat/features/workshop/screens/composition_workshop_screen.dart'
+    show CompositionWorkshopScreen;
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/keymap/intents.dart';
 import 'package:comet_beat/shared/keymap/keymap.dart';
@@ -101,6 +109,7 @@ import 'package:comet_beat/shared/music_io/music_export.dart'
 import 'package:comet_beat/shared/undo/undo_history_sheet.dart';
 import 'package:comet_beat/shared/widgets/fx_preset_sheet.dart';
 import 'package:comet_beat/shared/widgets/open_in_menu.dart' show OpenInMenu;
+import 'package:comet_beat/shared/widgets/sound_browser_dock.dart';
 import 'package:comet_beat/shared/widgets/transport_bar.dart';
 import 'package:comet_beat/shared/widgets/tray_panel.dart';
 import 'package:crisp_notation/crisp_notation.dart'
@@ -427,7 +436,10 @@ const Set<AppIntent> kDawIntents = {
 };
 
 class DawScreen extends StatefulWidget {
-  const DawScreen({super.key});
+  const DawScreen({super.key, this.initialRange});
+
+  /// Reveal a section once. Subsequent seeks, marks and zooms belong to the user.
+  final DawSectionRange? initialRange;
 
   @override
   State<DawScreen> createState() => _DawScreenState();
@@ -437,12 +449,15 @@ class _DawScreenState extends State<DawScreen>
     with SingleTickerProviderStateMixin
     implements DawTester {
   bool _playing = false;
-  final Set<int> _selectedTracks = <int>{};
-  final Set<DawClipTarget> _selectedClips = <DawClipTarget>{};
+  final _selection = DawSelection();
+  Set<int> get _selectedTracks => _selection.tracks;
+  Set<DawClipTarget> get _selectedClips => _selection.clips;
   final List<DawClipCopy> _clipClipboard = <DawClipCopy>[];
 
   /// Mark In / Mark Out (daw_marked_range.dart).
   final _range = DawMarkedRange();
+  final _timeScroll = ScrollController(keepScrollOffset: false);
+  final _laneScroll = ScrollController(keepScrollOffset: false);
 
   // Playhead: driven by the Ticker's own elapsed (NOT wall-clock), so it stays
   // in step with the baked audio AND is deterministic under `tester.pump`.
@@ -482,15 +497,33 @@ class _DawScreenState extends State<DawScreen>
 
   /// WS-X6 — whether the clipboard band is showing.
   bool _trayOpen = false;
+  bool _browserOpen = false;
 
   /// The shared clipboard, or a private one when this screen is mounted bare.
   final TrayService _ownTray = TrayService();
   TrayService? _sharedTray;
   TrayService get _tray => _sharedTray ?? _ownTray;
 
-  /// Tap-to-place, for a finger that should not have to aim: the same path a
-  /// drop takes. Onto the selected lane when there is one, else the first —
-  /// never "wherever the last drop went", which is invisible state.
+  /// Copy the underlying music, independent of lane effects and clip trims.
+  /// A whole groove stays editable in Loop Studio. Rendering or engraving it
+  /// here would discard tracks before the destination is even known.
+  void _copyClipMusic(int track, int index) {
+    final clip = _daw.timeline.tracks[track].clips[index];
+    final source = clip.source;
+    final music = source is GrooveSource
+        ? (AppMode.loop, source.spec)
+        : _clipSymbolicDoc(source);
+    if (music == null) return;
+    final (kind, document) = music;
+    _tray.add(
+      kind: kind,
+      label: '${_daw.trackName(track)} · ${index + 1}',
+      document: document is TrackerSong ? document.snapshot() : document,
+      credits: clip.credits.isEmpty ? null : clip.scoreCredits,
+    );
+    setState(() => _trayOpen = true);
+  }
+
   /// This clip's audio as a playable voice, or null when it has none.
   ///
   /// Only a real audio source qualifies. A groove or score clip is a DOCUMENT
@@ -518,7 +551,6 @@ class _DawScreenState extends State<DawScreen>
   }
 
   @override
-  @override
   void initState() {
     super.initState();
     // So a shared-history row reads "Audio Editor" rather than "audio".
@@ -526,14 +558,59 @@ class _DawScreenState extends State<DawScreen>
     // not have to import every feature to learn their names.
     registerUndoScopeName(DawService.kUndoScope, 'Audio Editor');
     _ticker = createTicker(_onTick);
+    final focus = widget.initialRange;
+    if (focus != null) {
+      _range
+        ..markIn(focus.startMs)
+        ..markOut(focus.endMs);
+      _selectedTracks.add(focus.track);
+      _seekMs = _positionMs.value = focus.startMs;
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _revealSection(focus));
+    }
+  }
+
+  void _revealSection(DawSectionRange focus) {
+    if (!mounted || !_timeScroll.hasClients || !_laneScroll.hasClients) return;
+    _binding.publish(ms: focus.startMs);
+    final lane = _laneScroll.position;
+    final bottom = _rulerHeight + (focus.track + 1) * _laneHeight;
+    _laneScroll.jumpTo(
+      (bottom - lane.viewportDimension).clamp(0.0, lane.maxScrollExtent),
+    );
+    final width = _timeScroll.position.viewportDimension;
+    final seconds = (focus.endMs - focus.startMs) / 1000;
+    if (seconds <= 0) return;
+    // Keep normal scale for short sections. Fit long ones before calculating
+    // the horizontal offset, which depends on the new scroll extent.
+    final fit =
+        ((width - 32) / seconds / _basePxPerSecond).clamp(_minZoom, 1.0);
+    if (fit < _zoom) {
+      setState(() => _zoom = fit);
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _scrollToSection(focus));
+    } else {
+      _scrollToSection(focus);
+    }
+  }
+
+  void _scrollToSection(DawSectionRange focus) {
+    if (!mounted || !_timeScroll.hasClients) return;
+    final left = focus.startMs / 1000 * _pxPerSecond - 16;
+    _timeScroll.jumpTo(left.clamp(0.0, _timeScroll.position.maxScrollExtent));
   }
 
   @override
   void dispose() {
-    _transport.removeListener(_onTransportCommand);
+    if (_playing) _audio.stop();
+    _binding.dispose();
+    _ownTransport.dispose();
     _keyFocus.dispose();
     _ticker.dispose();
     _positionMs.dispose();
+    _monitor.stop();
+    _timeScroll.dispose();
+    _laneScroll.dispose();
     super.dispose();
   }
 
@@ -542,14 +619,11 @@ class _DawScreenState extends State<DawScreen>
     super.didChangeDependencies();
     try {
       final shared = Provider.of<TransportService>(context, listen: false);
-      if (!identical(shared, _sharedTransport)) {
-        _transport.removeListener(_onTransportCommand);
-        _sharedTransport = shared;
-        _transport.addListener(_onTransportCommand);
-      }
+      _sharedTransport = shared;
     } on ProviderNotFoundException {
       _sharedTransport = null; // keeps the private one — see [_transport]
     }
+    _binding.bind(_transport);
     try {
       _sharedTray = Provider.of<TrayService>(context, listen: false);
     } on ProviderNotFoundException {
@@ -579,6 +653,7 @@ class _DawScreenState extends State<DawScreen>
 
   /// The project track this screen is editing live, if any.
   ProjectLink? _projectLink;
+  final _monitor = ProjectMonitor();
 
   ProjectService? get _projects {
     try {
@@ -612,6 +687,7 @@ class _DawScreenState extends State<DawScreen>
     // a different arrangement has to mean. The round trip through json is the
     // same one `.cbdaw` takes — the timeline carries no baked PCM of its own, so
     // this is where the clips get their audio back.
+    if (_playing) stop();
     _daw.loadProject(projectToJson(document));
     setState(() => _projectLink = link);
     return true;
@@ -630,11 +706,13 @@ class _DawScreenState extends State<DawScreen>
 
   void _onTick(Duration elapsed) {
     final ms = _seekMs + elapsed.inMilliseconds.toDouble();
+    if (_binding.wrap(ms)) return;
     // O9 — with a range marked, looping cycles THAT selection rather than the
     // whole arrangement, so you can work on one bar over and over.
-    if (loopsMarkedRange && ms >= _rangeEndMs) {
-      seekTo(_rangeStartMs);
-      play();
+    if (!_transport.hasUsableLoop && loopsMarkedRange && ms >= _rangeEndMs) {
+      seekTo(
+        _rangeStartMs + (ms - _rangeStartMs) % (_rangeEndMs - _rangeStartMs),
+      );
       return;
     }
     if (_totalMs > 0 && ms >= _totalMs) {
@@ -650,10 +728,10 @@ class _DawScreenState extends State<DawScreen>
     _positionMs.value = ms;
     // WS-W2 — publish into the SHARED transport so another surface can follow
     // this playhead. `syncTo`, because `ms` is an absolute read of the Ticker.
-    _transport.syncTo(ms);
+    _binding.publish(ms: ms);
   }
 
-  AudioService get _audio => context.read<AudioService>();
+  late final _audio = context.read<AudioService>();
   DawService get _daw => context.read<DawService>();
 
   // --- DawTester -------------------------------------------------------------
@@ -871,7 +949,7 @@ class _DawScreenState extends State<DawScreen>
       track: track,
       // Music from the library carries its licence in with the notes, the same
       // way an imported sample does.
-      provenance: picked.provenance,
+      credits: picked.scoreCredits,
     );
     // "Rendered" is a FROZEN score clip rather than a different source type:
     // the render already goes through the same voice, and freezing is what
@@ -1332,7 +1410,11 @@ class _DawScreenState extends State<DawScreen>
   double get bpm => _daw.bpm;
 
   @override
-  void setBpm(double value) => _daw.setBpm(value);
+  void setBpm(double value) {
+    _daw.setBpm(value);
+    _binding.grid(_daw.tempoMap);
+    if (_playing) seekTo(playheadMs);
+  }
 
   Float64List _bake() => _daw.bake();
 
@@ -1354,68 +1436,72 @@ class _DawScreenState extends State<DawScreen>
   @override
   void play() {
     final pcm = _bake();
-    if (pcm.isEmpty) return;
-    _bakedPcm = pcm; // O12 — the meters read the mix that's actually sounding
+    if (pcm.isEmpty) {
+      if (_playing) stop();
+      return;
+    }
+    _bakedPcm = pcm; // Local meters show the timeline before the project strip.
     _totalMs = pcm.length / kDawSampleRate * 1000;
     final from = (_seekMs.clamp(0, _totalMs) * kDawSampleRate / 1000).round();
     // Play from the seek point onward. The transport (playhead) runs whenever
     // Play is engaged; only the audible output is gated on the sound toggle.
+    _monitor.stop();
     if (_audio.soundOn && from < pcm.length) {
-      _audio
-          .playWavBytes(wavBytes(_toPcm16(Float64List.sublistView(pcm, from))));
+      final id = _projectLink?.trackId;
+      final projects = _projects;
+      if (hasLiveProjectLink && id != null && projects != null) {
+        _monitor.playPcm(
+          pcm,
+          projects: projects,
+          trackId: id,
+          emit: _audio.playWavBytes,
+          startMs: _seekMs,
+          positionMs: () => playheadMs,
+        );
+      } else {
+        _audio.playWavBytes(
+          wavBytes(_toPcm16(Float64List.sublistView(pcm, from))),
+        );
+      }
     }
     _positionMs.value = _seekMs;
     _ticker
       ..stop()
       ..start(); // elapsed restarts at 0; _onTick adds _seekMs
-    _transport
-      ..syncTo(_seekMs)
-      ..play();
     setState(() => _playing = true);
+    _binding.publish(playing: true, ms: _seekMs);
   }
 
-  /// WS-W2 step 2 — the transport can now DRIVE this surface, not only mirror
-  /// it.
-  ///
-  /// ⚠️ Why this is needed and was not obvious: the shared `TransportBar` calls
-  /// `transport.togglePlay` directly, while every surface published its state
-  /// through `syncTo` and listened to nothing. So a bar hosted on any screen
-  /// would have moved a readout and sounded NOTHING — an inert control, which is
-  /// the shape this ladder keeps finding. Accepting play/stop closes that
-  /// without moving position authority: this screen's ticker stays the clock,
-  /// which is exactly what `syncTo` documents it must be.
-  ///
-  /// [_applyingTransport] breaks the loop: our own `play()` tells the transport,
-  /// which notifies us, which would tell it again.
-  bool _applyingTransport = false;
-
-  void _onTransportCommand() {
-    final transport = _transport;
-    if (_applyingTransport || !mounted) return;
-    if (transport.isPlaying == _playing) return;
-    _applyingTransport = true;
-    try {
-      if (transport.isPlaying) {
+  late final EditorTransport _binding = EditorTransport(
+    running: () => _playing,
+    position: () => playheadMs,
+    setRunning: (value) {
+      if (value) {
         play();
       } else {
+        _seekMs = playheadMs;
         stop();
       }
-    } finally {
-      _applyingTransport = false;
-    }
-  }
+    },
+    seek: seekTo,
+    setTempo: (map) {
+      _daw.setTempoMap(map);
+      if (_playing) seekTo(playheadMs);
+    },
+    publishGrid: () => _binding.grid(_daw.tempoMap),
+    click: (accent) => _audio.playTick(accent: accent),
+  );
 
   @override
   void stop() {
+    _monitor.stop();
     _ticker.stop();
     _positionMs.value = _seekMs; // rest at the seek marker
     _audio.stop();
     // pause, not stop: the shared transport's stop() would rewind to 0 or the
     // loop start, and this transport rests at the seek marker by design.
-    _transport
-      ..pause()
-      ..syncTo(_seekMs);
     setState(() => _playing = false);
+    _binding.publish(playing: false, ms: _seekMs);
   }
 
   /// Move the play start (and the resting playhead) to [ms] on the timeline.
@@ -1423,7 +1509,7 @@ class _DawScreenState extends State<DawScreen>
   void seekTo(double ms) {
     _seekMs = ms < 0 ? 0 : ms;
     _positionMs.value = _seekMs;
-    _transport.syncTo(_seekMs);
+    _binding.publish(ms: _seekMs);
     if (_playing) play(); // restart from the new point
   }
 
@@ -2380,8 +2466,14 @@ class _DawScreenState extends State<DawScreen>
                                 showScoreDestinations(
                                   context,
                                   score,
-                                  onReturn: (edited) => _daw
-                                      .replaceScoreClipSource(source, edited),
+                                  credits: _daw.timeline.tracks[track]
+                                      .clips[index].scoreCredits,
+                                  onReturn: (edited, credits) =>
+                                      _daw.replaceScoreClipSource(
+                                    source,
+                                    edited,
+                                    credits: credits,
+                                  ),
                                 );
                               }
                             },
@@ -2401,7 +2493,7 @@ class _DawScreenState extends State<DawScreen>
                               if (song != null) {
                                 openTrackerSong(
                                   context,
-                                  song,
+                                  song.snapshot(),
                                   onReturn: (edited) => _daw
                                       .replaceTrackerClipSource(source, edited),
                                 );
@@ -2443,20 +2535,38 @@ class _DawScreenState extends State<DawScreen>
                         if (_daw.isGrooveClip(track, index))
                           TextButton.icon(
                             onPressed: () {
-                              final spec = _daw.clipGroove(track, index);
                               final source = _daw.clipSourceAt(track, index);
                               Navigator.of(sheetCtx).pop();
-                              if (spec != null) {
+                              if (source is GrooveSource) {
                                 openGroove(
                                   context,
-                                  spec,
-                                  onReturn: (edited) => _daw
-                                      .replaceGrooveClipSource(source, edited),
+                                  source.spec,
+                                  masterFxChain: source.masterFxChain,
+                                  onReturn: (edited, chain) =>
+                                      _daw.replaceGrooveClipSource(
+                                    source,
+                                    edited,
+                                    masterFxChain: chain,
+                                  ),
                                 );
                               }
                             },
                             icon: const Icon(Icons.open_in_new),
                             label: Text(l10n.dawOpenInEditor),
+                          ),
+                        if (_daw.clipSourceAt(track, index)
+                            case ScoreSource() ||
+                                TrackerSource() ||
+                                DrumSource() ||
+                                GrooveSource())
+                          TextButton.icon(
+                            key: const Key('daw-clip-music-to-tray'),
+                            onPressed: () {
+                              Navigator.of(sheetCtx).pop();
+                              _copyClipMusic(track, index);
+                            },
+                            icon: const Icon(Icons.content_paste_go),
+                            label: Text(l10n.trayPutClip),
                           ),
                         // WS-X6 — put this clip's audio on the clipboard AS AN
                         // INSTRUMENT, which is the maintainer's own first
@@ -2791,12 +2901,7 @@ class _DawScreenState extends State<DawScreen>
     if (source is ScoreSource) return (AppMode.score, source.score);
     if (source is TrackerSource) return (AppMode.tracker, source.song);
     if (source is DrumSource) {
-      final beat = SharedBeat(
-        rows: source.pattern.rows,
-        tempoBpm: source.timing.tempoBpm,
-        swing: source.timing.swing,
-      );
-      return (AppMode.tracker, drumSongFromBeat(beat));
+      return (AppMode.tracker, drumSongFromClip(source.pattern, source.timing));
     }
     if (source is GrooveSource) {
       final parts = grooveParts(
@@ -2811,8 +2916,18 @@ class _DawScreenState extends State<DawScreen>
   /// Wraps a converted loop document (a cells list) as a [GrooveSpec] whose
   /// USER ('voice') track holds those cells, so the Loop Mixer can be seeded from
   /// it — the bridge produces cells, the Loop Mixer speaks grooves.
-  GrooveSpec _loopSpecFromCells(List<PatternCell> cells) => GrooveSpec(
-        userCells: cells,
+  GrooveSpec _loopSpecFromCells(
+    List<PatternCell> cells,
+    ScoreCredits credits,
+    LoopMeter meter,
+  ) =>
+      GrooveSpec(
+        meter: meter,
+        trackCredits: {
+          if (credits.all.isNotEmpty)
+            LoopEngine.userTrackId: ScoreCredits.shared(credits.all),
+        },
+        userCells: takeSteps(cells, meter.patternSteps),
         enabled: {LoopEngine.userTrackId},
       );
 
@@ -2843,6 +2958,7 @@ class _DawScreenState extends State<DawScreen>
     final l10n = AppLocalizations.of(context)!;
     final from = sym.$1;
     final document = sym.$2;
+    final credits = _daw.timeline.tracks[track].clips[index].scoreCredits;
     return OpenInMenu(
       from: from,
       documentBuilder: () => document,
@@ -2861,7 +2977,11 @@ class _DawScreenState extends State<DawScreen>
         switch (target) {
           case AppMode.score:
             if (converted is MultiPartScore) {
-              openScoreInWorkshop(context, converted);
+              openScoreInWorkshop(
+                context,
+                converted,
+                credits: credits,
+              );
             }
           case AppMode.tab:
             // The bridge's tab document is a `TabDocument`, but the Tab
@@ -2872,15 +2992,29 @@ class _DawScreenState extends State<DawScreen>
             // music as a score, which for a score clip it already is and for a
             // tracker clip is one more bridge hop.
             final asScore = _clipAsScore(from, document);
-            if (asScore != null) openScoreInTab(context, asScore);
+            if (asScore != null) {
+              openScoreInTab(context, asScore, credits: credits);
+            }
           case AppMode.tracker:
-            if (converted is TrackerSong) openTrackerSong(context, converted);
+            if (converted is TrackerSong) {
+              openTrackerSong(
+                context,
+                converted..scoreCredits = ScoreCredits.shared(credits.all),
+              );
+            }
           case AppMode.loop:
             // The loop document is a cells list; seed the Loop Mixer's user
             // ('voice') track from it. "Send to Audio Editor" there adds a new
             // groove clip (copy), leaving this one untouched.
             if (converted is List<PatternCell>) {
-              openGroove(context, _loopSpecFromCells(converted));
+              openGroove(
+                context,
+                _loopSpecFromCells(
+                  converted,
+                  ProjectBridge.melodyCredits(document, credits),
+                  result.loopMeter ?? LoopMeter.fourFour,
+                ),
+              );
             }
           case AppMode.audio:
             break; // a bounce, not a conversion — see the doc comment.
@@ -2901,6 +3035,7 @@ class _DawScreenState extends State<DawScreen>
     final l10n = AppLocalizations.of(context)!;
     final from = sym.$1;
     final document = sym.$2;
+    final credits = _daw.timeline.tracks[track].clips[index].scoreCredits;
     return OpenInMenu(
       from: from,
       documentBuilder: () => document,
@@ -2923,8 +3058,12 @@ class _DawScreenState extends State<DawScreen>
               openScoreInWorkshop(
                 context,
                 converted,
-                onReturn: (edited) =>
-                    _daw.replaceScoreClipSource(source, edited),
+                credits: credits,
+                onReturn: (edited, credits) => _daw.replaceScoreClipSource(
+                  source,
+                  edited,
+                  credits: credits,
+                ),
               );
             }
           case AppMode.tab:
@@ -2933,16 +3072,21 @@ class _DawScreenState extends State<DawScreen>
               openScoreInTab(
                 context,
                 asScore,
+                credits: credits,
                 // Tab sends a SCORE back, so the clip returns as a score clip.
-                onReturn: (edited) =>
-                    _daw.replaceScoreClipSource(source, edited),
+                onReturn: (edited, resultCredits) =>
+                    _daw.replaceScoreClipSource(
+                  source,
+                  edited,
+                  credits: resultCredits,
+                ),
               );
             }
           case AppMode.tracker:
             if (converted is TrackerSong) {
               openTrackerSong(
                 context,
-                converted,
+                converted..scoreCredits = ScoreCredits.shared(credits.all),
                 onReturn: (edited) =>
                     _daw.replaceTrackerClipSource(source, edited),
               );
@@ -2953,9 +3097,16 @@ class _DawScreenState extends State<DawScreen>
             if (converted is List<PatternCell>) {
               openGroove(
                 context,
-                _loopSpecFromCells(converted),
-                onReturn: (edited) =>
-                    _daw.replaceGrooveClipSource(source, edited),
+                _loopSpecFromCells(
+                  converted,
+                  ProjectBridge.melodyCredits(document, credits),
+                  result.loopMeter ?? LoopMeter.fourFour,
+                ),
+                onReturn: (edited, chain) => _daw.replaceGrooveClipSource(
+                  source,
+                  edited,
+                  masterFxChain: chain,
+                ),
               );
             }
           case AppMode.audio:
@@ -3074,43 +3225,18 @@ class _DawScreenState extends State<DawScreen>
   /// the grid is not where you want to be.
   static const double kNudgeMs = 10;
 
-  /// The lane of the selection, when the whole selection is on one lane. Mute
-  /// and solo are per-LANE, so a selection spanning two of them is ambiguous
-  /// and does nothing rather than picking one.
-  int? get _selectedTrack {
-    final lanes = {
-      for (final target in _selectedClips)
-        if (_validClipSelection(target)) target.track,
-    };
-    return lanes.length == 1 ? lanes.first : null;
-  }
+  int? get _selectedTrack => _selection.singleLane(_daw.timeline);
 
   bool _splitSelectedAtPlayhead() {
-    final targets = [
-      for (final target in _selectedClips)
-        if (_validClipSelection(target) &&
-            canSplitClip(target.track, target.index, playheadMs))
-          target,
-    ];
-    if (targets.isEmpty) return false;
-    // Highest index first: splitting inserts a clip and would shift the
-    // indices of everything after it on the same lane.
-    targets.sort((a, b) => b.index.compareTo(a.index));
-    for (final target in targets) {
-      splitClip(target.track, target.index, playheadMs);
-    }
-    return true;
+    final position = playheadMs;
+    return _selection.split(
+      _daw.timeline,
+      (target) => canSplitClip(target.track, target.index, position),
+      (target) => splitClip(target.track, target.index, position),
+    );
   }
 
-  bool _nudgeSelected(double ms) {
-    final targets = [
-      for (final target in _selectedClips)
-        if (_validClipSelection(target)) target,
-    ];
-    if (targets.isEmpty) return false;
-    _daw.nudgeClips(targets, ms);
-    return true;
-  }
+  bool _nudgeSelected(double ms) => _selection.nudge(_daw, ms);
 
   /// The app-bar transport/edit actions, made width-aware so the row never
   /// overflows on a narrow (phone/web) window. Essential actions (help,
@@ -3121,10 +3247,19 @@ class _DawScreenState extends State<DawScreen>
     DawService daw,
     ColorScheme scheme,
     AppLocalizations l10n,
+    double width,
   ) {
-    final narrow = MediaQuery.of(context).size.width < 640;
+    final narrow = width < 640;
 
     final primary = <Widget>[
+      if (SoundBrowserDock.fits(width))
+        IconButton(
+          key: const Key('daw-browser-toggle'),
+          icon: const Icon(Icons.bookmarks_outlined),
+          tooltip: l10n.dawSavedChains,
+          isSelected: _browserOpen,
+          onPressed: () => setState(() => _browserOpen = !_browserOpen),
+        ),
       IconButton(
         icon: const Icon(Icons.help_outline),
         tooltip: l10n.dawHelpTooltip,
@@ -3262,12 +3397,37 @@ class _DawScreenState extends State<DawScreen>
     ];
   }
 
+  Widget _editorWithBrowser({required Widget child}) => SafeArea(
+        child: SoundBrowserDock(
+          open: _browserOpen,
+          onClose: () => setState(() => _browserOpen = false),
+          showVoices: false,
+          child: child,
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final scheme = Theme.of(context).colorScheme;
     final daw = context.watch<DawService>(); // rebuild as clips are sent
 
+    return LayoutBuilder(
+      builder: (context, constraints) => _buildEditor(
+        daw,
+        scheme,
+        l10n,
+        constraints.maxWidth - MediaQuery.paddingOf(context).horizontal,
+      ),
+    );
+  }
+
+  Widget _buildEditor(
+    DawService daw,
+    ColorScheme scheme,
+    AppLocalizations l10n,
+    double width,
+  ) {
     return Focus(
       // An explicit node so it can be disposed with the screen — and so a test
       // can claim it, since autofocus does not win against the route's focus
@@ -3278,9 +3438,9 @@ class _DawScreenState extends State<DawScreen>
       child: Scaffold(
         appBar: GameAppBar(
           title: l10n.dawTitle,
-          actions: _toolbarActions(context, daw, scheme, l10n),
+          actions: _toolbarActions(context, daw, scheme, l10n, width),
         ),
-        body: SafeArea(
+        body: _editorWithBrowser(
           child: Column(
             children: [
               // WS-W3 — the shared transport, hosted for real.
@@ -3790,6 +3950,7 @@ class _DawScreenState extends State<DawScreen>
         math.max(320.0, _arrangementMs / 1000 * _pxPerSecond + 48);
 
     return SingleChildScrollView(
+      controller: widget.initialRange == null ? null : _laneScroll,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -3804,6 +3965,7 @@ class _DawScreenState extends State<DawScreen>
           // Shared, horizontally-scrolling ruler + lanes (they scroll together).
           Expanded(
             child: SingleChildScrollView(
+              controller: widget.initialRange == null ? null : _timeScroll,
               scrollDirection: Axis.horizontal,
               child: SizedBox(
                 width: laneWidth,
@@ -3825,11 +3987,19 @@ class _DawScreenState extends State<DawScreen>
                       children: [
                         _ruler(laneWidth, scheme),
                         for (var i = 0; i < daw.timeline.tracks.length; i++)
-                          _lane(daw, i, scheme, laneWidth),
+                          SoundDropTarget(
+                            key: ValueKey('daw-browser-lane-$i'),
+                            onPreset: (chain) {
+                              daw.setTrackEffects(i, chain);
+                              if (_playing) play();
+                            },
+                            child: _lane(daw, i, scheme, laneWidth),
+                          ),
                       ],
                     ),
                     if (_hasFxRange)
                       Positioned(
+                        key: const Key('daw-marked-range'),
                         left: _rangeStartMs / 1000 * _pxPerSecond,
                         top: _rulerHeight,
                         width:
@@ -4136,11 +4306,29 @@ class _DawScreenState extends State<DawScreen>
 
   /// What dropping [payload] on this timeline would do — asked in three places
   /// (will-accept, the drag-over hint, the drop itself), so it is named once.
-  DropDecision _dropDecision(MusicDragPayload payload) => dropDecisionFor(
-        payload,
-        AppMode.audio,
-        acceptsDirectly: kTimelineHolds,
+  DropDecision _dropDecision(MusicDragPayload payload) {
+    // The timeline holds whole grooves, not arbitrary loop cell lists or
+    // raw audio payloads. Validate direct hits before advertising a drop.
+    final accepted = switch (payload.kind) {
+      AppMode.score => payload.document is MultiPartScore,
+      AppMode.tracker => payload.document is TrackerSong,
+      AppMode.loop => payload.document is GrooveSpec,
+      AppMode.tab => true, // the bridge validates and converts it
+      AppMode.audio => false,
+    };
+    if (!accepted) {
+      return const DropDecision(
+        outcome: DropOutcome.unsupported,
+        target: AppMode.audio,
+        reason: 'This document cannot be placed on an audio lane.',
       );
+    }
+    return dropDecisionFor(
+      payload,
+      AppMode.audio,
+      acceptsDirectly: kTimelineHolds,
+    );
+  }
 
   Widget _lane(DawService daw, int i, ColorScheme scheme, double laneWidth) {
     final clips = daw.timeline.tracks[i].clips;
@@ -4186,50 +4374,31 @@ class _DawScreenState extends State<DawScreen>
     if (!decision.canDrop || decision.document == null) return;
 
     if (decision.needsConfirmation) {
-      final report = decision.report!;
-      final proceed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(AppLocalizations.of(context)!.dawConversionLossy),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (final lost in report.lost) Text('• $lost'),
-              for (final near in report.approximated) Text('~ $near'),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: Text(MaterialLocalizations.of(ctx).cancelButtonLabel),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(AppLocalizations.of(context)!.trackerDropAnyway),
-            ),
-          ],
-        ),
+      final proceed = await confirmMusicDrop(
+        context,
+        decision.warnings,
+        title: AppLocalizations.of(context)!.dawConversionLossy,
       );
-      if (proceed != true || !mounted) return;
+      if (!proceed || !mounted) return;
     }
-
-    final source = _sourceForDropped(decision.document!);
-    if (source == null) return;
-    _daw.addClip(source, track: track);
-    final index = _daw.timeline.tracks[track].clips.length - 1;
-    _daw.moveClip(track, index, playheadMs);
-    _daw.endCoalescedEdit();
+    _placeOnLane(decision, payload.credits, track);
   }
 
   @override
-  Future<bool> debugDropOnLane(MusicDragPayload payload, int track) async {
-    final decision = _dropDecision(payload);
+  Future<bool> debugDropOnLane(MusicDragPayload payload, int track) async =>
+      _placeOnLane(_dropDecision(payload), payload.credits, track);
+
+  bool _placeOnLane(DropDecision decision, ScoreCredits credits, int track) {
     final document = decision.document;
     if (!decision.canDrop || document == null) return false;
     final source = _sourceForDropped(document);
     if (source == null) return false;
-    _daw.addClip(source, track: track);
+    _daw.addClip(
+      source,
+      track: track,
+      startMs: playheadMs,
+      credits: credits.all.isEmpty ? null : credits,
+    );
     return true;
   }
 
@@ -4247,7 +4416,7 @@ class _DawScreenState extends State<DawScreen>
   /// already have refused, so this is the belt to that braces.
   ClipSource? _sourceForDropped(Object document) => switch (document) {
         final MultiPartScore score => ScoreSource(score),
-        final TrackerSong song => TrackerSource(song),
+        final TrackerSong song => TrackerSource(song.snapshot()),
         final GrooveSpec spec => GrooveSource(spec),
         _ => null,
       };
@@ -4504,7 +4673,7 @@ class _DawScreenState extends State<DawScreen>
               padding: const EdgeInsets.only(left: 28, right: 2),
               child: Row(
                 children: [
-                  if (frozen && widthPx >= 48)
+                  if (frozen && widthPx >= 68)
                     Padding(
                       padding: const EdgeInsets.only(right: 2),
                       child: Icon(Icons.lock, size: 14, color: fg),
@@ -4512,7 +4681,7 @@ class _DawScreenState extends State<DawScreen>
                   // A music clip stays linked to the notation editors: open
                   // it in Score/Tab and "Send to Audio Editor" updates it in
                   // place. The badge makes that round-trip discoverable.
-                  if (!frozen && daw.isScoreClip(i, j) && widthPx >= 48)
+                  if (!frozen && daw.isScoreClip(i, j) && widthPx >= 68)
                     Padding(
                       padding: const EdgeInsets.only(right: 2),
                       child: Icon(Icons.link, size: 14, color: fg),
@@ -4526,7 +4695,7 @@ class _DawScreenState extends State<DawScreen>
                         style: TextStyle(color: fg),
                       ),
                     ),
-                  if (widthPx >= 48)
+                  if (widthPx >= 50)
                     InkWell(
                       onTap: () => removeClip(i, j),
                       child: Icon(Icons.close, size: 16, color: fg),

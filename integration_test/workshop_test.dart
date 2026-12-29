@@ -6,7 +6,7 @@
 //
 // Run on a device with a real, foregroundable display:
 //   flutter test integration_test/workshop_test.dart -d macos
-//   flutter test integration_test/workshop_test.dart -d chrome   # needs chromedriver
+//   xvfb-run -a flutter test integration_test/workshop_test.dart -d linux
 // NB: a *headless* macOS run cannot foreground the app window ("Failed to
 // foreground app; open returned 1"), so pointer taps do not land — run it on a
 // real desktop session or a CI runner with a display. The same flows are also
@@ -19,12 +19,13 @@ import 'package:comet_beat/core/services/audio_service.dart';
 import 'package:comet_beat/core/services/daw_service.dart';
 import 'package:comet_beat/core/services/settings_service.dart';
 import 'package:comet_beat/features/games/songs/user_songs_service.dart';
+import 'package:comet_beat/features/home/screens/home_screen.dart';
 import 'package:comet_beat/features/workshop/screens/composition_workshop_screen.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/main.dart' as app;
 import 'package:comet_beat/shared/widgets/piano_keyboard.dart';
 import 'package:crisp_notation/crisp_notation.dart'
-    show InteractiveGrandStaffView, MultiSystemView, NoteElement;
+    show Bravura, InteractiveGrandStaffView, MultiSystemView, NoteElement;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -38,6 +39,14 @@ CompositionWorkshopTester _editor(WidgetTester tester) =>
       find.byType(CompositionWorkshopScreen),
     ) as CompositionWorkshopTester;
 
+Future<void> _settle(WidgetTester tester) async {
+  await tester.pumpAndSettle(
+    const Duration(milliseconds: 100),
+    EnginePhase.sendSemanticsUpdate,
+    const Duration(seconds: 10),
+  );
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -45,40 +54,55 @@ void main() {
       (tester) async {
     // The authoring menu is opt-in on a fresh install (Settings ▸ Studio tools).
     SharedPreferences.setMockInitialValues({'studio_mode': true});
-    await app.main();
-    await tester.pumpAndSettle(const Duration(seconds: 2));
+    // Use the real app and fonts with isolated preferences. Booting main()
+    // here would open the device's learner database and replace test handlers.
+    await Bravura.load();
+    await tester.pumpWidget(const app.CometBeatApp());
+    await _settle(tester);
 
-    // Open the Workshop from the home app bar.
-    await tester.tap(find.byTooltip('Workshop'));
-    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(tester.element(find.byType(HomeScreen)))!;
+    await tester.tap(find.byTooltip(l10n.workshopTitle));
+    await _settle(tester);
+    await tester.tap(find.text(l10n.workshopModeScore));
+    await _settle(tester);
     expect(find.byType(CompositionWorkshopScreen), findsOneWidget);
 
-    // Compose three notes on the on-screen piano.
+    Future<void> tapVisible(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pump();
+      await tester.tap(target);
+      await tester.pump();
+    }
+
     final editor = _editor(tester);
+    final keys = find.descendant(
+      of: find.byType(PianoKeyboard),
+      matching: find.byType(GestureDetector),
+    );
     for (var i = 0; i < 3; i++) {
-      await tester.tap(find.byType(PianoKeyboard));
-      await tester.pump(const Duration(milliseconds: 150));
+      await tapVisible(keys.at(16 + i));
     }
     expect(editor.noteCount, 3);
     expect(editor.hasSelection, isTrue);
 
-    // Copy the selected note and paste it.
-    await tester.tap(find.byIcon(Icons.copy));
-    await tester.pump();
-    await tester.tap(find.byIcon(Icons.content_paste));
-    await tester.pump();
+    await tapVisible(find.byIcon(Icons.copy));
+    await tapVisible(find.byIcon(Icons.content_paste));
     expect(editor.noteCount, 4);
 
-    // Undo the paste.
-    await tester.tap(find.byIcon(Icons.undo));
-    await tester.pump();
+    final undo = find.byIcon(Icons.undo);
+    if (undo.evaluate().isEmpty) {
+      await tester.tap(find.byTooltip(l10n.workshopMoreActions));
+      await _settle(tester);
+    }
+    await tapVisible(undo);
+    await _settle(tester);
     expect(editor.noteCount, 3);
 
     // Switch to the grand staff (both clefs).
     await tester.tap(find.text('𝄞').first);
-    await tester.pumpAndSettle();
+    await _settle(tester);
     await tester.tap(find.text('𝄞𝄢').last);
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(find.byType(InteractiveGrandStaffView), findsOneWidget);
   });
 
@@ -108,7 +132,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(find.byType(CompositionWorkshopScreen), findsOneWidget);
 
     // Focus the real entry surface explicitly: the runner's window is not

@@ -7,10 +7,11 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/crisp_dsp/voice_fx.dart';
-import 'package:comet_beat/core/audio/loop_engine.dart' show PatternCell;
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show LoopMeter, PatternCell;
 import 'package:comet_beat/core/audio/synth.dart' show Drum, Instrument;
 import 'package:comet_beat/core/audio/tracker_engine.dart'
-    show AdditiveInstrument, SampleInstrument;
+    show AdditiveInstrument, SampleInstrument, TrackerTiming;
 import 'package:comet_beat/core/audio/tracker_instrument_codec.dart'
     show instrumentToJsonString;
 import 'package:comet_beat/core/audio/tracker_song.dart';
@@ -25,6 +26,7 @@ import 'package:comet_beat/features/games/composition/advanced_tracker_screen.da
 import 'package:comet_beat/features/games/songs/song_book.dart' show kSongs;
 import 'package:comet_beat/features/games/songs/user_songs_service.dart';
 import 'package:comet_beat/features/sound_lab/instrument_library_store.dart';
+import 'package:comet_beat/features/sound_lab/my_instruments_sheet.dart';
 import 'package:crisp_notation/crisp_notation.dart'
     show MultiPartScore, multiPartScoreFromMusicXml;
 import 'package:flutter/material.dart';
@@ -368,6 +370,90 @@ void main() {
     });
   });
 
+  for (final meter in [LoopMeter.threeFour, LoopMeter.sixEight]) {
+    testWidgets('${meter.signature} shares hits and tunes on the last row',
+        (tester) async {
+      final song = TrackerSong(
+        timing: TrackerTiming(
+          rows: 12,
+          stepsPerBeat: 2,
+          tempoBpm: 137,
+          meter: meter,
+        ),
+      );
+      await pumpGame(tester, AdvancedTrackerScreen(initialSong: song));
+      final game = _game(tester);
+      final other = meter == LoopMeter.threeFour
+          ? LoopMeter.sixEight
+          : LoopMeter.threeFour;
+      for (final source in [other, meter]) {
+        MelodyBridge.instance.publish(
+          SharedMelody(
+            cells: const [
+              PatternCell(midis: [62], steps: 2),
+              PatternCell(steps: 9),
+              PatternCell(midis: [67], steps: 1, velocity: 0.35),
+            ],
+            meter: source,
+            tempoBpm: 137,
+          ),
+        );
+        expect(game.canLoadSharedMelody, source == meter);
+        game.loadSharedMelody();
+        await tester.pump();
+        expect(game.noteCount, source == meter ? 2 : 0);
+      }
+      MelodyBridge.instance.clear();
+      game.shareMelody();
+      final tune = MelodyBridge.instance.current!;
+      expect(tune.meter, meter);
+      expect(tune.steps, 12);
+      expect(tune.cells[1], const PatternCell(steps: 9));
+      expect(tune.cells.last.midis, [67]);
+      expect(tune.cells.last.velocity, 0.35);
+
+      for (final source in [other, meter]) {
+        BeatBridge.instance.publish(
+          SharedBeat(
+            rows: {
+              Drum.kick: List.filled(12, false)..[11] = true,
+            },
+            meter: source,
+            tempoBpm: 137,
+          ),
+        );
+        final before = game.debugSongToken();
+        expect(game.canLoadSharedBeat, source == meter);
+        game.loadSharedBeat();
+        await tester.pump();
+        if (source != meter) expect(game.debugSongToken(), before);
+      }
+      BeatBridge.instance.clear();
+      game.shareBeat();
+      final beat = BeatBridge.instance.current!;
+      expect(beat.meter, meter);
+      expect(beat.rows[Drum.kick]!.last, isTrue);
+      expect(game.debugSongTotalMs, song.songTotalMs);
+    });
+  }
+
+  testWidgets('a shared 6/8 beat cannot replace a 4/4 grid', (tester) async {
+    await pumpGame(tester, const AdvancedTrackerScreen());
+    final game = _game(tester);
+    final before = game.noteCount;
+    BeatBridge.instance.publish(
+      SharedBeat(
+        rows: {Drum.kick: List.filled(12, false)..[11] = true},
+        meter: LoopMeter.sixEight,
+        tempoBpm: 120,
+      ),
+    );
+    expect(game.canLoadSharedBeat, isFalse);
+    game.loadSharedBeat();
+    await tester.pump();
+    expect(game.noteCount, before);
+  });
+
   testWidgets('loads a shared beat as a polyphonic drum song, and shares back',
       (tester) async {
     // A beat another mode shared: kick + hat both on step 0 (needs polyphony).
@@ -378,6 +464,9 @@ void main() {
         rows: {
           Drum.kick: row([0, 4]),
           Drum.hat: row([0, 1, 2, 3, 4, 5, 6, 7]),
+        },
+        velocities: {
+          Drum.kick: [0.4],
         },
         tempoBpm: 120,
       ),
@@ -399,6 +488,8 @@ void main() {
     final shared = BeatBridge.instance.current;
     expect(shared, isNotNull);
     expect(shared!.source, 'advtracker');
+    expect(shared.velocityAt(Drum.kick, 0), 0.4);
+    expect(shared.velocityAt(Drum.kick, 4), 1.0);
     expect(shared.rows[Drum.kick]!.take(5), [true, false, false, false, true]);
   });
 
@@ -409,25 +500,113 @@ void main() {
     expect(trackerNoteName(72), 'C-5');
   });
 
-  testWidgets('Load SoundFont adds the voice to the pool + stamps new notes',
-      (tester) async {
-    await pumpGame(tester, const AdvancedTrackerScreen());
-    final game = _game(tester);
-    final before = game.instrumentPoolSize; // the 4 default voices
+  group('shared Sound Library', () {
+    // The playhead ticker stays active while a sheet is open.
+    Future<void> pumpRoute(WidgetTester tester) async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump();
+    }
 
-    // What "Load SoundFont" does with the picked preset (minus the file dialog).
-    game.debugAddInstrument(
-      const AdditiveInstrument('sf2.0.40.Violin', Instrument.cello),
-    );
-    await tester.pump();
+    Future<AdvancedTrackerTester> openEditor(
+      WidgetTester tester, {
+      TrackerSong? song,
+    }) async {
+      await pumpGame(tester, AdvancedTrackerScreen(initialSong: song));
+      if (find.byType(BottomSheet).evaluate().isNotEmpty) {
+        Navigator.of(tester.element(find.byType(AdvancedTrackerScreen))).pop();
+        await pumpRoute(tester);
+      }
+      return _game(tester);
+    }
 
-    expect(game.instrumentPoolSize, before + 1);
-    expect(game.activeInstrument, before + 1); // the new voice is now active
+    Future<void> openChannelLibrary(WidgetTester tester) async {
+      await tester.tap(find.byKey(const Key('tracker-channel-voice-0')));
+      await pumpRoute(tester);
+      expect(find.text('Load SoundFont…'), findsNothing);
+      final library = find.widgetWithText(ActionChip, 'Sound library');
+      await tester.ensureVisible(library);
+      await tester.tap(library);
+      await pumpRoute(tester);
+      expect(find.byType(MyInstrumentsSheet), findsOneWidget);
+    }
 
-    // A note placed afterwards is stamped with that new pool instrument.
-    game.setNote(0, 0, 60);
-    await tester.pump();
-    expect(game.instrumentAt(0, 0), before + 1);
+    Future<void> pickPreset(WidgetTester tester) async {
+      await tester.tap(find.byTooltip('Load SoundFont…'));
+      await pumpRoute(tester);
+      // Return the chosen preset at the file picker boundary.
+      final sheet = tester.element(find.text('Choose SoundFont file…'));
+      Navigator.of(sheet).pop(
+        const AdditiveInstrument('sf2.0.40.Violin', Instrument.cello),
+      );
+      await pumpRoute(tester);
+      expect(find.byType(MyInstrumentsSheet), findsNothing);
+    }
+
+    testWidgets('the pool routes sound sources through one picker',
+        (tester) async {
+      final game = await openEditor(tester);
+      final before = game.instrumentPoolSize;
+      await tester.tap(find.byTooltip('Instrument for new notes'));
+      await pumpRoute(tester);
+      expect(find.text('Load SoundFont…'), findsNothing);
+      await tester.tap(find.text('Add from library…'));
+      await pumpRoute(tester);
+      expect(find.byType(MyInstrumentsSheet), findsOneWidget);
+      expect(find.byTooltip('Browse The Mod Archive…'), findsOneWidget);
+      expect(find.byTooltip('Browse catalog'), findsOneWidget);
+      await pickPreset(tester);
+
+      expect(game.instrumentPoolSize, before + 1);
+      expect(game.activeInstrument, before + 1);
+      game.setNote(0, 0, 60);
+      await tester.pump();
+      expect(game.instrumentAt(0, 0), before + 1);
+    });
+
+    testWidgets('a SoundFont chosen from a header revoices only that channel',
+        (tester) async {
+      final game = await openEditor(tester);
+      final before = game.instrumentPoolSize;
+      final active = game.activeInstrument;
+      final other = game.debugInstrumentId(1);
+      game.setNote(0, 0, 60);
+      game.debugSetCellInstrument(0, 0, 2);
+      await tester.pump();
+
+      await openChannelLibrary(tester);
+      await pickPreset(tester);
+      expect(game.debugInstrumentId(0), 'sf2.0.40.Violin');
+      expect(game.debugInstrumentId(1), other);
+      expect(game.instrumentAt(0, 0), 0);
+      expect(game.instrumentPoolSize, before);
+      expect(game.activeInstrument, active);
+    });
+
+    testWidgets('library samples use playback rate and retain channel credit',
+        (tester) async {
+      final song = TrackerSong();
+      final game = await openEditor(tester, song: song);
+      final saved = SavedInstrument(
+        name: 'Bell',
+        json: instrumentToJsonString(
+          SampleInstrument('bell', Float64List(2205)),
+        ),
+        sampleRate: 22050,
+        license: 'CC BY 4.0',
+      );
+      await openChannelLibrary(tester);
+      final sheet = tester.element(find.byType(MyInstrumentsSheet));
+      Navigator.of(sheet).pop(saved);
+      await pumpRoute(tester);
+      final sample = song.channels.first.instrument as SampleInstrument;
+      expect(sample.sample, hasLength(4410));
+      expect(game.licenseObligations().works, [saved.licensedWork]);
+
+      game.setChannelInstrument(0, 'piano');
+      await tester.pump();
+      expect(game.licenseObligations().isClear, isTrue);
+    });
   });
 
   testWidgets('My Instruments adds a saved library voice to the pool',

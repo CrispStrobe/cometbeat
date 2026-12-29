@@ -5,12 +5,15 @@
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/synth.dart' show Instrument;
+import 'package:comet_beat/core/audio/tracker_engine.dart'
+    show SampleInstrument;
 import 'package:comet_beat/core/audio/voice_options.dart';
 import 'package:comet_beat/core/services/audio_service.dart';
 import 'package:comet_beat/core/services/settings_service.dart';
 import 'package:comet_beat/features/settings/screens/voice_picker_sheet.dart';
 import 'package:comet_beat/features/sound_lab/instrument_library_store.dart';
 import 'package:comet_beat/features/sound_lab/sample_clip_store.dart';
+import 'package:comet_beat/features/sound_lab/soundfont_persist.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -227,6 +230,32 @@ void main() {
       expect(find.text('Piano'), findsNothing); // procedural filtered out
     });
 
+    testWidgets(
+      'a missing SoundFont keeps the picker open',
+      (t) async {
+        final store = InstrumentLibraryStore();
+        await store.save(
+          const SavedInstrument(
+            name: 'Missing bank',
+            json: '{"type":"soundfont_ref"}',
+          ),
+        );
+        await t.pumpWidget(host(store: store));
+        await t.pumpAndSettle();
+        await t.enterText(find.byType(TextField), 'Missing bank');
+        await t.pumpAndSettle();
+        await t
+            .tap(find.byKey(const ValueKey('voice-choose-lib:Missing bank')));
+        await t.pumpAndSettle();
+        expect(
+          find.textContaining('Could not load this voice'),
+          findsOneWidget,
+        );
+        expect(find.byType(VoicePickerSheet), findsOneWidget);
+      },
+      skip: !soundFontPersistSupported,
+    );
+
     testWidgets('a library voice pops (lib:<name>, resolved instrument)',
         (t) async {
       final store = InstrumentLibraryStore();
@@ -265,7 +294,11 @@ void main() {
       await t.longPress(find.text('My Clip'));
       await t.pumpAndSettle();
       expect(picked?.id, 'lib:My Clip');
-      expect(picked?.resolved, isNotNull); // carries its built voice
+      expect(
+        (picked!.resolved! as SampleInstrument).sample.length,
+        8,
+        reason: '22.05 kHz saved clip is converted to the 44.1 kHz engine rate',
+      );
     });
   });
 }

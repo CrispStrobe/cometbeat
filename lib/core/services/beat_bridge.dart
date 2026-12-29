@@ -2,7 +2,7 @@
 // every mode can PUBLISH to and PULL from, so the Drum Kit, Loop Mixer, Live
 // Looper and the Trackers all edit the SAME beat: change it in one, load it in
 // another. The unit is the common [DrumRowsPattern] (Map<Drum, List<bool>>) that
-// the Drum Kit and Loop Mixer already share, plus tempo/swing.
+// the Drum Kit and Loop Mixer already share, plus meter, tempo and dynamics.
 //
 // Deliberately a plain singleton (not a provider): the modes are separate
 // screens navigated one at a time, so an explicit publish/pull (a button, or an
@@ -12,7 +12,8 @@
 // Pure Dart (only depends on the Drum enum) → unit-tested in
 // test/beat_bridge_test.dart.
 
-import 'package:comet_beat/core/audio/loop_engine.dart' show DrumRowsPattern;
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show DrumRowsPattern, LoopMeter;
 import 'package:comet_beat/core/audio/synth.dart' show Drum;
 import 'package:flutter/foundation.dart';
 
@@ -37,12 +38,21 @@ class SharedBeat {
   SharedBeat({
     required Map<Drum, List<bool>> rows,
     required this.tempoBpm,
+    this.meter = LoopMeter.fourFour,
+    Map<Drum, List<double>>? velocities,
     this.swing = 0,
     this.source = '',
     Map<Drum, SharedVoice> voices = const {},
-  })  : rows = {
+  })  : rows = Map.unmodifiable({
           for (final e in rows.entries) e.key: List<bool>.unmodifiable(e.value),
-        },
+        }),
+        velocities = velocities == null
+            ? null
+            : Map.unmodifiable({
+                for (final e in velocities.entries)
+                  if (rows.containsKey(e.key))
+                    e.key: List<double>.unmodifiable(e.value),
+              }),
         voices = Map<Drum, SharedVoice>.unmodifiable(voices);
 
   /// Per-drum sound overrides (empty = every drum uses the consumer's own kit).
@@ -53,6 +63,8 @@ class SharedBeat {
   /// One boolean row per drum voice (a step is a hit). Sparse is fine — an
   /// absent drum reads as all-silent.
   final Map<Drum, List<bool>> rows;
+  final Map<Drum, List<double>>? velocities;
+  final LoopMeter meter;
   final int tempoBpm;
 
   /// 0 = straight; up to ~0.6 delays every off-eighth (a swing feel).
@@ -67,10 +79,19 @@ class SharedBeat {
 
   bool get isEmpty => rows.values.every((r) => !r.contains(true));
 
+  double velocityAt(Drum drum, int step) {
+    final lane = velocities?[drum];
+    if (lane == null || step < 0 || step >= lane.length) return 1.0;
+    return lane[step].clamp(0.0, 1.0);
+  }
+
   /// As a Loop Mixer [DrumRowsPattern] (the same map, ready to render).
-  DrumRowsPattern toDrumPattern() => DrumRowsPattern({
-        for (final e in rows.entries) e.key: [...e.value],
-      });
+  DrumRowsPattern toDrumPattern() => DrumRowsPattern(
+        {
+          for (final e in rows.entries) e.key: [...e.value],
+        },
+        velocities: velocities?.map((drum, lane) => MapEntry(drum, [...lane])),
+      );
 
   /// The rows re-fitted to [steps] columns: longer rows are truncated, shorter
   /// ones padded with silence, and every [Drum] is present. So a consumer on a
@@ -95,6 +116,22 @@ class BeatBridge {
 
   SharedBeat? get current => beat.value;
   bool get hasBeat => beat.value != null && !beat.value!.isEmpty;
+
+  /// An editor must know the signature. A 3/4 and a 6/8 pattern have the
+  /// same width. Only accept a beat that fits without dropping its tail.
+  SharedBeat? availableFor({
+    LoopMeter meter = LoopMeter.fourFour,
+    int? maxSteps,
+  }) {
+    final shared = current;
+    if (shared == null ||
+        shared.meter != meter ||
+        shared.isEmpty ||
+        (maxSteps != null && shared.steps > maxSteps)) {
+      return null;
+    }
+    return shared;
+  }
 
   void publish(SharedBeat b) => beat.value = b;
 

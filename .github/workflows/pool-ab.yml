@@ -64,26 +64,9 @@ jobs:
 
       # Same sibling path deps as ci.yml — `flutter pub get` resolves them all,
       # even though this job only builds two pure-Dart CLIs.
-      - name: Checkout crisp_notation (sibling path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/crisp_notation
-          ref: main
-          path: crisp_notation
-
-      - name: Checkout CrispEmbed (sibling FFI path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          ref: main
-          path: CrispEmbed
-
-      - name: Checkout onnx_runtime_dart (sibling path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/onnx_runtime_dart
-          ref: main
-          path: onnx_runtime_dart
+      - name: Checkout pinned sibling packages
+        working-directory: cometbeat
+        run: bash tool/bootstrap.sh --checkout-only
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -94,7 +77,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: cometbeat
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       # AOT, not `dart run`. The JIT's warm-up inflates compute relative to the
       # pool's per-conv message copy and would flatter the pool; the app ships

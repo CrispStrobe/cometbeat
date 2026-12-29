@@ -12,23 +12,27 @@
 // exports through here rather than through getSaveLocation.
 
 import 'package:comet_beat/shared/music_io/file_delivery.dart';
+import 'package:comet_beat/shared/music_io/score_export.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 /// The MIME type a share sheet / browser download should carry for a file
 /// with [extension] (no dot). Unknown types go out as raw bytes, which every
 /// share target accepts.
-String exportMimeType(String extension) => switch (extension.toLowerCase()) {
-      'mid' || 'midi' => 'audio/midi',
-      'musicxml' || 'xml' => 'application/vnd.recordare.musicxml+xml',
-      'mxl' => 'application/vnd.recordare.musicxml',
-      'abc' => 'text/vnd.abc',
-      'pdf' => 'application/pdf',
-      'json' || 'cbdaw' => 'application/json',
-      'wav' => 'audio/wav',
-      'mp3' => 'audio/mpeg',
-      _ => 'application/octet-stream',
-    };
+String exportMimeType(String extension) {
+  final ext = extension.toLowerCase();
+  for (final format in ExportFormat.values) {
+    if (ext == format.ext) return format.mime;
+  }
+  return switch (ext) {
+    'midi' => ExportFormat.mid.mime,
+    'xml' => ExportFormat.musicxml.mime,
+    'json' || 'cbdaw' => 'application/json',
+    'wav' => 'audio/wav',
+    'mp3' => 'audio/mpeg',
+    _ => 'application/octet-stream',
+  };
+}
 
 /// Delivers [bytes] as [suggestedName] and shows the outcome on [messenger]:
 /// [savedMessage] with the path when a file was written, [sharedMessage] when
@@ -60,7 +64,9 @@ Future<DeliveryKind?> deliverExport(
     final message = switch (result.kind) {
       DeliveryKind.saved => savedMessage(result.path ?? ''),
       DeliveryKind.shared || DeliveryKind.downloaded => sharedMessage,
-      DeliveryKind.cancelled => null, // a cancel is not an error
+      DeliveryKind.presented ||
+      DeliveryKind.cancelled =>
+        null, // a cancel is not an error
     };
     if (message != null) {
       messenger.showSnackBar(SnackBar(content: Text(message)));

@@ -121,8 +121,7 @@ String projectToJson(
                   ],
                 // Licence obligations must survive save/load: one that vanishes
                 // on reload is worse than none, because it looks discharged.
-                if (clip.provenance != null)
-                  'provenance': _provenanceToJson(clip.provenance!),
+                ...clip.scoreCredits.toJson(),
                 // The model, when the source has one — what makes the clip
                 // editable again rather than merely audible.
                 if (clipSourceToJson(clip.source) case final source?)
@@ -184,7 +183,7 @@ ClipSource? _takeFromJson(Object? raw, Map<Object, Float64List>? warmCache) {
   } catch (_) {
     return null;
   }
-  final restored = clipSourceFromJson(raw['source']);
+  final restored = clipSourceFromJson(raw['source'], savedAudio: pcm);
   if (restored != null) {
     warmCache?[restored.cacheKey] = pcm;
     return restored;
@@ -297,7 +296,7 @@ DawTimeline projectFromJson(
         }
         // Prefer the stored MODEL; fall back to the baked audio. A clip that
         // cannot decode its model is still a clip — it just arrives as a take.
-        final restored = clipSourceFromJson(c['source']);
+        final restored = clipSourceFromJson(c['source'], savedAudio: pcm);
         if (restored != null) {
           // Prime the render cache with what was baked, so opening a project
           // does not re-render every tracker song and groove up front. The key
@@ -315,10 +314,13 @@ DawTimeline projectFromJson(
         var takes = <ClipSource>[];
         var takeIndex = 0;
         if (c['takes'] case final raw? when raw is List && raw.length > 1) {
-          for (var i = 0; i < raw.length; i++) {
-            final entry = raw[i];
+          var activeMarkers = 0;
+          for (final entry in raw) {
             if (entry is Map && entry['active'] == true) {
-              takeIndex = i;
+              activeMarkers++;
+              // Earlier unreadable takes are skipped, so the restored index
+              // can differ from the position in the file.
+              takeIndex = takes.length;
               takes.add(activeSource);
             } else if (_takeFromJson(entry, warmCache) case final take?) {
               takes.add(take);
@@ -327,17 +329,14 @@ DawTimeline projectFromJson(
           // If the marker was lost or the list arrived damaged, a takes list
           // that no longer contains the audible take would silently drop it on
           // the next selection. Better to fall back to a single-take clip.
-          if (!takes.contains(activeSource)) {
+          if (activeMarkers != 1 || takes.length < 2) {
             takes = const [];
             takeIndex = 0;
           }
         }
         clips.add(
           Clip(
-            source: restored ??
-                (right == null
-                    ? SampleSource(pcm)
-                    : StereoSampleSource(pcm, right)),
+            source: activeSource,
             startMs: num_(c['startMs']),
             gain: c['gain'] is num ? num_(c['gain']) : 1.0,
             pan: c['pan'] is num ? num_(c['pan']).clamp(-1.0, 1.0) : 0.0,
@@ -349,7 +348,7 @@ DawTimeline projectFromJson(
             fadeOutCurve: fadeCurve_(c['fadeOutCurve']),
             trimStartMs: num_(c['trimStartMs']),
             trimEndMs: num_(c['trimEndMs']),
-            provenance: _provenanceFromJson(c['provenance']),
+            credits: ScoreCredits.fromJson(c),
             effects: [
               if (c['effects'] case final effects? when effects is List)
                 for (final fx in effects)
@@ -457,34 +456,4 @@ Map<int, double> _parseBusSends(Object? value) {
     }
   }
   return sends;
-}
-
-/// A clip's licence provenance, as stored in the project.
-Map<String, dynamic> _provenanceToJson(LicensedWork w) => {
-      'title': w.title,
-      'license': w.license,
-      if (w.creator != null) 'creator': w.creator,
-      if (w.source != null) 'source': w.source,
-      if (w.url != null) 'url': w.url,
-    };
-
-/// Read a clip's provenance. A malformed or absent entry yields null (the clip
-/// simply carries no obligation) rather than failing the load — but a present
-/// one MUST keep its licence, so an entry without one is discarded instead of
-/// being resurrected as licence-free.
-LicensedWork? _provenanceFromJson(Object? raw) {
-  if (raw is! Map) return null;
-  final title = raw['title'];
-  final license = raw['license'];
-  if (title is! String || license is! String || license.trim().isEmpty) {
-    return null;
-  }
-  String? str(Object? v) => v is String && v.isNotEmpty ? v : null;
-  return LicensedWork(
-    title: title,
-    license: license,
-    creator: str(raw['creator']),
-    source: str(raw['source']),
-    url: str(raw['url']),
-  );
 }

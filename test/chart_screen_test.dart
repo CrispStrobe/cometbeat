@@ -381,6 +381,44 @@ void _screenTests() {
     );
   });
 
+  testWidgets(
+      'band roles choose independent voices and cancel keeps the selection',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(screen());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('chartBandMixButton')));
+    await tester.pumpAndSettle();
+    Finder button(String role) => find.byKey(ValueKey('band-voice-$role'));
+    Future<void> open(String role) async {
+      await tester.ensureVisible(button(role));
+      await tester.pumpAndSettle();
+      await tester.tap(button(role));
+      await tester.pumpAndSettle();
+    }
+
+    await open('bass');
+    await tester.enterText(find.byType(TextField), 'pluck');
+    await tester.pumpAndSettle();
+    final pick = find.byKey(const ValueKey('voice-choose-pluckBass'));
+    expect(tester.widget<IconButton>(pick).tooltip, 'Choose Plucked bass');
+    await tester.tap(pick);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: button('comp'), matching: find.text('Piano')),
+      findsOneWidget,
+    );
+    final selected = find.descendant(
+      of: button('bass'),
+      matching: find.text('Plucked bass'),
+    );
+    expect(selected, findsOneWidget);
+    await open('bass');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(selected, findsOneWidget);
+  });
+
   testWidgets('practice settings are set from their own sheet', (tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(screen());

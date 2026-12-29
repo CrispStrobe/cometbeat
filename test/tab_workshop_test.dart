@@ -7,7 +7,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:comet_beat/core/audio/loop_engine.dart' show PatternCell;
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show LoopMeter, PatternCell;
 import 'package:comet_beat/core/audio/pitch_analysis.dart';
 import 'package:comet_beat/core/audio/synth.dart' show wavBytes;
 import 'package:comet_beat/core/audio/tracker_engine.dart'
@@ -17,6 +18,8 @@ import 'package:comet_beat/core/services/daw_service.dart';
 import 'package:comet_beat/core/services/melody_bridge.dart';
 import 'package:comet_beat/core/services/project_service.dart';
 import 'package:comet_beat/core/services/settings_service.dart';
+import 'package:comet_beat/features/games/composition/groove_notation.dart'
+    show grooveScore;
 import 'package:comet_beat/features/games/composition/tab_arranger.dart'
     show TabArranger, TabPositionModel;
 import 'package:comet_beat/features/games/composition/tab_chords.dart';
@@ -177,6 +180,44 @@ void main() {
     expect(tab.columnCount, before); // unchanged
     expect(tester.takeException(), isNull); // a snackbar, no crash
   });
+
+  for (final meter in [LoopMeter.threeFour, LoopMeter.sixEight]) {
+    testWidgets('${meter.signature} workshop exchanges two bars of melody',
+        (tester) async {
+      final score = grooveScore(
+        const [
+          PatternCell(midis: [64], steps: 2),
+          PatternCell(steps: 10),
+        ],
+        meter: meter,
+      );
+      await pumpGame(tester, TabWorkshopScreen(initialScore: score));
+      final editor = _tab(tester);
+      editor.shareMelody();
+      final tune = MelodyBridge.instance.current!;
+      expect(tune.meter, meter);
+      expect(tune.steps, 12);
+      expect(tune.cells.first.steps, 2);
+      final before = editor.columnCount;
+      MelodyBridge.instance.publish(
+        SharedMelody(
+          cells: tune.cells,
+          tempoBpm: 120,
+          meter: meter == LoopMeter.threeFour
+              ? LoopMeter.sixEight
+              : LoopMeter.threeFour,
+        ),
+      );
+      expect(editor.canLoadSharedMelody, isFalse);
+      editor.loadSharedMelody();
+      expect(editor.columnCount, before);
+      MelodyBridge.instance.publish(tune);
+      expect(editor.canLoadSharedMelody, isTrue);
+      editor.loadSharedMelody();
+      await tester.pump();
+      expect(editor.columnCount, greaterThan(before));
+    });
+  }
 
   testWidgets('shares the tab melody out and loads a shared tune in as frets',
       (tester) async {
@@ -367,7 +408,9 @@ void main() {
     expect(find.text(l10n.tabOpenWorkshop), findsOneWidget);
     expect(find.text(l10n.tabClear), findsOneWidget);
 
-    await tester.tap(find.text(l10n.inspectMode));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, l10n.inspectMode),
+    );
     await tester.pump();
     expect(_tab(tester).inspectMode, isTrue);
   });
@@ -382,25 +425,33 @@ void main() {
 
     await tester.tap(find.byTooltip(l10n.tabMenu));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Loop'));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Loop'),
+    );
     await tester.pump();
     expect(_tab(tester).debugLoop, isTrue);
 
     await tester.tap(find.byTooltip(l10n.tabMenu));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Loop bar'));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Loop bar'),
+    );
     await tester.pump();
     expect(_tab(tester).debugLoopBar, isTrue);
 
     await tester.tap(find.byTooltip(l10n.tabMenu));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Metronome'));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Metronome'),
+    );
     await tester.pump();
     expect(_tab(tester).debugMetronome, isTrue);
 
     await tester.tap(find.byTooltip(l10n.tabMenu));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Speed trainer'));
+    await tester.tap(
+      find.widgetWithText(CheckedPopupMenuItem<String>, 'Speed trainer'),
+    );
     await tester.pump();
     expect(_tab(tester).debugSpeedTrainer, isTrue);
   });
@@ -682,6 +733,64 @@ void main() {
     expect(svc.songs, hasLength(1));
     expect(svc.songs.single.title, 'My Riff');
     expect(svc.songs.single.musicXml, contains('<score-partwise'));
+  });
+
+  testWidgets('a MusicXML tab edit preserves its string and fret on reimport',
+      (tester) async {
+    const xml = '''
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Guitar</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><clef><sign>TAB</sign><line>5</line></clef></attributes>
+      <note>
+        <pitch><step>E</step><octave>4</octave></pitch>
+        <duration>4</duration><type>whole</type>
+        <notations><technical><string>2</string><fret>5</fret></technical></notations>
+      </note>
+    </measure>
+  </part>
+</score-partwise>
+''';
+    final songs = UserSongsService();
+    await pumpGame(
+      tester,
+      const TabWorkshopScreen(),
+      extraProviders: [
+        ChangeNotifierProvider<UserSongsService>.value(value: songs),
+      ],
+    );
+    final tab = _tab(tester);
+    await tab.openScoreFile(
+      pickedName: 'guitar.musicxml',
+      pickedBytes: utf8.encode(xml),
+    );
+    await tester.pumpAndSettle();
+    expect(tab.sourceName, 'guitar.musicxml');
+    expect(tab.fretAt(0, 1), 5);
+    expect(tab.fretAt(0, 0), isNull);
+
+    tab.selectCell(0, 1);
+    tab.enterFret(7);
+    await tester.pumpAndSettle();
+    tab.saveToSongBook('Edited tab');
+    final exported = songs.songs.single.musicXml;
+    final note = scoreFromMusicXml(exported)
+        .measures
+        .first
+        .elements
+        .whereType<NoteElement>()
+        .single;
+    expect(note.pitches.single.midiNumber, 66);
+
+    await tab.openScoreFile(
+      pickedName: 'edited.musicxml',
+      pickedBytes: utf8.encode(exported),
+    );
+    await tester.pumpAndSettle();
+    expect(tab.sourceName, 'edited.musicxml');
+    expect(tab.fretAt(0, 1), 7);
+    expect(tab.fretAt(0, 0), isNull);
   });
 
   testWidgets('tracks: add, switch, edit independently, remove',

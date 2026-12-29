@@ -35,10 +35,38 @@ void main() {
     test('a loop restarts without the count-in', () {
       final p = WorkshopPlayhead()
         ..start(schedule, endSeconds: 3, countInSeconds: 2, loop: true);
-      expect(p.step(5).action, PlayheadAction.restartLoop);
+      p.step(4.5);
+      expect(p.sounding, {'c'});
+      expect(p.step(5), (action: PlayheadAction.restartLoop, changed: true));
+      expect(p.sounding, {'a'});
       // The next cycle's clock starts at music zero.
       p.step(0.2);
       expect(p.sounding, {'a'});
+    });
+
+    test('staff order, overlapping repeats, delayed ticks and rewinds', () {
+      const byStaff = [
+        (id: 'same', start: 0.3, end: 0.6),
+        (id: 'skip', start: 0.6, end: 0.7),
+        (id: 'late', start: 1.0, end: 1.2),
+        (id: 'same', start: 0.0, end: 0.5),
+        (id: 'bass', start: 0.0, end: 1.0),
+      ];
+      final p = WorkshopPlayhead()
+        ..start(byStaff, endSeconds: 1.5, countInSeconds: 0.25);
+      for (final elapsed in [0.1, 0.25, 0.58, 0.75, 1.25, 0.45, 0.1, 1.49]) {
+        final t = elapsed - 0.25;
+        final expected = {
+          for (final event in byStaff)
+            if (event.start <= t && t < event.end) event.id,
+        };
+        final previous = p.sounding;
+        final sameIds = expected.length == previous.length &&
+            previous.containsAll(expected);
+        expect(p.step(elapsed).changed, !sameIds);
+        expect(p.sounding, expected);
+        if (sameIds) expect(p.sounding, same(previous));
+      }
     });
 
     test('stop clears the loop and the sounding set', () {
@@ -48,6 +76,8 @@ void main() {
         ..stop();
       expect(p.sounding, isEmpty);
       expect(p.looping, isFalse);
+      expect(p.step(0.2).action, PlayheadAction.stop);
+      expect(p.sounding, isEmpty);
     });
   });
 

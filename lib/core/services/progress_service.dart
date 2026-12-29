@@ -1,26 +1,29 @@
 // lib/core/services/progress_service.dart
 //
-// Per-game progression, persisted in SharedPreferences: best stars, best
+// Per-game progression, persisted per learner: best stars, best
 // score, play count. Drives the stars shown on game tiles and the
 // star-based difficulty scaling inside games (docs/PLAN.md).
 
 import 'dart:convert';
 
+import 'package:comet_beat/core/audio/play_along_take.dart';
 import 'package:comet_beat/core/services/learner_scope.dart';
+import 'package:comet_beat/core/storage/learner_data.dart';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 class GameProgress {
   final int bestStars; // 0..3
   final int bestScore;
   final int plays;
   final int bestTimeMs; // fastest completion, 0 = never timed
+  final PlayAlongTake? lastTake;
 
   const GameProgress({
     this.bestStars = 0,
     this.bestScore = 0,
     this.plays = 0,
     this.bestTimeMs = 0,
+    this.lastTake,
   });
 
   Map<String, dynamic> toJson() => {
@@ -28,6 +31,9 @@ class GameProgress {
         'score': bestScore,
         'plays': plays,
         'time': bestTimeMs,
+        if (lastTake != null &&
+            lastTake!.notes.length <= PlayAlongTake.maxSavedNotes)
+          'lastTake': lastTake!.toJson(),
       };
 
   factory GameProgress.fromJson(Map<String, dynamic> json) => GameProgress(
@@ -35,6 +41,7 @@ class GameProgress {
         bestScore: (json['score'] as int?) ?? 0,
         plays: (json['plays'] as int?) ?? 0,
         bestTimeMs: (json['time'] as int?) ?? 0,
+        lastTake: PlayAlongTake.tryRead(json['lastTake']),
       );
 }
 
@@ -52,8 +59,6 @@ class ProgressService with ChangeNotifier {
   /// Days on which at least one game was finished, as `YYYY-MM-DD` keys.
   Set<String> _practiceDays = {};
 
-  Future<void> _lastSave = Future<void>.value();
-
   // The most recently recorded timed run, for the result screen.
   int _lastElapsedMs = 0;
   int _lastBestMs = 0;
@@ -68,24 +73,42 @@ class ProgressService with ChangeNotifier {
   /// Whether the run just finished set a new personal best.
   bool get lastWasBest => _lastWasBest;
 
+  // Never save an empty fallback over a learner whose data failed to load.
+  String? _loadedScope = learnerKey('');
+
   Future<void> load() async {
+    final scope = learnerKey('');
+    _loadedScope = null;
+    _byGame = {};
+    _practiceDays = {};
+    _lastElapsedMs = _lastBestMs = 0;
+    _lastWasBest = false;
     try {
-      final prefs = await SharedPreferences.getInstance();
       // Start from empty every time: a load also runs on a learner switch, and
       // a learner with nothing stored must not inherit the previous one's.
-      final jsonString = prefs.getString(learnerKey(_storageKey));
+      final (jsonString, days) = await LearnerData.ordered(
+        () async => (
+          await LearnerData.read('$scope$_storageKey'),
+          await LearnerData.read('$scope$_daysKey'),
+        ),
+      );
+      if (scope != learnerKey('')) return;
       final jsonMap = jsonString == null
           ? const <String, dynamic>{}
           : json.decode(jsonString) as Map<String, dynamic>;
-      _byGame = jsonMap.map(
-        (key, value) => MapEntry(
-          key,
-          GameProgress.fromJson(value as Map<String, dynamic>),
-        ),
-      );
+      for (final entry in jsonMap.entries) {
+        try {
+          _byGame[entry.key] =
+              GameProgress.fromJson(entry.value as Map<String, dynamic>);
+        } on TypeError {
+          if (kDebugMode) debugPrint('[PROGRESS] invalid game: ${entry.key}');
+        }
+      }
       _practiceDays =
-          (prefs.getStringList(learnerKey(_daysKey)) ?? const []).toSet();
+          days == null ? {} : (jsonDecode(days) as List).cast<String>().toSet();
+      _loadedScope = scope;
     } catch (e) {
+      if (scope != learnerKey('')) return;
       if (kDebugMode) debugPrint('[PROGRESS] load failed: $e');
       _byGame = {};
       _practiceDays = {};
@@ -94,6 +117,7 @@ class ProgressService with ChangeNotifier {
   }
 
   Future<void> _save() async {
+    if (_loadedScope != learnerKey('')) return;
     try {
       // Snapshot keys AND data before the first await: a learner switch
       // landing in that gap must not send one learner's stars to the other.
@@ -102,17 +126,7 @@ class ProgressService with ChangeNotifier {
       final encoded =
           json.encode(_byGame.map((key, v) => MapEntry(key, v.toJson())));
       final days = _practiceDays.toList();
-      // Chained, so writes land in call order (see UserSongsService._save).
-      _lastSave = _lastSave.then((_) async {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(storageKey, encoded);
-        await prefs.setStringList(daysKey, days);
-      }).catchError((Object e) {
-        // Caught on the chain itself, so one failed write cannot stall every
-        // later one.
-        if (kDebugMode) debugPrint('[PROGRESS] save failed: $e');
-      });
-      await _lastSave;
+      await LearnerData.save({storageKey: encoded, daysKey: jsonEncode(days)});
     } catch (e) {
       if (kDebugMode) debugPrint('[PROGRESS] save failed: $e');
     }
@@ -130,6 +144,7 @@ class ProgressService with ChangeNotifier {
     required int score,
     required int stars,
     int? elapsedMs,
+    PlayAlongTake? take,
   }) {
     final old = _byGame[gameId] ?? const GameProgress();
     final timed = elapsedMs != null && elapsedMs > 0;
@@ -140,6 +155,7 @@ class ProgressService with ChangeNotifier {
       bestScore: score > old.bestScore ? score : old.bestScore,
       plays: old.plays + 1,
       bestTimeMs: newBest,
+      lastTake: take ?? old.lastTake,
     );
     if (timed) {
       _lastElapsedMs = elapsedMs;
@@ -147,8 +163,8 @@ class ProgressService with ChangeNotifier {
       _lastWasBest = isBest;
     }
     _practiceDays.add(_dayKey(_now()));
-    notifyListeners();
     _save();
+    notifyListeners();
   }
 
   /// Whether a game was finished on [day].

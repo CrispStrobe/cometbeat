@@ -279,12 +279,13 @@ void main() {
       // Both come off a single arrangeTab run; two runs could describe two
       // different frettings and nothing downstream would notice.
       final score = chords([fBarre]);
-      final barres = guitarBarresForScore(score, Tuning.standardGuitar);
-      final fingers = fingerGuitarScore(score, Tuning.standardGuitar);
+      final (:digits, :barres) = guitarMarkings(score, Tuning.standardGuitar);
+      expect(barres, guitarBarresForScore(score, Tuning.standardGuitar));
+      expect(digits, fingerGuitarScore(score, Tuning.standardGuitar));
       expect(barres, isNotEmpty);
       for (final id in barres.keys) {
         expect(
-          fingers[id],
+          digits[id],
           contains(1),
           reason: 'a barred chord must have an index finger in its digits',
         );

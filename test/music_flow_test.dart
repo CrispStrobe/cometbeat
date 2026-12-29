@@ -6,6 +6,8 @@
 import 'dart:convert';
 
 import 'package:comet_beat/core/audio/daw_sources.dart' show ScoreSource;
+import 'package:comet_beat/core/licensing/license_obligations.dart'
+    show LicensedWork, ScoreCredits;
 import 'package:comet_beat/core/services/daw_service.dart';
 import 'package:comet_beat/features/games/composition/advanced_tracker_screen.dart';
 import 'package:comet_beat/features/games/composition/tab_workshop_screen.dart';
@@ -142,7 +144,7 @@ void main() {
         MaterialPageRoute<void>(
           builder: (_) => TabWorkshopScreen(
             initialParts: _score(1),
-            onReturnToDaw: (mp) => returned = mp,
+            onReturnToDaw: (mp, credits) => returned = mp,
           ),
         ),
       ),
@@ -161,13 +163,19 @@ void main() {
   testWidgets('Workshop onReturnToDaw sends the edit back and pops (in place)',
       (tester) async {
     MultiPartScore? returned;
+    const source = LicensedWork(title: 'Example', license: 'CC BY 4.0');
+    List<LicensedWork>? returnedCredits;
     await _host(
       tester,
       (ctx) => Navigator.of(ctx).push(
         MaterialPageRoute<void>(
           builder: (_) => CompositionWorkshopScreen(
             initialScore: _score(1),
-            onReturnToDaw: (mp) => returned = mp,
+            initialCredits: ScoreCredits.shared(const [source]),
+            onReturnToDaw: (mp, credits) {
+              returned = mp;
+              returnedCredits = credits.all;
+            },
           ),
         ),
       ),
@@ -181,6 +189,7 @@ void main() {
     _ws(tester).sendToDaw();
     await tester.pumpAndSettle();
     expect(returned, isNotNull);
+    expect(returnedCredits, [source]);
     expect(find.byType(CompositionWorkshopScreen), findsNothing);
   });
 
@@ -197,7 +206,8 @@ void main() {
       (ctx) => openScoreInTab(
         ctx,
         daw.clipScore(0, 0)!,
-        onReturn: (edited) => daw.replaceScoreClipSource(source, edited),
+        onReturn: (edited, credits) =>
+            daw.replaceScoreClipSource(source, edited, credits: credits),
       ),
       extraProviders: [
         ChangeNotifierProvider<DawService>.value(value: daw),

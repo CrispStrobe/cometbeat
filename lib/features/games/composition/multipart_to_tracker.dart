@@ -1,13 +1,15 @@
 // lib/features/games/composition/multipart_to_tracker.dart
 //
 // One place that turns a MultiPartScore into a TrackerSong — one chromatic
-// tracker channel per part. Shared by the Advanced Tracker's score import and
-// by any "open in Tracker" interconnection (e.g. Loop Mixer groove → Tracker),
-// so the conversion lives once, not copy-pasted per caller.
+// tracker channel per part. Loop Studio sends its grid directly through
+// groove_to_tracker.dart to preserve chords, rests and velocity.
 
+import 'package:comet_beat/core/audio/loop_timing.dart' show LoopMeter;
 import 'package:comet_beat/core/audio/synth.dart' show Instrument;
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 import 'package:comet_beat/core/audio/tracker_song.dart';
+import 'package:comet_beat/core/interop/annotation_codecs.dart'
+    show meterFromTimeSignature;
 import 'package:comet_beat/core/interop/tracker_song_flatten.dart';
 import 'package:comet_beat/features/games/composition/tracker_notation.dart'
     show scoreToChannels, trackerToScoreParts;
@@ -65,7 +67,7 @@ int _stepsNeeded(Score score, TrackerTiming timing) {
 /// 64-row pattern, which silently truncated anything longer: "London Bridge"
 /// arrived as its first thirteen notes and the rest was simply gone, with no
 /// error and nothing in the conversion report to say so. Now the parts are
-/// rendered at full length and split across as many 64-row patterns as they
+/// rendered at full length and split across as many whole-bar patterns as they
 /// need, which is also the shape a module importer produces — so the inverse
 /// [multiPartScoreFromTrackerSong], which concatenates patterns in order,
 /// reads the whole song back.
@@ -73,17 +75,22 @@ TrackerSong trackerSongFromMultiPart(
   MultiPartScore mp, {
   List<Instrument?>? voices,
 }) {
-  const timing = TrackerTiming(rows: kImportPatternRows);
-
+  if (mp.parts.isEmpty) return TrackerSong();
+  final meter = meterFromTimeSignature(mp.parts.first.timeSignature) ??
+      LoopMeter.fourFour;
+  // Keep the 64-row ceiling, ending each pattern on a complete bar.
+  final grid = TrackerTiming(meter: meter);
+  final patternRows = kImportPatternRows ~/ grid.rowsPerBar * grid.rowsPerBar;
+  final timing = grid.copyWith(rows: patternRows);
   // Long enough for the longest part, and never shorter than one pattern.
   var total = 0;
   for (final part in mp.parts) {
     final steps = _stepsNeeded(part, timing);
     if (steps > total) total = steps;
   }
-  if (total < kImportPatternRows) total = kImportPatternRows;
-  final patternCount = (total + kImportPatternRows - 1) ~/ kImportPatternRows;
-  final fullRows = patternCount * kImportPatternRows;
+  if (total < patternRows) total = patternRows;
+  final patternCount = (total + patternRows - 1) ~/ patternRows;
+  final fullRows = patternCount * patternRows;
   final fullTiming = timing.copyWith(rows: fullRows);
 
   // Render each part across the WHOLE length first, then slice: a note's row is
@@ -111,14 +118,14 @@ TrackerSong trackerSongFromMultiPart(
 
   final patterns = <TrackerPattern>[];
   for (var p = 0; p < patternCount; p++) {
-    final start = p * kImportPatternRows;
+    final start = p * patternRows;
     patterns.add(
       TrackerPattern(
         name: p.toString().padLeft(2, '0'),
         cells: [
           for (final col in full)
             List<TrackerCell>.of(
-              col.sublist(start, start + kImportPatternRows),
+              col.sublist(start, start + patternRows),
             ),
         ],
       ),
@@ -132,7 +139,7 @@ TrackerSong trackerSongFromMultiPart(
       TrackerChannel(
         id: 'part${p + 1}',
         instrument: _voiceFor(voices, p),
-        rows: kImportPatternRows,
+        rows: patternRows,
         cells: patterns.first.cells[p],
       ),
   ];

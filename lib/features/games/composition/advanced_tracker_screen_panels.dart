@@ -11,39 +11,7 @@
 part of 'advanced_tracker_screen.dart';
 
 extension _AdvancedTrackerPanels on _AdvancedTrackerScreenState {
-  /// The classic block-editing menu (touch-friendly; the same ops have keyboard
-  /// shortcuts on desktop — see the ⓘ legend). Mark begin/drag-select, select
-  /// track/pattern, copy/cut/paste/paste-mix, transpose, clear, unmark.
-  PopupMenuItem<String> _menuRow(
-    String value,
-    IconData icon,
-    String label, {
-    bool enabled = true,
-  }) =>
-      PopupMenuItem<String>(
-        value: value,
-        enabled: enabled,
-        child: Row(
-          children: [
-            Icon(icon, size: 20),
-            const SizedBox(width: 12),
-            // Expanded, not a bare Text: an unconstrained label overflowed this
-            // popup by up to 368px (measured), which throws during layout and
-            // clips the wording. German labels are the worst case — several are
-            // half again as long as the English.
-            Expanded(child: Text(label)),
-          ],
-        ),
-      );
-
-  PopupMenuItem<String> _menuSection(String label) => PopupMenuItem<String>(
-        enabled: false,
-        child: Text(
-          label,
-          style: Theme.of(context).textTheme.labelMedium,
-        ),
-      );
-
+  /// Block operations also have keyboard shortcuts.
   Widget _blockMenu(AppLocalizations l10n) => PopupMenuButton<String>(
         icon: Icon(
           _marking || _cursor.hasSelection
@@ -153,8 +121,6 @@ extension _AdvancedTrackerPanels on _AdvancedTrackerScreenState {
         ],
       );
 
-  /// The classic transport row: Play/Pause · Back · Stop · Forward · Play-song ·
-  /// Loop + a position readout — all inline (no floating button over the grid).
   /// The master oscilloscope strip — the current pattern's mixed waveform with a
   /// red playhead sweeping across it during playback.
   Widget _scopeStrip(BuildContext context) {
@@ -187,16 +153,16 @@ extension _AdvancedTrackerPanels on _AdvancedTrackerScreenState {
   /// The single top command bar: transport + song tempo/length + pattern +
   /// settings, consolidating what used to be three separate rows (toolbar,
   /// arrangement, transport). Overflow scrolls horizontally on narrow screens.
-  Widget _commandBar(AppLocalizations l10n) {
+  Widget _commandBar(AppLocalizations l10n, {required bool compact}) {
     final scheme = Theme.of(context).colorScheme;
-    final playing = _clock.isRunning && !_paused;
+    final playing = _playback.running && !_paused;
     Widget sep() => Container(
           width: 1,
           height: 22,
           margin: const EdgeInsets.symmetric(horizontal: 4),
           color: scheme.outlineVariant,
         );
-    // Play/Stop stay pinned left and Pattern/Settings pinned right, so the
+    // Play/Stop/Record stay pinned left and Pattern/Settings pinned right, so the
     // primary controls are always reachable; the rest scrolls in the middle.
     return Container(
       color: scheme.surfaceContainer,
@@ -211,7 +177,13 @@ extension _AdvancedTrackerPanels on _AdvancedTrackerScreenState {
           IconButton(
             icon: const Icon(Icons.stop),
             tooltip: l10n.trackerStop,
-            onPressed: _clock.isRunning || _paused ? _stop : null,
+            onPressed: _playback.running || _paused ? _stop : null,
+          ),
+          IconButton(
+            icon: const Icon(Icons.fiber_manual_record),
+            color: _recording ? scheme.error : null,
+            tooltip: l10n.trackerRecordLive,
+            onPressed: () => _setRecording(!_recording),
           ),
           Expanded(
             child: SingleChildScrollView(
@@ -220,16 +192,15 @@ extension _AdvancedTrackerPanels on _AdvancedTrackerScreenState {
                 children: [
                   sep(),
                   IconButton(
-                    icon: const Icon(Icons.fiber_manual_record),
-                    color: _recording ? scheme.error : null,
-                    tooltip: l10n.trackerRecordLive,
-                    onPressed: () => _setRecording(!_recording),
-                  ),
-                  IconButton(
                     key: const ValueKey('tracker-pads'),
                     icon: const Icon(Icons.grid_view),
                     tooltip: l10n.trackerPads,
                     onPressed: _showPads,
+                  ),
+                  MidiInputButton(
+                    key: const ValueKey('tracker-midi-input'),
+                    backendFactory: widget.midiControllerFactory,
+                    onMessage: _onMidi,
                   ),
                   IconButton(
                     icon: const Icon(Icons.playlist_play),
@@ -336,12 +307,26 @@ extension _AdvancedTrackerPanels on _AdvancedTrackerScreenState {
             ),
           ),
           // Pattern / song arrangement → sheet (pinned right).
-          ActionChip(
-            avatar: const Icon(Icons.view_agenda_outlined, size: 16),
-            label: Text('${_song.current.name} ▾'),
-            tooltip: l10n.trackerPattern,
-            onPressed: () => _showArrangementSheet(l10n),
-          ),
+          if (compact)
+            IconButton(
+              icon: const Icon(Icons.view_agenda_outlined),
+              tooltip: l10n.trackerPattern,
+              onPressed: () => _showArrangementSheet(l10n),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 148),
+              child: ActionChip(
+                avatar: const Icon(Icons.view_agenda_outlined, size: 16),
+                label: Text(
+                  '${_song.current.name} ▾',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                tooltip: l10n.trackerPattern,
+                onPressed: () => _showArrangementSheet(l10n),
+              ),
+            ),
           const SizedBox(width: 4),
           // Everything else → settings sheet (pinned right).
           IconButton(
@@ -403,34 +388,35 @@ extension _AdvancedTrackerPanels on _AdvancedTrackerScreenState {
                     ),
                     const SizedBox(height: 12),
                     // Groove.
-                    dropRow(
-                      l10n.trackerSwing,
-                      Icons.waves,
-                      DropdownButton<double>(
-                        value: _kSwingOptions.contains(_song.timing.swing)
-                            ? _song.timing.swing
-                            : null,
-                        hint: Text('${(_song.timing.swing * 100).round()}%'),
-                        items: [
-                          for (final s in _kSwingOptions)
-                            DropdownMenuItem(
-                              value: s,
-                              child: Text(
-                                s == 0
-                                    ? l10n.trackerSwingOff
-                                    : '${(s * 100).round()}%',
+                    if (_song.timing.meter.stepsPerPulse == 2)
+                      dropRow(
+                        l10n.trackerSwing,
+                        Icons.waves,
+                        DropdownButton<double>(
+                          value: _kSwingOptions.contains(_song.timing.swing)
+                              ? _song.timing.swing
+                              : null,
+                          hint: Text('${(_song.timing.swing * 100).round()}%'),
+                          items: [
+                            for (final s in _kSwingOptions)
+                              DropdownMenuItem(
+                                value: s,
+                                child: Text(
+                                  s == 0
+                                      ? l10n.trackerSwingOff
+                                      : '${(s * 100).round()}%',
+                                ),
                               ),
-                            ),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) {
-                            _rebuild(() => _song.setSwing(v));
-                            _syncPlayback();
-                            setSheet(() {});
-                          }
-                        },
+                          ],
+                          onChanged: (v) {
+                            if (v != null) {
+                              _rebuild(() => _song.setSwing(v));
+                              _syncPlayback();
+                              setSheet(() {});
+                            }
+                          },
+                        ),
                       ),
-                    ),
                     const SizedBox(height: 4),
                     dropRow(
                       l10n.trackerEditStep,
@@ -898,7 +884,7 @@ extension _AdvancedTrackerPanels on _AdvancedTrackerScreenState {
 
   Widget _grid(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final stepsPerBeat = _song.timing.stepsPerBeat;
+    final meter = _displayMeter;
     final gridWidth = _rowNumWidth + _song.channelCount * _cellWidth;
 
     final grid = ColoredBox(
@@ -920,7 +906,7 @@ extension _AdvancedTrackerPanels on _AdvancedTrackerScreenState {
                       itemExtent: _rowHeight,
                       itemCount: _song.rows,
                       itemBuilder: (context, row) =>
-                          _rowWidget(row, activeRow, stepsPerBeat, scheme),
+                          _rowWidget(row, activeRow, meter, scheme),
                     ),
                   ),
                 ),
@@ -939,35 +925,37 @@ extension _AdvancedTrackerPanels on _AdvancedTrackerScreenState {
             }
           : null,
       child: DragTarget<MusicDragPayload>(
-        onWillAcceptWithDetails: (d) => _dropDecision(d.data).canDrop,
+        onWillAcceptWithDetails: (d) => _dropPlan(d.data) != null,
         onAcceptWithDetails: (d) => unawaited(_dropHere(d.data)),
         builder: (context, candidate, rejected) => Stack(
           children: [
             grid,
             if (_inspect && _hoverInfo != null)
               Positioned(top: 8, right: 8, child: _hoverInspectCard()),
-            if (candidate.isNotEmpty && candidate.first != null)
-              Positioned(
-                left: 12,
-                top: 8,
-                child: Material(
-                  color: scheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(6),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    // Say what a release would do, while the finger is down.
-                    child: Text(
-                      dropSummary(_dropDecision(candidate.first!)),
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            color: scheme.onPrimaryContainer,
-                          ),
+            if (candidate.firstOrNull case final payload?)
+              if (_dropPlan(payload) case final plan?)
+                Positioned(
+                  left: 12,
+                  top: 8,
+                  child: Material(
+                    color: scheme.primaryContainer,
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      // Say what a release would do, while the finger is down.
+                      child: Text(
+                        musicDropSummary(context, plan.decision, plan.warnings),
+                        style:
+                            Theme.of(context).textTheme.labelMedium?.copyWith(
+                                  color: scheme.onPrimaryContainer,
+                                ),
+                      ),
                     ),
                   ),
                 ),
-              ),
           ],
         ),
       ),

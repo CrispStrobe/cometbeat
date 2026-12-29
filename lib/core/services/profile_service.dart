@@ -11,6 +11,12 @@
 import 'dart:convert';
 
 import 'package:comet_beat/core/services/learner_scope.dart';
+import 'package:comet_beat/core/services/progress_service.dart';
+import 'package:comet_beat/core/services/project_store.dart';
+import 'package:comet_beat/core/services/sri_service.dart';
+import 'package:comet_beat/core/storage/learner_data.dart';
+import 'package:comet_beat/core/storage/tutorial_history.dart';
+import 'package:comet_beat/features/games/songs/user_songs_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -48,14 +54,15 @@ class ProfileService with ChangeNotifier {
   static const _sriKey = 'sri_database';
   static const _progressKey = 'game_progress';
   static const _daysKey = 'practice_days';
-  static const _tutorialPrefix = 'tutorial_seen_';
   static const _songsKey = 'user_songs';
-  static const _projectsKey = 'projects_v1';
 
   List<LearnerProfile> _profiles = const [
     LearnerProfile(id: kDefaultLearnerId, name: ''),
   ];
   String _activeId = kDefaultLearnerId;
+  // A profile change includes several storage operations and store reloads.
+  // Serialize the entire change separately from the underlying I/O queue.
+  final _changes = StorageQueue();
   final List<Future<void> Function()> _reloaders = [];
 
   List<LearnerProfile> get profiles => List.unmodifiable(_profiles);
@@ -71,51 +78,54 @@ class ProfileService with ChangeNotifier {
   /// Reads the profile list and points the learner scope at the active one.
   /// Must complete BEFORE any per-learner store loads (main() awaits it).
   Future<void> load() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_profilesKey);
-      if (raw != null) {
-        final list = [
-          for (final e in json.decode(raw) as List<dynamic>)
-            if (LearnerProfile.fromJson(e) case final p?) p,
-        ];
-        if (list.isNotEmpty) _profiles = list;
+    final (raw, active) = await LearnerData.ordered(
+      () async => (
+        await LearnerData.read(_profilesKey),
+        await LearnerData.read(_activeKey),
+      ),
+    );
+    if (raw != null) {
+      final list = [
+        for (final e in json.decode(raw) as List<dynamic>)
+          LearnerProfile.fromJson(e) ??
+              (throw const FormatException('Invalid learner profile')),
+      ];
+      if (!list.any((p) => p.id == kDefaultLearnerId)) {
+        throw const FormatException('Missing default learner');
       }
-      final active = prefs.getString(_activeKey);
-      if (active != null && _profiles.any((p) => p.id == active)) {
-        _activeId = active;
-      }
-    } catch (e) {
-      if (kDebugMode) debugPrint('[PROFILE] load failed: $e');
+      _profiles = list;
+    }
+    if (active != null && _profiles.any((p) => p.id == active)) {
+      _activeId = active;
     }
     setLearnerScope(_activeId);
     notifyListeners();
   }
 
-  Future<void> _save() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _profilesKey,
-      json.encode([for (final p in _profiles) p.toJson()]),
-    );
-    await prefs.setString(_activeKey, _activeId);
+  Map<String, String> _metadata(List<LearnerProfile> list, String active) => {
+        _profilesKey: json.encode([for (final p in list) p.toJson()]),
+        _activeKey: active,
+      };
+
+  Future<void> _activate(String id, {List<LearnerProfile>? profiles}) async {
+    final list = profiles ?? _profiles;
+    await LearnerData.ordered(() => LearnerData.commit(_metadata(list, id)));
+    await _publish(list, id);
   }
 
-  Future<void> _activate(String id) async {
+  Future<void> _publish(List<LearnerProfile> list, String id) async {
+    _profiles = list;
     _activeId = id;
     setLearnerScope(id);
-    for (final reload in _reloaders) {
-      await reload();
-    }
+    await Future.wait([for (final reload in _reloaders) reload()]);
     notifyListeners();
-    await _save();
   }
 
   /// Makes [id] the active learner and reloads their data.
-  Future<void> switchTo(String id) async {
-    if (id == _activeId || !_profiles.any((p) => p.id == id)) return;
-    await _activate(id);
-  }
+  Future<void> switchTo(String id) => _changes.run(() async {
+        if (id == _activeId || !_profiles.any((p) => p.id == id)) return;
+        await _activate(id);
+      });
 
   String _newId() {
     var n = DateTime.now().microsecondsSinceEpoch;
@@ -127,136 +137,159 @@ class ProfileService with ChangeNotifier {
 
   /// Adds a learner called [name], starting from nothing, and switches to
   /// them.
-  Future<LearnerProfile> add(String name) async {
-    final profile = LearnerProfile(id: _newId(), name: name.trim());
-    _profiles = [..._profiles, profile];
-    await _activate(profile.id);
-    return profile;
-  }
+  Future<LearnerProfile> add(String name) => _changes.run(() async {
+        final profile = LearnerProfile(id: _newId(), name: name.trim());
+        await _activate(profile.id, profiles: [..._profiles, profile]);
+        return profile;
+      });
 
-  Future<void> rename(String id, String name) async {
-    _profiles = [
-      for (final p in _profiles)
-        p.id == id ? LearnerProfile(id: id, name: name.trim()) : p,
-    ];
-    notifyListeners();
-    await _save();
-  }
+  Future<void> rename(String id, String name) => _changes.run(() async {
+        final updated = [
+          for (final p in _profiles)
+            p.id == id ? LearnerProfile(id: id, name: name.trim()) : p,
+        ];
+        await LearnerData.ordered(
+          () => LearnerData.commit(_metadata(updated, _activeId)),
+        );
+        _profiles = updated;
+        notifyListeners();
+      });
 
   /// Whether [id] may be deleted: the built-in first profile cannot be (it
   /// owns the un-prefixed keys), and there is always at least one learner.
-  bool canDelete(String id) => id != kDefaultLearnerId && _profiles.length > 1;
+  bool canDelete(String id) =>
+      id != kDefaultLearnerId && _profiles.any((p) => p.id == id);
 
   /// Deletes learner [id] and everything stored for them.
-  Future<void> delete(String id) async {
-    if (!canDelete(id)) return;
-    if (id == _activeId) await _activate(kDefaultLearnerId);
-    _profiles = [
-      for (final p in _profiles)
-        if (p.id != id) p,
-    ];
-    final prefs = await SharedPreferences.getInstance();
-    final scope = learnerKeyFor(id, '');
-    for (final key in prefs.getKeys().toList()) {
-      if (key.startsWith(scope)) await prefs.remove(key);
-    }
-    notifyListeners();
-    await _save();
-  }
+  Future<void> delete(String id) => _changes.run(() async {
+        if (!canDelete(id)) return;
+        final remaining = _profiles.where((p) => p.id != id).toList();
+        final next = id == _activeId ? kDefaultLearnerId : _activeId;
+        await LearnerData.ordered(
+          () => LearnerData.delete(id, _metadata(remaining, next)),
+        );
+        if (next != _activeId) {
+          await _publish(remaining, next);
+        } else {
+          _profiles = remaining;
+          notifyListeners();
+        }
+      });
 
   /// The active learner's data as a backup document (pretty-printed JSON).
   /// [displayName] is recorded as the backup's name — pass the placeholder the
   /// UI shows when the profile has none of its own.
-  Future<String> exportActive({String? displayName}) async {
-    final prefs = await SharedPreferences.getInstance();
-    Object? decoded(String base) {
-      final raw = prefs.getString(learnerKey(base));
-      return raw == null ? null : json.decode(raw);
-    }
+  Future<String> exportActive({String? displayName}) {
+    final owner = active;
+    return LearnerData.ordered(() async {
+      LearnerData.checkSaved(owner.id);
+      final prefs = await SharedPreferences.getInstance();
+      final scope = learnerKeyFor(owner.id, '');
+      Future<Object?> decoded(String base) async {
+        final raw = await LearnerData.read('$scope$base');
+        return raw == null ? null : jsonDecode(raw);
+      }
 
-    final seenPrefix = learnerKey(_tutorialPrefix);
-    return const JsonEncoder.withIndent(' ').convert({
-      'format': backupFormat,
-      'version': backupVersion,
-      'name': active.name.isNotEmpty ? active.name : (displayName ?? ''),
-      'exported': DateTime.now().toUtc().toIso8601String(),
-      'data': {
-        'sri': decoded(_sriKey) ?? <String, dynamic>{},
-        'progress': decoded(_progressKey) ?? <String, dynamic>{},
-        'practiceDays':
-            prefs.getStringList(learnerKey(_daysKey)) ?? const <String>[],
-        // Optional on import: version-1 backups written before songs were
-        // per learner simply have none.
-        'songs': decoded(_songsKey),
-        // Saved studio projects; optional on import like songs.
-        'projects': decoded(_projectsKey),
-        'tutorialsSeen': [
-          for (final key in prefs.getKeys())
-            if (key.startsWith(seenPrefix) && (prefs.getBool(key) ?? false))
-              key.substring(seenPrefix.length),
-        ]..sort(),
-      },
+      return const JsonEncoder.withIndent(' ').convert({
+        'format': backupFormat,
+        'version': backupVersion,
+        'name': owner.name.isNotEmpty ? owner.name : (displayName ?? ''),
+        'exported': DateTime.now().toUtc().toIso8601String(),
+        'data': {
+          'sri': await decoded(_sriKey) ?? <String, dynamic>{},
+          'progress': await decoded(_progressKey) ?? <String, dynamic>{},
+          'practiceDays': await decoded(_daysKey) ?? const <String>[],
+          'songs': await decoded(_songsKey),
+          'projects': await ProjectStore(prefs).backup(scope),
+          'tutorialsSeen': (await TutorialHistory.read(scope)).toList()..sort(),
+        },
+      });
     });
   }
 
   /// Restores a backup [document] as a NEW learner and switches to them.
   /// Throws [FormatException] if it is not a backup this version can read;
   /// nothing is written in that case.
-  Future<LearnerProfile> importAsNew(String document) async {
-    final Object? root;
-    try {
-      root = json.decode(document);
-    } on FormatException {
-      throw const FormatException('not JSON');
-    }
-    if (root is! Map<String, dynamic> || root['format'] != backupFormat) {
-      throw const FormatException('not a CometBeat learner backup');
-    }
-    final version = root['version'];
-    if (version is! int || version > backupVersion) {
-      throw const FormatException('backup is from a newer version');
-    }
-    final data = root['data'];
-    if (data is! Map<String, dynamic>) {
-      throw const FormatException('backup has no data');
-    }
-    final sri = data['sri'];
-    final progress = data['progress'];
-    final days = data['practiceDays'];
-    final seen = data['tutorialsSeen'];
-    if (sri is! Map<String, dynamic> ||
-        progress is! Map<String, dynamic> ||
-        days is! List<dynamic> ||
-        seen is! List<dynamic> ||
-        sri.values.any((v) => v is! Map<String, dynamic>) ||
-        progress.values.any((v) => v is! Map<String, dynamic>)) {
-      throw const FormatException('backup data is malformed');
-    }
+  Future<LearnerProfile> importAsNew(String document) => _changes.run(() async {
+        final Object? root;
+        try {
+          root = json.decode(document);
+        } on FormatException {
+          throw const FormatException('not JSON');
+        }
+        if (root is! Map<String, dynamic> || root['format'] != backupFormat) {
+          throw const FormatException('not a CometBeat learner backup');
+        }
+        final version = root['version'];
+        if (version != backupVersion || version is! int) {
+          throw const FormatException('unsupported backup version');
+        }
+        final data = root['data'];
+        if (data is! Map<String, dynamic>) {
+          throw const FormatException('backup has no data');
+        }
+        final sri = data['sri'];
+        final progress = data['progress'];
+        final days = data['practiceDays'];
+        final seen = data['tutorialsSeen'];
+        if (sri is! Map<String, dynamic> ||
+            progress is! Map<String, dynamic> ||
+            days is! List<dynamic> ||
+            seen is! List<dynamic> ||
+            sri.values.any((v) => v is! Map<String, dynamic>) ||
+            progress.values.any((v) => v is! Map<String, dynamic>)) {
+          throw const FormatException('backup data is malformed');
+        }
 
-    // Validated: only now does anything get written.
-    final name = root['name'];
-    final profile = LearnerProfile(
-      id: _newId(),
-      name: name is String ? name.trim() : '',
-    );
-    final prefs = await SharedPreferences.getInstance();
-    String key(String base) => learnerKeyFor(profile.id, base);
-    await prefs.setString(key(_sriKey), json.encode(sri));
-    await prefs.setString(key(_progressKey), json.encode(progress));
-    await prefs.setStringList(key(_daysKey), days.whereType<String>().toList());
-    final songs = data['songs'];
-    if (songs is Map<String, dynamic>) {
-      await prefs.setString(key(_songsKey), json.encode(songs));
-    }
-    final projects = data['projects'];
-    if (projects is List) {
-      await prefs.setString(key(_projectsKey), json.encode(projects));
-    }
-    for (final gameId in seen.whereType<String>()) {
-      await prefs.setBool(key('$_tutorialPrefix$gameId'), true);
-    }
-    _profiles = [..._profiles, profile];
-    await _activate(profile.id);
-    return profile;
-  }
+        final songs = data['songs'];
+        final projects = data['projects'];
+        if (days.any((day) => day is! String) ||
+            seen.any((id) => id is! String) ||
+            (songs != null && songs is! Map<String, dynamic>) ||
+            (projects != null && projects is! List)) {
+          throw const FormatException('Invalid backup collections');
+        }
+        // Exercise the same decoders used by the stores before writing any keys.
+        try {
+          for (final item in progress.values) {
+            GameProgress.fromJson(item as Map<String, dynamic>);
+          }
+          for (final item in sri.values) {
+            SriItemData.fromJson(item as Map<String, dynamic>);
+          }
+          if (songs is Map<String, dynamic>) {
+            for (final row in songs['songs'] as List? ?? const []) {
+              ImportedSong.fromJson(row as Map<String, dynamic>);
+            }
+            for (final row in songs['sheets'] as List? ?? const []) {
+              ImportedChordSheet.fromJson(row as Map<String, dynamic>);
+            }
+            for (final row in songs['collections'] as List? ?? const []) {
+              SongCollection.fromJson(row as Map<String, dynamic>);
+            }
+          }
+        } on TypeError {
+          throw const FormatException('Malformed learner record');
+        }
+
+        final name = root['name'];
+        final profile = LearnerProfile(
+          id: _newId(),
+          name: name is String ? name.trim() : '',
+        );
+        String key(String base) => learnerKeyFor(profile.id, base);
+        final changes = {
+          ..._metadata([..._profiles, profile], profile.id),
+          key(TutorialHistory.key):
+              jsonEncode(seen.cast<String>().toSet().toList()..sort()),
+          key(_sriKey): jsonEncode(sri),
+          key(_progressKey): jsonEncode(progress),
+          key(_daysKey): jsonEncode(days),
+          if (songs != null) key(_songsKey): jsonEncode(songs),
+          if (projects is List) ...ProjectStore.restore(key(''), projects),
+        };
+        await LearnerData.ordered(() => LearnerData.commit(changes));
+        await _publish([..._profiles, profile], profile.id);
+        return profile;
+      });
 }

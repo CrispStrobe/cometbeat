@@ -338,7 +338,7 @@ void main() {
         for (var c = 0; c < 6; c++) [_n(55 + c), _e],
       ]);
       final abc = moduleToTextNotation(doc6, TextNotation.abc);
-      final voices = RegExp(r'^V:\d+ name=', multiLine: true).allMatches(abc);
+      final voices = RegExp(r'^V:\d+ .*name=', multiLine: true).allMatches(abc);
       expect(voices.length, 6);
       expect(soundingChannelCount(doc6), 6);
     });

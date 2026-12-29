@@ -25,7 +25,8 @@ const kStylePreviewSeed = 1;
 /// [kStylePreviewSeed], over the recipe's own progression. Synchronous and
 /// pure on purpose — it is what runs inside the isolate.
 Uint8List renderStylePreviewSync(String recipeId) {
-  final engine = LoopEngine()
+  final recipe = styleRecipeById(recipeId);
+  final engine = LoopEngine(meter: recipe?.meter ?? LoopMeter.fourFour)
     ..setRecipe(recipeId, kStylePreviewSeed)
     ..enabled.addAll(const ['drums', 'bass', 'chords', 'melody']);
   return engine.renderLoop();
@@ -63,6 +64,8 @@ String styleRecipeName(AppLocalizations l10n, String id) => switch (id) {
       'swing' => l10n.loopStyleNameSwing,
       'march' => l10n.loopStyleNameMarch,
       'kinderlied' => l10n.loopStyleNameKinderlied,
+      'waltz' => l10n.loopStyleNameWaltz,
+      'jig' => l10n.loopStyleNameJig,
       _ => id,
     };
 
@@ -94,6 +97,7 @@ IconData _genreIcon(StyleGenre g) => switch (g) {
 Future<void> showLoopStyleGallery(
   BuildContext context, {
   required String? currentRecipeId,
+  LoopMeter currentMeter = LoopMeter.fourFour,
   required ValueChanged<String> onPick,
   required VoidCallback onRoll,
   VoidCallback? onPreviewStart,
@@ -110,6 +114,7 @@ Future<void> showLoopStyleGallery(
         heightFactor: 0.85,
         child: LoopStyleGallery(
           currentRecipeId: currentRecipeId,
+          currentMeter: currentMeter,
           onPreviewStart: onPreviewStart,
           previewRender: previewRender ?? renderStylePreview,
           presets: presets,
@@ -141,6 +146,7 @@ class LoopStyleGallery extends StatefulWidget {
   const LoopStyleGallery({
     super.key,
     required this.currentRecipeId,
+    this.currentMeter = LoopMeter.fourFour,
     required this.onPick,
     required this.onRoll,
     this.onPreviewStart,
@@ -151,7 +157,7 @@ class LoopStyleGallery extends StatefulWidget {
   });
 
   /// The player's saved grooves ("my presets") — the SAME store as the
-  /// mixer's save slots: a slot is a `KU1.` token, which already carries the
+  /// mixer's save slots: a slot is a groove token, which already carries the
   /// style, seed, pins and every edit, so a preset needs no format of its own.
   final List<GrooveSlot> presets;
 
@@ -162,6 +168,7 @@ class LoopStyleGallery extends StatefulWidget {
   final VoidCallback? onSavePreset;
 
   final String? currentRecipeId;
+  final LoopMeter currentMeter;
   final ValueChanged<String> onPick;
   final VoidCallback onRoll;
 
@@ -219,10 +226,37 @@ class _LoopStyleGalleryState extends State<LoopStyleGallery> {
     await (_player ??= GaplessLoopPlayer()).playLoop(wav);
   }
 
-  void _pick(String id) {
-    _generation++;
-    _player?.stop();
-    widget.onPick(id);
+  Future<void> _pick(StyleRecipe recipe) async {
+    final gen = ++_generation;
+    await _player?.stop();
+    if (!mounted || gen != _generation) return;
+    setState(() {
+      _previewId = null;
+      _loading = false;
+    });
+    if (widget.currentMeter != recipe.meter) {
+      final l10n = AppLocalizations.of(context)!;
+      final start = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(l10n.loopStyleNewMeter(recipe.meter.signature)),
+          content: Text(l10n.loopStyleReplaceGrid),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(MaterialLocalizations.of(ctx).cancelButtonLabel),
+            ),
+            FilledButton(
+              key: const Key('loop-style-start'),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(l10n.loopStyleStart),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || start != true) return;
+    }
+    widget.onPick(recipe.id);
   }
 
   @override
@@ -363,7 +397,7 @@ class _LoopStyleGalleryState extends State<LoopStyleGallery> {
       color: selected ? scheme.primaryContainer : null,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => _pick(r.id),
+        onTap: () => _pick(r),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(10, 4, 4, 10),
           child: Column(
@@ -401,7 +435,7 @@ class _LoopStyleGalleryState extends State<LoopStyleGallery> {
                 ],
               ),
               Text(
-                '${l10n.loopStyleBpm(tempos)} · ${styleFeelName(l10n, r.feel)}',
+                '${r.meter.signature} · ${l10n.loopStyleBpm(tempos)} · ${styleFeelName(l10n, r.feel)}',
                 style: Theme.of(context).textTheme.bodySmall,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,

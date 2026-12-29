@@ -2,9 +2,7 @@
 // level (voice-independent) change, but _withInlineClefs used to walk voice-1
 // elements only, so one anchored in voice 2 was stored and never emitted. It now
 // collects from both voices (merged, onset-sorted) and loadScore recovers a
-// voice-2 anchor whose onset has no matching voice-1 boundary. This closes the
-// last voice-1-only harvest in buildScore. (A TIME change anchored on voice 2
-// remains out of scope — it drives reflow's bar capacity by id.)
+// voice-2 anchor whose onset has no matching voice-1 boundary.
 
 import 'package:comet_beat/features/workshop/model/score_document.dart';
 import 'package:crisp_notation/crisp_notation.dart';
@@ -31,6 +29,41 @@ const _half = NoteDuration(DurationBase.half);
 }
 
 void main() {
+  for (final voice in [0, 1]) {
+    test('a clef inside nested tuplets keeps its exact onset in voice $voice',
+        () {
+      final notes = [
+        for (var i = 0; i < 3; i++)
+          NoteElement.note(_p(Step.c), NoteDuration.eighth),
+        NoteElement.note(_p(Step.e), _quarter),
+      ];
+      final bar = Measure(
+        voice == 0 ? notes : const [RestElement(NoteDuration.whole)],
+        voice2: voice == 0 ? const [] : notes,
+        tuplets: [
+          TupletSpan(0, 3, actual: 5, normal: 4, voice: voice, hidden: true),
+          TupletSpan(0, 2, actual: 3, normal: 2, voice: voice),
+        ],
+        inlineClefs: [InlineClefChange(Fraction(1, 15), Clef.bass)],
+      );
+      final doc = ScoreDocument()
+        ..loadScore(Score(clef: Clef.treble, measures: [bar]))
+        ..setActiveVoice(voice);
+      final result = doc.buildScore().measures.single;
+      expect(result.inlineClefs.single.onset, Fraction(1, 15));
+      expect(result.tuplets, bar.tuplets);
+      expect(result.effectiveDurationAt(1, voice: voice), Fraction(1, 15));
+      doc.selectIndex(0);
+      doc.setDurationOfSelected(_quarter);
+      expect(
+        doc.buildScore().measures.single.inlineClefs.single.onset,
+        Fraction(2, 15),
+      );
+      doc.undo();
+      expect(doc.buildScore().measures.single.tuplets, bar.tuplets);
+    });
+  }
+
   test('a mid-bar clef anchored on a voice-2 note is emitted', () {
     final (d, v2) = _doc();
     d.setInlineClefAt(v2[1], Clef.bass); // onset 1/4

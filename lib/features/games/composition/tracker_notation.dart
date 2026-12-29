@@ -7,10 +7,11 @@
 // step resolution.
 //
 // Fidelity: a channel is monophonic, so this is near-lossless — held runs become
-// tied notes decomposed into standard values, split at 4/4 bar lines. The
+// tied notes decomposed into standard values, split at bar lines. The
 // reverse (Score → Tracker) is inherently partial (quantize + monophonic-per-
 // channel + scale-snap) and is a later slice.
 
+import 'package:comet_beat/core/audio/loop_timing.dart' show LoopMeter;
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 import 'package:comet_beat/shared/midi_pitch.dart';
 import 'package:comet_beat/shared/step_duration.dart';
@@ -30,7 +31,7 @@ export 'package:comet_beat/shared/step_duration.dart'
     show decomposeSteps, durationLadder, durationToSteps;
 
 /// Builds a single-voice [Score] from [channel]'s pattern. Held runs become
-/// tied notes; notes are decomposed into standard values and split at 4/4 bar
+/// tied notes; notes are decomposed into standard values and split at bar
 /// lines (with a tie across the line). An empty channel yields a single bar of
 /// rests.
 ///
@@ -46,7 +47,7 @@ Score trackerChannelToScore(
   Clef clef = Clef.treble,
 }) {
   final ladder = durationLadder(timing.stepsPerBeat);
-  final barSteps = timing.stepsPerBeat * 4; // 4/4
+  final barSteps = timing.rowsPerBar;
   final measures = <Measure>[];
   var current = <MusicElement>[];
   var posInBar = 0;
@@ -91,7 +92,13 @@ Score trackerChannelToScore(
   }
   if (current.isNotEmpty) closeBar();
 
-  return Score(clef: clef, measures: measures);
+  return Score(
+    clef: clef,
+    timeSignature: timing.meter == LoopMeter.fourFour
+        ? null
+        : TimeSignature(timing.meter.numerator, timing.meter.denominator),
+    measures: measures,
+  );
 }
 
 // ---------------------------------------------------------------------------

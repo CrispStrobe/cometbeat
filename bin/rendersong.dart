@@ -28,7 +28,7 @@
 // A multi-track MIDI + a SoundFont voices EACH part with its own General-MIDI
 // instrument (piano, bass, strings…) and the channel-10 track with a drum kit —
 // this is the default for MIDI + --sf2. Pass --preset N or --single for one
-// voice across the whole song. Other formats render through one voice.
+// voice across the whole song. Other scores use their part metadata when available.
 //
 // Inputs (by extension, or --from): abc · mid/midi · musicxml/xml · mxl ·
 //   mscx · mscz · mei · krn/kern · gp3 · gp4 · gp5 · gp/gpx · gpif.
@@ -56,6 +56,7 @@ import 'package:comet_beat/core/audio/sf2/soundfont_store.dart';
 import 'package:comet_beat/core/audio/sf2/vorbis_glint_ffi.dart';
 import 'package:comet_beat/core/audio/synth.dart' show Instrument, kSampleRate;
 import 'package:comet_beat/core/audio/tracker_engine.dart';
+import 'package:comet_beat/core/notation/music_file.dart';
 // The Flutter-free notation core (a dependency_override, re-exported via
 // crisp_notation) — import it directly to stay Flutter-free.
 // ignore: depend_on_referenced_packages
@@ -148,7 +149,8 @@ Future<void> main(List<String> args) async {
       ? '${Directory.systemTemp.path}/rendersong_${pid}_play.wav'
       : pos[1];
   if (bpm < 1) _fail('--bpm must be positive');
-  final fmt = from ?? _formatOf(inPath);
+  final fmt = (from ?? inPath.split('.').last).toLowerCase();
+  final midi = fmt == 'midi' || fmt == 'mid';
   final lower = outPath.toLowerCase();
   final isMp3 = lower.endsWith('.mp3');
   final isFlac = lower.endsWith('.flac');
@@ -161,10 +163,6 @@ Future<void> main(List<String> args) async {
   // changes, or a MultiPart format's per-part <midi-program> metadata. The
   // default when --sf2 is given; --preset N or --single forces one voice.
   final gmEligible = sf2 != null && !presetSet && !single;
-  const multiPartFormats = {
-    'abc', 'musicxml', 'mxl', 'mscx', 'mscz', 'mei', 'kern', //
-  };
-
   // Render to a stereo pair (event-accurate MIDI synth), per-part mono buffers
   // (notation GM → panned stereo), or one mono buffer.
   // Tempo: --bpm wins, else the score's / MIDI's own tempo, else 120.
@@ -173,7 +171,7 @@ Future<void> main(List<String> args) async {
   Float64List? mono;
   int effBpm;
 
-  if (gmEligible && fmt == 'midi' && !notation) {
+  if (gmEligible && midi && !notation) {
     // Event-accurate synth: exact timing, tempo map, CC7/10/11, sustain pedal,
     // per-channel program — the faithful MIDI path (--notation forces the old
     // quantized route). The file's tempo map is used, so --bpm is ignored here.
@@ -190,7 +188,7 @@ Future<void> main(List<String> args) async {
     );
     stderr.writeln('  event-accurate MIDI synth '
         '(exact timing · tempo map · CC · sustain pedal · CC91/93 sends)');
-  } else if (gmEligible && fmt == 'midi') {
+  } else if (gmEligible && midi) {
     final bytes = File(inPath).readAsBytesSync();
     effBpm = bpmExplicit(args) ? bpm : (midiTempoBpm(bytes) ?? 120);
     gmParts = _renderGmParts(
@@ -198,8 +196,8 @@ Future<void> main(List<String> args) async {
       _loadFont(sf2),
       _quarterMs(effBpm),
     );
-  } else if (gmEligible && multiPartFormats.contains(fmt)) {
-    final mp = _load(inPath, from) as MultiPartScore;
+  } else if (gmEligible) {
+    final mp = _load(inPath, fmt);
     effBpm = bpmExplicit(args) ? bpm : _tempoOfParts(mp.parts);
     gmParts = _renderGmParts(
       gmPartsFromMultiPart(mp),
@@ -207,8 +205,8 @@ Future<void> main(List<String> args) async {
       _quarterMs(effBpm),
     );
   } else {
-    final loaded = _load(inPath, from);
-    final parts = loaded is MultiPartScore ? loaded.parts : [loaded as Score];
+    final loaded = _load(inPath, fmt);
+    final parts = loaded.parts;
     effBpm = bpmExplicit(args) ? bpm : _tempoOfParts(parts);
     final qms = _quarterMs(effBpm);
     final TrackerInstrument voice;
@@ -225,9 +223,7 @@ Future<void> main(List<String> args) async {
     // from the command line — and identical, sample for sample, when there is
     // none.
     _reportScoreFx(parts);
-    mono = loaded is MultiPartScore
-        ? renderMultiPartWithScoreFx(loaded, voice, quarterMs: qms)
-        : renderScoreWithScoreFx(loaded as Score, voice, quarterMs: qms);
+    mono = renderMultiPartWithScoreFx(loaded, voice, quarterMs: qms);
   }
 
   // Mix down → soft-knee master → write. Stereo (panned) for a GM band of ≥2
@@ -311,86 +307,13 @@ int _tempoOfParts(List<Score> parts) {
   return 120;
 }
 
-// ── Input routing (mirrors crisp_notation_cli's _loadScore) ──────────────────
-
-/// Parse [path] to a [MultiPartScore] (preferred, all parts) or a [Score]
-/// (MIDI / GPIF, which flatten to one score).
-Object _load(String path, String? from) {
+MultiPartScore _load(String path, String format) {
   final file = File(path);
   if (!file.existsSync()) _fail('no such file: $path');
-  final fmt = from ?? _formatOf(path);
-  Uint8List bytes() => file.readAsBytesSync();
-  String text() => _readText(file);
-  switch (fmt) {
-    case 'abc':
-      return multiPartScoreFromAbc(text());
-    case 'musicxml':
-      return multiPartScoreFromMusicXml(text());
-    case 'mxl':
-      return multiPartScoreFromMusicXml(readMusicXmlFromMxl(bytes()));
-    case 'mscx':
-      return multiPartScoreFromMscx(text());
-    case 'mscz':
-      return multiPartScoreFromMscx(readMscxFromMscz(bytes()));
-    case 'mei':
-      return multiPartScoreFromMei(text());
-    case 'kern':
-      return multiPartScoreFromKern(text());
-    case 'midi':
-      return scoreFromMidi(bytes());
-    case 'gpif':
-      return scoreFromGpif(text());
-    case 'gp':
-      return scoreFromGpif(readGpifFromGp(bytes()));
-    case 'gpx':
-      return scoreFromGpif(readGpifFromGpx(bytes()));
-    case 'gp5':
-      return gp5ToScore(bytes());
-    case 'gp4':
-      return gp4ToScore(bytes());
-    case 'gp3':
-      return gp3ToScore(bytes());
-    default:
-      _fail('unknown input format for $path (use --from)');
+  if (!musicFileExtensions.contains(format)) {
+    _fail('unknown input format for $path (use --from)');
   }
-}
-
-String _formatOf(String path) {
-  final ext = path.contains('.') ? path.split('.').last.toLowerCase() : '';
-  switch (ext) {
-    case 'xml':
-    case 'musicxml':
-      return 'musicxml';
-    case 'mid':
-    case 'midi':
-      return 'midi';
-    case 'krn':
-    case 'kern':
-      return 'kern';
-    default:
-      return ext; // abc, mxl, mscx, mscz, mei, gp3/4/5, gp, gpx, gpif
-  }
-}
-
-/// Read a text score, honouring a UTF-16/UTF-8 BOM (MusicXML is often UTF-16 LE
-/// with a BOM, which `readAsStringSync` can't decode). Mirrors the crisp CLI.
-String _readText(File file) {
-  final b = file.readAsBytesSync();
-  if (b.length >= 2 && b[0] == 0xFF && b[1] == 0xFE) {
-    final u = <int>[];
-    for (var i = 2; i + 1 < b.length; i += 2) {
-      u.add(b[i] | (b[i + 1] << 8));
-    }
-    return String.fromCharCodes(u);
-  }
-  if (b.length >= 2 && b[0] == 0xFE && b[1] == 0xFF) {
-    final u = <int>[];
-    for (var i = 2; i + 1 < b.length; i += 2) {
-      u.add((b[i] << 8) | b[i + 1]);
-    }
-    return String.fromCharCodes(u);
-  }
-  return file.readAsStringSync(); // UTF-8 (BOM tolerated by the readers)
+  return decodeMusicFile('score.$format', file.readAsBytesSync());
 }
 
 // ── SoundFont voice ──────────────────────────────────────────────────────────

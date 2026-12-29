@@ -45,6 +45,7 @@ import 'package:comet_beat/core/audio/crisp_dsp/time_stretch.dart';
 import 'package:comet_beat/core/audio/crisp_dsp/voice_fx.dart';
 import 'package:comet_beat/core/audio/daw_sources.dart' show TrackerSource;
 import 'package:comet_beat/core/audio/fx/fx_spec.dart';
+import 'package:comet_beat/core/audio/loop_track_length.dart' show takeSteps;
 import 'package:comet_beat/core/audio/mod/module_convert.dart'
     show convertDocTo;
 import 'package:comet_beat/core/audio/mod/module_doc.dart' show ModuleFormat;
@@ -53,7 +54,7 @@ import 'package:comet_beat/core/audio/mod/module_export_report.dart'
 import 'package:comet_beat/core/audio/mod/module_flow_timeline.dart';
 import 'package:comet_beat/core/audio/pattern_record.dart';
 import 'package:comet_beat/core/audio/sample_pitch.dart';
-import 'package:comet_beat/core/audio/synth.dart' show Drum, wavBytes;
+import 'package:comet_beat/core/audio/synth.dart' show wavBytes;
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 import 'package:comet_beat/core/audio/tracker_native_command.dart';
 import 'package:comet_beat/core/audio/tracker_pattern_fit.dart';
@@ -78,12 +79,19 @@ import 'package:comet_beat/core/audio/voice_clip_recorder.dart';
 import 'package:comet_beat/core/audio/wav_io.dart'
     show readWavPcm16, wavToMonoFloat;
 import 'package:comet_beat/core/interop/drag_payload.dart';
+import 'package:comet_beat/core/interop/drum_tracker.dart'
+    show sharedBeatFromTrackerSong;
+import 'package:comet_beat/core/interop/loop_tracker.dart';
 import 'package:comet_beat/core/interop/project_bridge.dart';
+import 'package:comet_beat/core/interop/tracker_song_flatten.dart';
 import 'package:comet_beat/core/licensing/license_obligations.dart';
+import 'package:comet_beat/core/midi/controller_midi_input.dart';
 import 'package:comet_beat/core/midi/midi_input.dart';
 import 'package:comet_beat/core/notation/multi_part_export.dart'
     show multiPartToAbc, multiPartToMidi, multiTrackMidiToMultiPart;
+import 'package:comet_beat/core/notation/musicxml_import.dart';
 import 'package:comet_beat/core/project/project_link.dart';
+import 'package:comet_beat/core/project/project_monitor.dart';
 import 'package:comet_beat/core/services/audio_service.dart';
 import 'package:comet_beat/core/services/beat_bridge.dart';
 import 'package:comet_beat/core/services/gapless_loop_player.dart';
@@ -92,6 +100,7 @@ import 'package:comet_beat/core/services/project_service.dart';
 import 'package:comet_beat/core/services/transport_service.dart';
 import 'package:comet_beat/core/services/undo_service.dart';
 import 'package:comet_beat/core/tray/tray.dart';
+import 'package:comet_beat/features/games/composition/editor_transport.dart';
 import 'package:comet_beat/features/games/composition/instrument_editor.dart';
 import 'package:comet_beat/features/games/composition/multipart_to_tracker.dart';
 import 'package:comet_beat/features/games/composition/music_inspect.dart';
@@ -104,15 +113,17 @@ import 'package:comet_beat/features/games/composition/tracker_field_entry.dart';
 import 'package:comet_beat/features/games/composition/tracker_meter.dart';
 import 'package:comet_beat/features/games/composition/tracker_notation.dart';
 import 'package:comet_beat/features/games/composition/tracker_piano_roll.dart';
+import 'package:comet_beat/features/games/composition/tracker_playback.dart';
 import 'package:comet_beat/features/games/composition/tracker_screen.dart';
 import 'package:comet_beat/features/games/songs/user_songs_service.dart';
 import 'package:comet_beat/features/games/widgets/game_app_bar.dart';
 import 'package:comet_beat/features/library/sample_library_sheet.dart';
-import 'package:comet_beat/features/library/soundfont_sheet.dart';
 import 'package:comet_beat/features/library/starter_pattern.dart';
 import 'package:comet_beat/features/sound_lab/instrument_library_store.dart';
 import 'package:comet_beat/features/sound_lab/my_instruments_sheet.dart';
 import 'package:comet_beat/features/sound_lab/my_samples_sheet.dart';
+import 'package:comet_beat/features/sound_lab/soundfont_persist.dart'
+    show resolveSavedVoice;
 import 'package:comet_beat/features/workshop/screens/composition_workshop_screen.dart'
     show CompositionWorkshopScreen;
 import 'package:comet_beat/l10n/app_localizations.dart';
@@ -123,7 +134,7 @@ import 'package:comet_beat/shared/keymap/keymap.dart';
 import 'package:comet_beat/shared/keymap/keymap_service.dart';
 import 'package:comet_beat/shared/keymap/keymap_sheet.dart';
 import 'package:comet_beat/shared/music/music_picker.dart'
-    show showMusicPickerWithLicense;
+    show PickedMusic, showMusicPickerWithLicense;
 import 'package:comet_beat/shared/music_io/audio_export.dart'
     show showAudioExportSheet;
 import 'package:comet_beat/shared/music_io/deliver_export.dart';
@@ -133,9 +144,11 @@ import 'package:comet_beat/shared/tutorial/tutorial.dart';
 import 'package:comet_beat/shared/tutorial/tutorial_sheet.dart';
 import 'package:comet_beat/shared/widgets/fx_preset_sheet.dart';
 import 'package:comet_beat/shared/widgets/fx_rack.dart';
+import 'package:comet_beat/shared/widgets/midi_input_button.dart';
 import 'package:comet_beat/shared/widgets/open_in_menu.dart';
 import 'package:comet_beat/shared/widgets/performance_pads.dart';
 import 'package:comet_beat/shared/widgets/piano_keyboard.dart';
+import 'package:comet_beat/shared/widgets/sound_browser_dock.dart';
 import 'package:comet_beat/shared/widgets/text_prompt_dialog.dart';
 import 'package:comet_beat/shared/widgets/tray_panel.dart';
 import 'package:crisp_notation/crisp_notation.dart'
@@ -146,7 +159,6 @@ import 'package:crisp_notation/crisp_notation.dart'
         multiPartScoreFromAbc,
         multiPartScoreFromKern,
         multiPartScoreFromMei,
-        multiPartScoreFromMusicXml,
         multiPartToMusicXml,
         readMusicXmlFromMxl,
         scoreFromLilyPond;
@@ -157,6 +169,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+part 'advanced_tracker_actions.dart';
+part 'advanced_tracker_commands.dart';
 part 'advanced_tracker_screen_panels.dart';
 
 /// Note names for chromatic display, classic-tracker style ("C-4", "C#4").
@@ -313,8 +327,13 @@ double? followScrollOffset({
 const String kTrackerUndoScope = 'tracker';
 
 class AdvancedTrackerScreen extends StatefulWidget {
+  /// Injectable backend for playback tests. The screen owns the returned player.
+  final GaplessLoopPlayer Function()? loopPlayerFactory;
+
   const AdvancedTrackerScreen({
     super.key,
+    this.loopPlayerFactory,
+    this.midiControllerFactory,
     this.initialSong,
     this.autoShareOnExit = false,
     this.onReturnToDaw,
@@ -330,6 +349,7 @@ class AdvancedTrackerScreen extends StatefulWidget {
   /// groove over here so the switch keeps the kid's work instead of starting
   /// fresh. Null = a new empty song.
   final TrackerSong? initialSong;
+  final MidiControllerBackend Function()? midiControllerFactory;
 
   /// When true, on leaving the screen the edited melody is published back to
   /// [MelodyBridge] automatically (only if the user actually edited) — so Loop
@@ -723,6 +743,9 @@ abstract interface class AdvancedTrackerTester {
   /// picker does, minus the sheet).
   void debugAddSavedInstrument(SavedInstrument saved);
 
+  /// The current export obligations, including channel and pool instruments.
+  LicenseObligations licenseObligations();
+
   /// The song's shareable CBS1. token; [debugLoadToken] loads one back (true on
   /// success). What "Share song" / "Load song" do minus the dialogs.
   String debugSongToken();
@@ -786,7 +809,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
 
   // Non-final so a module import can swap in a whole new document.
   late TrackerSong _song = widget.initialSong ?? TrackerSong();
-  final _loop = GaplessLoopPlayer();
+  late final _loop = widget.loopPlayerFactory?.call() ?? GaplessLoopPlayer();
   final _samplePreview = GaplessLoopPlayer(); // sample auditions (record sheet)
   final _recorder = VoiceClipRecorder();
   final _focus = FocusNode();
@@ -794,16 +817,15 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// The musical clock — playback phase derives from it, never the player, so an
   /// edit re-enters the loop in phase.
   ///
-  /// It stays the AUTHORITY after WS-W2: the shared [TransportService] is fed
-  /// FROM it (`_transport?.syncTo`), never the other way round. A Stopwatch
-  /// cannot drift; an accumulated per-frame delta can, and the audio here is a
-  /// free-running pre-rendered WAV that would not drift with it.
-  final _clock = Stopwatch();
+  /// Between explicit transport seeks, read the Stopwatch so dropped frames
+  /// cannot accumulate drift relative to the pre-rendered WAV.
+  final _playback = TrackerPlayback();
 
   /// WS-X1 — the project track this screen is editing LIVE, if any. Null means
   /// the song belongs to no track, which is the pre-project behaviour and stays
   /// perfectly valid.
   ProjectLink? _projectLink;
+  final _monitor = ProjectMonitor();
 
   /// The app-wide project, when one is provided.
   ProjectService? _projects;
@@ -827,19 +849,15 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
 
   /// True while playing the whole arrangement (the order list) rather than
   /// looping the current pattern.
-  bool _songMode = false;
+  bool get _songMode => _playback.song;
 
   /// Paused (playhead + audio frozen in place, resumable).
-  bool _paused = false;
+  bool get _paused => _playback.paused;
 
   /// Whether playback loops at the end (else it stops on the first wrap).
   bool _loopOn = true;
 
-  /// Added to the stopwatch so a seek can jump the transport position without a
-  /// settable Stopwatch. Reset on stop/play-from-top.
-  int _baseMs = 0;
-
-  int get _elapsedMs => _clock.elapsedMilliseconds + _baseMs;
+  int get _elapsedMs => _playback.elapsedMs;
 
   /// The edit cursor and block selection (tracker_cursor.dart).
   final _cursor = TrackerCursor();
@@ -903,22 +921,10 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// hex into vol/fx edits that column directly; Tab / ←→ move between fields.
   _CellField _field = _CellField.note;
 
-  /// WS-T6 — how rows group into beats and bars, for DRAWING.
-  ///
-  /// Was `int? _highlightEvery`, which was declared, read once, and assigned
-  /// nowhere — the "configurable" row-highlight spacing had never been
-  /// configurable. And the bar line was computed as `highlight * 4`, so
-  /// beats-per-bar was hardcoded: a pattern in 3/4 got its bars in the wrong
-  /// place regardless.
-  ///
-  /// Null means "follow the pattern", i.e. `stepsPerBeat` rows to the beat and
-  /// four beats to the bar. Display only — this changes no playback, which is
-  /// why it is here and not in `TrackerTiming`.
+  /// A manual reading aid only affects the grid and piano roll.
   TrackerMeter? _meterOverride;
-
-  /// The meter in force, given the pattern's own steps-per-beat.
-  TrackerMeter _meterFor(int stepsPerBeat) =>
-      _meterOverride ?? TrackerMeter(rowsPerBeat: stepsPerBeat);
+  TrackerMeter get _displayMeter =>
+      _meterOverride ?? TrackerMeter.fromTiming(_song.timing);
 
   /// The selected position in the order list (for reorder/insert/delete).
   int _orderCursor = 0;
@@ -968,6 +974,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   TrayService? _sharedTray;
   TrayService get _tray => _sharedTray ?? _ownTray;
   bool _trayOpen = false;
+  bool _browserOpen = false;
 
   /// WS-W4 — the shared, cross-surface history.
   ///
@@ -1017,8 +1024,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     _midiSub = _midi.messages.listen(_onMidi);
     _ticker = createTicker((_) {
       if (_paused) return; // freeze the playhead where it is
-      if (!_clock.isRunning) {
-        if (_transport != null && _transport!.isPlaying) _transport!.pause();
+      if (!_playback.running) {
         if (_row.value != -1) _row.value = -1;
         if (_progress.value != -1.0) _progress.value = -1.0;
         if (_playingOrder.value != -1) _playingOrder.value = -1;
@@ -1029,7 +1035,8 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
       // other surface can follow the Tracker's playhead. `syncTo`, not
       // `advance`: the Stopwatch above is the authority and is monotonic, while
       // accumulating per-frame deltas drifts on every dropped frame.
-      _transport?.syncTo(_elapsedMs.toDouble());
+      final ms = _elapsedMs.toDouble();
+      if (!_binding.wrap(ms)) _binding.publish(ms: ms);
 
       final t = _song.timing;
       int posInPattern;
@@ -1048,7 +1055,11 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
         if (map.isEmpty) {
           posInPattern = 0;
         } else {
-          final e = map[rowIndexAtMs(map, pos)];
+          final index = rowIndexAtMs(map, pos);
+          final e = map[index];
+          final end = index + 1 < map.length
+              ? map[index + 1].startMs
+              : _song.songTotalMs;
           if (e.orderIndex != _playingOrder.value) {
             _playingOrder.value = e.orderIndex;
           }
@@ -1057,9 +1068,9 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
             _maybeTick(e.row);
           }
           // Position within the currently-sounding pattern (for the meters).
-          posInPattern = e.row * t.stepMs + (pos - e.startMs);
-          // Sub-row phase for live-record quantize (uniform step assumption).
-          _rowPhase = t.stepMs > 0 ? (pos - e.startMs) / t.stepMs : 0.0;
+          posInPattern = t.stepOnsetMs(e.row).round() + (pos - e.startMs);
+          _rowPhase =
+              end > e.startMs ? (pos - e.startMs) / (end - e.startMs) : 0.0;
           // ⚠️ WS-T1 — this branch (playing the ORDER, i.e. the whole song)
           // never followed the playhead at all: the old call sat only in the
           // single-pattern branch below. So "follow" silently did nothing in
@@ -1069,8 +1080,11 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
       } else {
         if (_playingOrder.value != -1) _playingOrder.value = -1;
         posInPattern = _elapsedMs % t.totalMs;
-        final step = posInPattern ~/ t.stepMs;
-        _rowPhase = t.stepMs > 0 ? (posInPattern % t.stepMs) / t.stepMs : 0.0;
+        final step = t.rowAtMs(posInPattern);
+        final start = t.stepOnsetMs(step).round();
+        final end =
+            step + 1 < t.rows ? t.stepOnsetMs(step + 1).round() : t.totalMs;
+        _rowPhase = end > start ? (posInPattern - start) / (end - start) : 0.0;
         if (step != _row.value) {
           _row.value = step;
           _maybeTick(step);
@@ -1099,13 +1113,11 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     // every one of them to prove something they are not about.
     try {
       final transport = Provider.of<TransportService>(context, listen: false);
-      if (!identical(transport, _transport)) {
-        _transport?.removeListener(_onTransportCommand);
-        _transport = transport..addListener(_onTransportCommand);
-      }
+      _transport = transport;
     } on ProviderNotFoundException {
       _transport = null;
     }
+    _binding.bind(_transport);
     try {
       _projects = Provider.of<ProjectService>(context, listen: false);
     } on ProviderNotFoundException {
@@ -1143,6 +1155,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
       name: name ?? 'Tracker',
     );
     _projectLink = ProjectLink(document: _song, trackId: id, live: true);
+    if (_playback.running) _syncPlayback();
     return id;
   }
 
@@ -1156,11 +1169,13 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     final link = linker.open(trackId, AppMode.tracker);
     final doc = link.document;
     if (doc is! TrackerSong) return false;
+    _clearUndo();
     setState(() {
       _song = doc;
       _timingMap = null;
       _projectLink = link;
     });
+    if (_playback.running) _syncPlayback();
     return true;
   }
 
@@ -1195,12 +1210,12 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
 
   @override
   void dispose() {
-    _transport?.removeListener(_onTransportCommand);
+    _binding.dispose();
     // ⚠️ Every entry closes over this `State`, and the shared service outlives
     // the screen. Leaving them in place would let an undo pressed on another
     // surface reach into a dead screen — the trap @loop-d1d4 documented, which
     // this screen inherits and the DAW does not.
-    _history.clearScope(kTrackerUndoScope);
+    _history.clearScope(kTrackerUndoScope, duringDispose: true);
     _midiSub?.cancel();
     _midi.dispose();
     _ticker.dispose();
@@ -1211,6 +1226,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     _vScroll.dispose();
     _pianoScroll.dispose();
     _focus.dispose();
+    _monitor.stop();
     _loop.dispose();
     _samplePreview.dispose();
     _recorder.dispose();
@@ -1226,9 +1242,9 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   // Reads the engine's LIVE cells (the working copy of the current pattern) —
   // the pattern snapshot only catches up on syncCurrent().
   int get noteCount => _song.engine.channels
-      .fold(0, (n, c) => n + c.cells.where((cell) => !cell.isEmpty).length);
+      .fold(0, (n, c) => n + c.cells.where((cell) => cell.midi != null).length);
   @override
-  bool get isPlaying => _clock.isRunning;
+  bool get isPlaying => _playback.running;
   @override
   int get cursorChannel => _cursor.channel;
   @override
@@ -1244,7 +1260,6 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   @override
   void clearNote(int channel, int row) =>
       _setCell(channel, row, TrackerCell.empty);
-  @override
   @override
   bool get followPlay => _followPlay;
 
@@ -1327,7 +1342,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   }
 
   @override
-  bool get isSongPlaying => _clock.isRunning && _songMode;
+  bool get isSongPlaying => _playback.running && _songMode;
   @override
   bool get isPaused => _paused;
   @override
@@ -1381,7 +1396,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// grid to be readable, not asking the song to play differently, and a
   /// control that looked like it re-barred the music would be a lie.
   Future<void> _pickMeter() async {
-    final current = _meterFor(_song.timing.stepsPerBeat);
+    final current = _displayMeter;
     final chosen = await showModalBottomSheet<TrackerMeter?>(
       context: context,
       showDragHandle: true,
@@ -1409,7 +1424,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
               ),
               title: Text(AppLocalizations.of(context)!.trackerFollowPattern),
               subtitle: Text(
-                '${_song.timing.stepsPerBeat} rows a beat, 4 beats a bar',
+                TrackerMeter.fromTiming(_song.timing).label,
               ),
               onTap: () => Navigator.of(sheetCtx).pop(),
             ),
@@ -1483,8 +1498,8 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
                         for (var r = 0; r < _song.rows; r++)
                           _song.engine.cellAt(channel, r),
                       ],
-                      playingRow: _clock.isRunning ? row : null,
-                      meter: _meterFor(_song.timing.stepsPerBeat),
+                      playingRow: _playback.running ? row : null,
+                      meter: _displayMeter,
                       rowHeight: 10,
                     ),
                   ),
@@ -1735,6 +1750,8 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// its result.
   void _pushUndo([String? label]) {
     final before = _song.engine.exportCells();
+    final beforeCredits = _song.scoreCredits;
+    late ScoreCredits afterCredits;
     List<List<TrackerCell>>? after;
     _history.push(
       UndoEntry(
@@ -1748,13 +1765,20 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
           // screen.
           if (!mounted) return;
           after = _song.engine.exportCells();
-          setState(() => _song.engine.importCells(before));
+          afterCredits = _song.scoreCredits;
+          setState(() {
+            _song.engine.importCells(before);
+            _song.scoreCredits = beforeCredits;
+          });
           _syncPlayback();
         },
         redo: () {
           final restore = after;
           if (!mounted || restore == null) return;
-          setState(() => _song.engine.importCells(restore));
+          setState(() {
+            _song.engine.importCells(restore);
+            _song.scoreCredits = afterCredits;
+          });
           _syncPlayback();
         },
       ),
@@ -1841,7 +1865,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
 
   /// Whether a played note should land at the playhead rather than the cursor.
   bool get _isLiveRecording =>
-      _recording && _clock.isRunning && _row.value >= 0;
+      _recording && _playback.running && _row.value >= 0;
 
   /// WS-T7 — commit [notes] played together at the sounding row.
   ///
@@ -1896,9 +1920,8 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   ///
   /// Not the on-screen piano this screen already has: that emits `onKeyTap`, a
   /// TAP, and a tap has no duration, so it can never produce a held note or a
-  /// chord held together. These press and release, into the same
-  /// `ManualMidiInput` a hardware keyboard will push into once WS-X5 3a lands —
-  /// so recording is written against MIDI once, not twice.
+  /// chord held together. The pads send note messages to the same record
+  /// path as the selected MIDI controller.
   Future<void> _showPads() async {
     final l10n = AppLocalizations.of(context)!;
     final padsKey = GlobalKey<PerformancePadsState>();
@@ -1983,16 +2006,11 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
       if (value) {
         final bars = _transport?.countInBars ?? 0;
         _pass = RecordPass(
-          countIn: bars > 0 && _clock.isRunning
+          countIn: bars > 0 && _playback.running
               ? RecordCountIn(
                   startedAtMs: _elapsedMs.toDouble(),
                   bars: bars,
-                  // The meter the GRID is drawn to, not a hard-coded 4 — a
-                  // count-in that disagrees with the bar lines counts the
-                  // wrong length.
-                  barMs: (_song.timing.beatMs *
-                          _meterFor(_song.timing.stepsPerBeat).beatsPerBar)
-                      .toDouble(),
+                  barMs: _song.timing.barMs.toDouble(),
                 )
               : RecordCountIn.none,
         );
@@ -2014,7 +2032,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     if (!message.isNoteOn && !message.isNoteOff) return;
     _held.apply(message);
     if (message.isNoteOff) {
-      _recordRelease(message.note);
+      if (!_held.notesOn().contains(message.note)) _recordRelease(message.note);
       return;
     }
     if (_isLiveRecording) {
@@ -2089,210 +2107,6 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
       _moveCursorClearing(channel, row);
     }
     _focus.requestFocus();
-  }
-
-  /// Move the cursor and drop any selection (a plain move / click).
-  void _moveCursorClearing(int channel, int row) {
-    _entry.resetColumns();
-    setState(
-      () => _cursor.moveClearing(
-        channel,
-        row,
-        channels: _song.channelCount,
-        rows: _song.rows,
-      ),
-    );
-    _ensureCursorVisible();
-  }
-
-  /// Extend the selection to (channel,row): arm the anchor at the current cursor
-  /// if none, then move the cursor to the new corner.
-  void _extendTo(int channel, int row) {
-    _entry.resetColumns();
-    setState(
-      () => _cursor.extendTo(
-        channel,
-        row,
-        channels: _song.channelCount,
-        rows: _song.rows,
-      ),
-    );
-    _ensureCursorVisible();
-  }
-
-  void _unmark() => setState(() {
-        _cursor.clearSelection();
-        _marking = false;
-      });
-
-  void _selectTrack() {
-    setState(() => _cursor.selectChannel(rows: _song.rows));
-    _ensureCursorVisible();
-  }
-
-  void _selectPattern() {
-    setState(
-      () => _cursor.selectAll(channels: _song.channelCount, rows: _song.rows),
-    );
-    _ensureCursorVisible();
-  }
-
-  void _copyBlock() {
-    final s = _cursor.rect;
-    _clipboard = _song.copyBlock(s.cLo, s.rLo, s.cHi, s.rHi);
-  }
-
-  void _cutBlock() {
-    final s = _cursor.rect;
-    _copyBlock();
-    _pushUndo();
-    setState(() => _song.clearBlock(s.cLo, s.rLo, s.cHi, s.rHi));
-    _syncPlayback();
-  }
-
-  void _pasteBlock({bool mix = false}) {
-    if (_clipboard == null) return;
-    _pushUndo();
-    setState(
-      () =>
-          _song.pasteBlock(_clipboard!, _cursor.channel, _cursor.row, mix: mix),
-    );
-    _syncPlayback();
-  }
-
-  void _clearBlock() {
-    final s = _cursor.rect;
-    _pushUndo();
-    setState(() => _song.clearBlock(s.cLo, s.rLo, s.cHi, s.rHi));
-    _syncPlayback();
-  }
-
-  void _transposeBlock(int semitones) {
-    final s = _cursor.rect;
-    _pushUndo();
-    setState(() => _song.transposeBlock(s.cLo, s.rLo, s.cHi, s.rHi, semitones));
-    _syncPlayback();
-  }
-
-  /// FT2 "interpolate": linearly ramps each selected channel's note volumes from
-  /// the top selected row to the bottom (a fade/swell over the block).
-  /// Inserts a blank row at the cursor across every channel — the rows below
-  /// shift down one and the last row falls off (row count stays fixed).
-  void _insertRow() {
-    _pushUndo();
-    setState(() {
-      for (var c = 0; c < _song.channelCount; c++) {
-        for (var r = _song.rows - 1; r > _cursor.row; r--) {
-          _song.engine.setCell(c, r, _song.engine.cellAt(c, r - 1));
-        }
-        _song.engine.clearCell(c, _cursor.row);
-      }
-    });
-    _syncPlayback();
-  }
-
-  /// Deletes the cursor row across every channel — the rows below shift up one
-  /// and the last row becomes blank.
-  void _deleteRow() {
-    _pushUndo();
-    setState(() {
-      for (var c = 0; c < _song.channelCount; c++) {
-        for (var r = _cursor.row; r < _song.rows - 1; r++) {
-          _song.engine.setCell(c, r, _song.engine.cellAt(c, r + 1));
-        }
-        _song.engine.clearCell(c, _song.rows - 1);
-      }
-    });
-    _syncPlayback();
-  }
-
-  void _interpolateBlock() {
-    if (!_cursor.hasSelection) return;
-    final s = _cursor.rect;
-    if (s.rHi <= s.rLo) return;
-    _pushUndo();
-    setState(() {
-      for (var c = s.cLo; c <= s.cHi; c++) {
-        final v0 = _song.engine.cellAt(c, s.rLo).volume ?? 1.0;
-        final v1 = _song.engine.cellAt(c, s.rHi).volume ?? 1.0;
-        for (var r = s.rLo; r <= s.rHi; r++) {
-          if (_song.engine.cellAt(c, r).midi == null) continue;
-          final t = (r - s.rLo) / (s.rHi - s.rLo);
-          final v = (v0 + (v1 - v0) * t).clamp(0.0, 1.0);
-          _song.engine.setCellVolume(c, r, v >= 0.999 ? null : v);
-        }
-      }
-    });
-    _syncPlayback();
-  }
-
-  /// Fill each selected channel's per-cell instrument from its TOP selected
-  /// row down over the block (the cursor cell alone when nothing is marked) —
-  /// set a voice once at the top, then stamp it across the whole column. Like
-  /// interpolate, it works per-channel; empty cells are left untouched.
-  void _fillInstrumentBlock() {
-    final s = _cursor.rect;
-    _pushUndo();
-    setState(() {
-      for (var c = s.cLo; c <= s.cHi; c++) {
-        final inst = _song.engine.cellAt(c, s.rLo).instrument;
-        for (var r = s.rLo; r <= s.rHi; r++) {
-          if (_song.engine.cellAt(c, r).midi == null) continue;
-          _song.engine.setCellInstrument(c, r, inst);
-        }
-      }
-    });
-    _syncPlayback();
-  }
-
-  /// Fills a chromatic run down the selection: from each channel's top selected
-  /// note to its bottom selected note (a glissando). No-op without a marked
-  /// block spanning ≥2 rows.
-  void _interpolateNotesBlock() {
-    if (!_cursor.hasSelection) return;
-    final s = _cursor.rect;
-    if (s.rHi <= s.rLo) return;
-    _pushUndo();
-    setState(
-      () => _song.interpolateNotesBlock(s.cLo, s.rLo, s.cHi, s.rHi),
-    );
-    _syncPlayback();
-  }
-
-  /// Stamps a chord at the cursor: root pitch-class [pc] + [octave] set the root
-  /// MIDI, [intervals] the chord shape. [arp] lays it down the cursor column at
-  /// the edit-step spacing; otherwise across consecutive tracks. New notes take
-  /// the active pool voice.
-  void _applyChordAtCursor(
-    int pc,
-    int octave,
-    List<int> intervals, {
-    required bool arp,
-  }) {
-    final rootMidi = ((octave + 1) * 12 + pc).clamp(0, 127);
-    _pushUndo();
-    setState(() {
-      if (arp) {
-        final step = _editStep < 1 ? 1 : _editStep;
-        _song.stampArpeggio(
-          _cursor.channel,
-          _cursor.row,
-          rootMidi,
-          intervals,
-          step: step,
-          instrument: _activeInstrument,
-        );
-      } else {
-        _song.stampChordAcross(
-          _cursor.channel,
-          _cursor.row,
-          rootMidi,
-          intervals,
-          instrument: _activeInstrument,
-        );
-      }
-    });
-    _syncPlayback();
   }
 
   String _chordQualityLabel(ChordTemplate t) =>
@@ -2742,102 +2556,74 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// The FAB / space-bar action: play from stopped, pause when playing, resume
   /// when paused.
   void _togglePlay() {
-    if (_paused) {
-      _resume();
-    } else if (_clock.isRunning) {
+    if (_playback.running) {
       _pause();
     } else {
-      _playPattern();
+      // A stopped tracker may already have a shared seek or loop start.
+      _resume();
     }
   }
 
-  /// WS-W2 step 2 — the transport can DRIVE this surface, not only mirror it.
-  ///
-  /// ⚠️ Until now every surface published its state through `syncTo` and
-  /// listened to nothing, so the shared `TransportBar` — which calls
-  /// `transport.togglePlay` directly — would have moved a readout and sounded
-  /// nothing wherever it was hosted. Accepting play/stop closes that without
-  /// moving position authority: this screen's `Stopwatch` stays the clock,
-  /// which is what `syncTo` documents it must be for a pre-rendered loop.
-  ///
-  /// [_applyingTransport] breaks the loop: our own `_playPattern` tells the
-  /// transport, which notifies us, which would tell it again.
-  bool _applyingTransport = false;
-
-  void _onTransportCommand() {
-    final transport = _transport;
-    if (transport == null || _applyingTransport || !mounted) return;
-
-    // ⚠️ Record-arm was ONE-WAY, which I introduced in WS-T7: arming here told
-    // the transport, and arming the transport told nobody. That is the shape of
-    // an inert control on the other end — a shared record button that lights up
-    // and records nothing — so it goes both ways now.
-    if (transport.isRecordArmed != _recording) {
-      _applyingTransport = true;
-      try {
-        _setRecording(transport.isRecordArmed);
-      } finally {
-        _applyingTransport = false;
-      }
-    }
-
-    final running = _clock.isRunning;
-    if (transport.isPlaying == running) return;
-    _applyingTransport = true;
-    try {
-      if (transport.isPlaying) {
-        // Resume where we were if this was a pause; otherwise start the pattern.
-        if (_paused) {
-          _resume();
-        } else {
-          _playPattern();
-        }
-      } else {
-        _stop();
-      }
-    } finally {
-      _applyingTransport = false;
-    }
+  void _publishGrid() {
+    final t = _song.timing;
+    _binding.constantGrid(t.tempoBpm, t.meter);
   }
+
+  late final EditorTransport _binding = EditorTransport(
+    running: () => _playback.running,
+    position: () => _elapsedMs.toDouble(),
+    setRunning: (value) => value ? _resume() : _pause(),
+    stop: _stop,
+    seek: (ms) {
+      _playback.seek(ms.round());
+      if (_playback.running) _syncPlayback();
+    },
+    setTempo: (map) {
+      setState(() => _song.setTempo(map.bpmAt(_elapsedMs.toDouble()).round()));
+      _syncPlayback();
+    },
+    publishGrid: _publishGrid,
+    click: (accent) => context.read<AudioService>().playTick(accent: accent),
+    arm: (armed) {
+      if (_recording != armed) _setRecording(armed);
+    },
+  );
 
   void _pause() {
-    _clock.stop();
+    _monitor.stop();
+    _playback.pause();
     _loop.pause();
-    _transport?.pause();
-    setState(() => _paused = true);
+    _binding.publish(playing: false, ms: _elapsedMs.toDouble());
+    setState(() {});
   }
 
   void _resume() {
-    _clock.start();
-    _loop.resume();
-    _transport?.play();
-    setState(() => _paused = false);
+    _playback.resume();
+    // A seek, edit or tempo change may have invalidated the paused WAV.
+    _syncPlayback();
+    _binding.publish(playing: true, ms: _elapsedMs.toDouble());
+    setState(() {});
   }
 
   void _stop() {
-    _clock
-      ..stop()
-      ..reset();
+    _monitor.stop();
+    _playback.stop();
     _loop.stop();
-    _transport?.stop();
-    _baseMs = 0;
-    _paused = false;
+    _binding.publish(stop: true);
     _timingMap = null;
     _row.value = -1;
     _playingOrder.value = -1;
-    setState(() => _songMode = false);
+    setState(() {});
   }
 
   /// Loop the current pattern, starting at row [fromRow] (FT2's play-from-cursor
   /// = F7; 0 = from the top = F6).
   void _playPattern({int fromRow = 0}) {
-    _songMode = false;
-    _paused = false;
-    _baseMs = fromRow > 0 ? fromRow * _song.timing.stepMs : 0;
-    _clock
-      ..reset()
-      ..start();
-    _transport?.play();
+    _playback.play(
+      song: false,
+      fromMs: fromRow > 0 ? _song.timing.stepOnsetMs(fromRow).round() : 0,
+    );
+    _binding.publish(playing: true, ms: _elapsedMs.toDouble());
     _syncPlayback();
     setState(() {});
   }
@@ -2845,13 +2631,8 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// Play the whole arrangement (the order list) back to back.
   void _playSong() {
     _song.syncCurrent();
-    _songMode = true;
-    _paused = false;
-    _baseMs = 0;
-    _clock
-      ..reset()
-      ..start();
-    _transport?.play();
+    _playback.play(song: true);
+    _binding.publish(playing: true, ms: _elapsedMs.toDouble());
     _syncPlayback();
     setState(() {});
   }
@@ -2859,7 +2640,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// Back / Forward. While a song plays, seek to the prev/next order position;
   /// otherwise move the edit selection to the prev/next pattern (wrapping).
   void _step(int delta) {
-    if (_songMode && _clock.isRunning) {
+    if (_songMode && _playback.running) {
       _seekOrder(delta);
     } else {
       final n = _song.patterns.length;
@@ -2871,11 +2652,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     if (_song.order.isEmpty) return;
     final from = _playingOrder.value < 0 ? 0 : _playingOrder.value;
     final target = (from + delta).clamp(0, _song.order.length - 1);
-    _baseMs = _song.patternStartMs(target);
-    _paused = false;
-    _clock
-      ..reset()
-      ..start();
+    _playback.play(song: true, fromMs: _song.patternStartMs(target));
     _syncPlayback();
     setState(() {});
   }
@@ -2884,23 +2661,34 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// song in song mode), keeping the musical phase so an edit never resets the
   /// beat.
   void _syncPlayback() {
+    _publishGrid();
     _scopeDirty = true; // the mix changed → the scope waveform is stale
     _timingMap = null; // structure/tempo may have changed → rebuild lazily
-    if (!_clock.isRunning) return;
+    _monitor.stop();
+    if (!_playback.running) return;
     final anyNote = _song.engine.channels.any((c) => c.hasAnyNote) ||
         _song.patterns.any((p) => p.hasAnyNote);
     if (!anyNote) {
       _loop.stop();
       return;
     }
-    if (!context.read<AudioService>().soundOn) return; // master mute
+    final audio = context.read<AudioService>();
+    if (!audio.soundOn) return;
     final wav =
         _songMode ? _song.renderSongWav() : _song.renderCurrentPatternWav();
     final total = _songMode ? _song.songTotalMs : _song.timing.totalMs;
-    final position = Duration(
-      milliseconds: total > 0 ? _elapsedMs % total : 0,
+    _monitor.playWav(
+      wav,
+      projects: _projects,
+      link: _projectLink,
+      emit: (bytes) {
+        if (!audio.soundOn) return;
+        final position = Duration(
+          milliseconds: total > 0 ? _elapsedMs % total : 0,
+        );
+        _loop.playLoop(bytes, position: position);
+      },
     );
-    _loop.playLoop(wav, position: position);
   }
 
   /// Reads each channel's RMS at the current in-pattern position for the VU
@@ -2908,11 +2696,11 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// Clicks the metronome on beat crossings (once per beat step).
   void _maybeTick(int step) {
     if (!_metronome) return;
-    final spb = _song.timing.stepsPerBeat;
-    if (step % spb != 0 || step == _lastTickStep) return;
+    final meter = TrackerMeter.fromTiming(_song.timing);
+    if (!meter.isBeat(step) || step == _lastTickStep) return;
     _lastTickStep = step;
     final audio = context.read<AudioService>();
-    if (audio.soundOn) audio.playTick(accent: step == 0);
+    if (audio.soundOn) audio.playTick(accent: meter.isBar(step));
   }
 
   /// The midis sounding at pattern [row] across un-muted channels — the keys the
@@ -3024,29 +2812,13 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
                   style: Theme.of(ctx).textTheme.titleLarge,
                 ),
               ),
-              // Add a built-in / SoundFont voice to the pool.
+              // All voice sources share the Sound Library.
               ListTile(
                 leading: const Icon(Icons.library_music),
                 title: Text(l10n.trackerAddFromLibrary),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  _showSoundLibrary();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.piano),
-                title: Text(l10n.trackerLoadSoundFont),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  _loadSoundFont();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.bookmarks_outlined),
-                title: Text(l10n.trackerMyInstruments),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  _loadFromMyInstruments();
+                  unawaited(_showSoundLibrary());
                 },
               ),
               const Divider(height: 1),
@@ -3103,6 +2875,8 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// Remove pool instrument [poolIndex] (the model remaps the cell instrument
   /// column) and keep the active-instrument selection valid across the shift.
   void _removePoolInstrument(int poolIndex) {
+    // Removing a voice remaps the instrument numbers stored by undo entries.
+    _clearUndo();
     setState(() {
       _song.removeInstrument(poolIndex);
       final removed = poolIndex + 1; // 1-based
@@ -3180,7 +2954,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
             child: OutlinedButton(
               onPressed: () async {
                 await _pickInstrument(c);
-                setSheet(() {});
+                if (ctx.mounted) setSheet(() {});
               },
               child: Text(
                 _instrumentLabel(ch.instrument.id),
@@ -3387,53 +3161,37 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     _syncPlayback();
   }
 
-  /// Load a SoundFont (.sf2/.sf3) and add the chosen GM preset to the shared
-  /// instrument pool as the active instrument (so notes placed next use it).
-  /// The whole browse/decode flow lives in showSoundFontSheet.
-  Future<void> _loadSoundFont() async {
-    final inst = await showSoundFontSheet(context);
-    if (inst != null && mounted) _addPoolInstrument(inst);
-  }
+  // Track the exact voice assigned from the library so replacing a channel
+  // or removing a pool instrument also drops its export obligation.
+  // Weak keys let unused samples and their backing audio be collected.
+  final _instrumentProvenance = Expando<LicensedWork>();
 
-  /// Pick a voice saved in the shared "My Instruments" library and add it to
-  /// the pool (Voice Lab voices etc. — embedded, so they resolve synchronously;
-  /// a SoundFont reference would need its font bytes and is skipped here).
-  Future<void> _loadFromMyInstruments() async {
-    final saved = await showMyInstrumentsSheet(context);
-    if (saved == null || !mounted) return;
-    _addSavedInstrument(saved);
-  }
-
-  /// Licence provenance for pool instruments that came from the library, keyed
-  /// by the instrument identity actually in the pool. Populated at the ONE
-  /// funnel below, so an imported instrument's obligation can't enter the song
-  /// unrecorded.
-  final Map<TrackerInstrument, LicensedWork> _instrumentProvenance = {};
-
-  void _addSavedInstrument(SavedInstrument saved) {
-    final inst = saved.instrument;
-    if (inst == null) return;
+  Future<void> _assignSavedInstrument(
+    SavedInstrument saved,
+    void Function(TrackerInstrument) assign,
+  ) async {
+    final inst = await resolveSavedVoice(saved);
+    if (!mounted) return;
+    if (inst == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppLocalizations.of(context)!.drumkitSoundUnavailable),
+        ),
+      );
+      return;
+    }
     final work = saved.licensedWork;
     if (work != null) _instrumentProvenance[inst] = work;
-    _addPoolInstrument(inst);
+    assign(inst);
   }
 
-  /// Licence provenance for MUSIC loaded from the library (as opposed to the
-  /// instrument pool, which is tracked per instrument above).
-  final List<LicensedWork> _scoreProvenance = [];
-
-  void _noteScoreProvenance(LicensedWork? work) {
-    if (work != null && !_scoreProvenance.contains(work)) {
-      _scoreProvenance.add(work);
-    }
-  }
-
-  /// What exporting this song owes. Read from the CURRENT pool, so removing an
-  /// instrument removes its obligation — the same rule the Audio Editor uses.
+  @override
   LicenseObligations licenseObligations() => obligationsFor([
         for (final inst in _song.instruments)
           if (_instrumentProvenance[inst] case final work?) work,
-        ..._scoreProvenance,
+        for (final channel in _song.channels)
+          if (_instrumentProvenance[channel.instrument] case final work?) work,
+        ..._song.scoreCredits.all,
       ]);
 
   /// Every export routes through here first: it states share-alike terms on the
@@ -3455,7 +3213,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
 
   @override
   void debugAddSavedInstrument(SavedInstrument saved) =>
-      _addSavedInstrument(saved);
+      unawaited(_assignSavedInstrument(saved, _addPoolInstrument));
 
   /// Audition any instrument — render a middle-C note and loop-preview it.
   void _auditionInstrument(TrackerInstrument inst) {
@@ -3478,7 +3236,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   }
 
   @override
-  void debugShowSoundLibrary() => _showSoundLibrary();
+  void debugShowSoundLibrary() => unawaited(_showSoundLibrary());
 
   @override
   void debugRemovePoolInstrument(int poolIndex) =>
@@ -3487,18 +3245,16 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// Browse the unified Sound Library: built-in voices, saved/catalog
   /// instruments, SoundFonts, samples, and generated FX. By default a pick is
   /// added to the shared pool; [onPick] overrides that for channel assignment.
-  void _showSoundLibrary({void Function(TrackerInstrument)? onPick}) {
-    unawaited(_pickFromUnifiedSoundLibrary(onPick: onPick));
-  }
-
-  Future<void> _pickFromUnifiedSoundLibrary({
+  Future<void> _showSoundLibrary({
     void Function(TrackerInstrument)? onPick,
   }) async {
+    final assign = onPick ?? _addPoolInstrument;
     final saved = await showMyInstrumentsSheet(
       context,
       includeBuiltIns: true,
-      onMusicSelected: (score) async {
-        if (!_replaceMusicScore(score)) {
+      onMusicSelected: (picked) async {
+        if (!mounted) return;
+        if (!_replaceMusicScore(picked)) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(AppLocalizations.of(context)!.musicPickerFailed),
@@ -3511,17 +3267,13 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
         );
       },
       onModuleSelected: (bytes) async {
+        if (!mounted) return;
         final l10n = AppLocalizations.of(context)!;
         try {
           importModuleBytes(bytes);
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(l10n.importDone)),
-          );
-        } on FormatException {
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(l10n.trackerModFailed)),
           );
         } catch (_) {
           if (!mounted) return;
@@ -3530,19 +3282,12 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
           );
         }
       },
-      onSoundFontSelected: (instrument) async => _addPoolInstrument(instrument),
+      onSoundFontSelected: (instrument) async {
+        if (mounted) assign(instrument);
+      },
     );
     if (saved == null || !mounted) return;
-    final inst = saved.instrument;
-    if (inst == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(AppLocalizations.of(context)!.drumkitSoundUnavailable),
-        ),
-      );
-      return;
-    }
-    (onPick ?? _addPoolInstrument)(inst);
+    await _assignSavedInstrument(saved, assign);
   }
 
   /// Audition an edited sample before assigning it — plays its PCM (voice fx +
@@ -3739,7 +3484,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   bool debugDrop(MusicDragPayload payload) {
     final plan = _dropPlan(payload);
     if (plan == null) return false;
-    _commitDrop(plan.fitted);
+    _commitDrop(plan.fitted, payload.credits);
     return true;
   }
 
@@ -3808,7 +3553,11 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
       onReturn(_song);
       Navigator.of(context).pop();
     } else {
-      sendToMultitrack(context, TrackerSource(_song));
+      sendToMultitrack(
+        context,
+        TrackerSource(_song),
+        credits: _song.scoreCredits,
+      );
     }
   }
 
@@ -3963,7 +3712,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
                     }),
                   ),
                   const SizedBox(height: 12),
-                  Text(l10n.trackerVoiceNormal),
+                  Text(l10n.trackerChannelVoice),
                   Wrap(
                     spacing: 6,
                     children: [
@@ -3977,6 +3726,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
                     ],
                   ),
                   const SizedBox(height: 8),
+                  Text(l10n.workshopPlaybackSpeed),
                   Wrap(
                     spacing: 6,
                     children: [
@@ -4083,10 +3833,13 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   Future<void> _pickInstrument(int channel) async {
     final l10n = AppLocalizations.of(context)!;
     final currentId = _song.channels[channel].instrument.id;
-    await showModalBottomSheet<void>(
+    final assign = _channelAssignment(channel);
+    final browse = await showModalBottomSheet<bool>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -4109,7 +3862,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
                         label: Text(_instrumentLabel(opt.id)),
                         selected: opt.id == currentId,
                         onSelected: (_) {
-                          _setChannelInstrumentVoice(channel, opt.build());
+                          assign(opt.build());
                           Navigator.of(ctx).pop();
                         },
                       ),
@@ -4122,49 +3875,78 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
                 style: Theme.of(ctx).textTheme.bodySmall,
               ),
               const SizedBox(height: 8),
-              // Set the channel's default voice from the Sound Library or a
-              // SoundFont (not just the built-in chips above).
-              Wrap(
-                spacing: 8,
-                children: [
-                  ActionChip(
-                    avatar: const Icon(Icons.library_music, size: 18),
-                    label: Text(l10n.trackerSoundLibrary),
-                    onPressed: () {
-                      Navigator.of(ctx).pop();
-                      _showSoundLibrary(
-                        onPick: (inst) =>
-                            _setChannelInstrumentVoice(channel, inst),
-                      );
-                    },
-                  ),
-                  ActionChip(
-                    avatar: const Icon(Icons.piano, size: 18),
-                    label: Text(l10n.trackerLoadSoundFont),
-                    onPressed: () async {
-                      Navigator.of(ctx).pop();
-                      final inst = await showSoundFontSheet(context);
-                      if (inst != null && mounted) {
-                        _setChannelInstrumentVoice(channel, inst);
-                      }
-                    },
-                  ),
-                ],
+              ActionChip(
+                avatar: const Icon(Icons.library_music, size: 18),
+                label: Text(l10n.trackerSoundLibrary),
+                onPressed: () => Navigator.of(ctx).pop(true),
               ),
             ],
           ),
         ),
       ),
     );
+    if (browse == true && mounted) {
+      await _showSoundLibrary(onPick: assign);
+    }
   }
 
-  /// Re-voice the whole track [channel] to [inst] (from the library / a
-  /// SoundFont / a built-in chip) and refresh playback. Clears the channel's
-  /// per-cell instrument column so the change is audible even when the cells
-  /// carry explicit pool references (as imported modules always do).
-  void _setChannelInstrumentVoice(int channel, TrackerInstrument inst) {
-    setState(() => _song.revoiceChannel(channel, inst));
-    _syncPlayback();
+  void _editChannel({
+    required String label,
+    required VoidCallback apply,
+    required VoidCallback restore,
+  }) {
+    void run(VoidCallback change) {
+      if (!mounted) return;
+      setState(change);
+      _syncPlayback();
+    }
+
+    _history.push(
+      UndoEntry(
+        scope: kTrackerUndoScope,
+        label: label,
+        undo: () => run(restore),
+        redo: () => run(apply),
+      ),
+    );
+    run(apply);
+  }
+
+  /// A saved SoundFont can finish loading after the user has replaced the
+  /// voice, deleted the channel, or switched songs. Only edit the original.
+  void Function(TrackerInstrument) _channelAssignment(int channel) {
+    final target = _song.channels[channel];
+    final previous = target.instrument;
+    return (inst) {
+      if (!mounted ||
+          channel >= _song.channelCount ||
+          !identical(_song.channels[channel], target) ||
+          !identical(target.instrument, previous)) {
+        return;
+      }
+
+      // Revoicing clears explicit pool references across every pattern.
+      // Keep just those numbers so undo also restores imported module voices.
+      _song.syncCurrent();
+      final overrides = <(int, int, int)>[
+        for (final (p, pattern) in _song.patterns.indexed)
+          for (final (r, cell) in pattern.cells[channel].indexed)
+            if (cell.instrument != 0) (p, r, cell.instrument),
+      ];
+      _editChannel(
+        label: AppLocalizations.of(context)!.trackerChangeInstrument,
+        apply: () => _song.revoiceChannel(channel, inst),
+        restore: () {
+          _song.syncCurrent();
+          _song.setChannelInstrument(channel, previous);
+          for (final (p, r, instrument) in overrides) {
+            final cells = _song.patterns[p].cells[channel];
+            cells[r] = cells[r].copyWith(instrument: instrument);
+          }
+          _song.engine.importCells(_song.current.cells);
+        },
+      );
+    };
   }
 
   @override
@@ -4642,6 +4424,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     _clearUndo();
     setState(() {
       _song = song;
+      _meterOverride = null;
       _cursor.channel = 0;
       _cursor.row = 0;
       _scopeDirty = true;
@@ -4651,8 +4434,9 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// Replaces the document from a notation selection and reports whether it
   /// produced actual tracker notes. An empty decoded container otherwise looks
   /// like a no-op after the Sound Library sheet closes.
-  bool _replaceMusicScore(MultiPartScore score) {
-    final song = _songFromMultiPart(score);
+  bool _replaceMusicScore(PickedMusic picked) {
+    final song = _songFromMultiPart(picked.score)
+      ..scoreCredits = ScoreCredits.shared(picked.credits);
     if (song.isEmpty) return false;
     _replaceSong(song);
     return true;
@@ -4671,26 +4455,9 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
 
   @override
   void shareBeat() {
-    final steps = _song.rows;
-    final rows = <Drum, List<bool>>{};
-    for (final ch in _song.channels) {
-      if (ch.instrument is! PercussionInstrument) continue;
-      for (var s = 0; s < steps && s < ch.cells.length; s++) {
-        final midi = ch.cells[s].midi;
-        if (midi == null) continue;
-        final drum = Drum.values[midi.clamp(0, Drum.values.length - 1)];
-        (rows[drum] ??= List<bool>.filled(steps, false))[s] = true;
-      }
-    }
-    if (rows.isEmpty) return;
-    BeatBridge.instance.publish(
-      SharedBeat(
-        rows: rows,
-        tempoBpm: _song.timing.tempoBpm,
-        swing: _song.timing.swing,
-        source: 'advtracker',
-      ),
-    );
+    final shared = sharedBeatFromTrackerSong(_song, source: 'advtracker').beat;
+    if (shared == null || shared.isEmpty) return;
+    BeatBridge.instance.publish(shared);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(AppLocalizations.of(context)!.beatShared)),
@@ -4698,12 +4465,13 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   }
 
   @override
-  bool get canLoadSharedBeat => BeatBridge.instance.hasBeat;
+  bool get canLoadSharedBeat =>
+      BeatBridge.instance.availableFor(meter: _song.timing.meter) != null;
 
   @override
   void loadSharedBeat() {
-    final shared = BeatBridge.instance.current;
-    if (shared == null || shared.isEmpty) return;
+    final shared = BeatBridge.instance.availableFor(meter: _song.timing.meter);
+    if (shared == null) return;
     _replaceSong(drumSongFromBeat(shared));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -4724,21 +4492,15 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   bool _publishMelodyToBridge() {
     final ch = _melodicIndex();
     if (ch < 0) return false;
-    final steps = _song.rows;
-    final cells = _song.channels[ch].cells;
-    final rows = <int?>[
-      for (var s = 0; s < steps; s++) s < cells.length ? cells[s].midi : null,
-    ];
-    if (rows.every((m) => m == null)) return false;
-    // Carry each note's dynamics (the tracker's per-cell volume) so a soft note
-    // edited in the pro tracker returns to the Loop as a soft note.
-    final vels = <double>[
-      for (var s = 0; s < steps; s++)
-        s < cells.length ? (cells[s].volume ?? 1.0) : 1.0,
-    ];
+    final timing = _song.timing;
+    final converted = loopCellsFromTrackerChannel(_song.channels[ch], timing);
+    final cells = takeSteps(converted.cells, timing.meter.patternSteps);
+    if (!cells.any((cell) => cell.midis?.isNotEmpty ?? false)) return false;
     MelodyBridge.instance.publish(
       SharedMelody(
-        cells: patternCellsFromMidiRows(rows, velocities: vels),
+        credits: _song.scoreCredits,
+        meter: _song.timing.meter,
+        cells: cells,
         tempoBpm: _song.timing.tempoBpm,
         source: 'advtracker',
       ),
@@ -4755,30 +4517,36 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     );
   }
 
+  SharedMelody? get _sharedMelody => MelodyBridge.instance.availableFor(
+        meter: _song.timing.meter,
+        maxSteps:
+            _song.rows * kLoopStepsPerBeatGrid ~/ _song.timing.stepsPerBeat,
+      );
+
   @override
-  bool get canLoadSharedMelody =>
-      MelodyBridge.instance.hasMelody && _melodicIndex() >= 0;
+  bool get canLoadSharedMelody => _sharedMelody != null && _melodicIndex() >= 0;
 
   @override
   void loadSharedMelody() {
-    final shared = MelodyBridge.instance.current;
-    if (shared == null || shared.isEmpty) return;
+    final shared = _sharedMelody;
+    if (shared == null) return;
     final ch = _melodicIndex();
     if (ch < 0) return;
     final steps = _song.rows;
-    final rows = midiRowsFromPatternCells(
-      shared.toCells(),
-      steps,
-      transpose: shared.key,
-    );
+    final channel = _song.channels[ch];
+    final notes = trackerChannelFromLoopCells(
+      shared.toCells(destinationKey: 0),
+      _song.timing,
+      id: channel.id,
+      instrument: channel.instrument,
+    ).channel.cells;
+    _pushUndo();
     setState(() {
+      _song.scoreCredits = ScoreCredits.shared(
+        [..._song.scoreCredits.all, ...shared.credits.all],
+      );
       for (var s = 0; s < steps; s++) {
-        final midi = rows[s];
-        _song.engine.setCell(
-          ch,
-          s,
-          midi == null ? TrackerCell.empty : TrackerCell(midi: midi, volume: 1),
-        );
+        _song.engine.setCell(ch, s, notes[s]);
       }
     });
     if (!mounted) return;
@@ -4803,6 +4571,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// Show the song's shareable [CBS1.] token (copy to clipboard). Lossless — the
   /// exact document (notes, effects, per-cell instruments, channels, envelopes).
   Future<void> _shareSong() async {
+    if (!await _licenseGate() || !mounted) return;
     final l10n = AppLocalizations.of(context)!;
     final messenger = ScaffoldMessenger.of(context);
     final token = trackerSongToToken(_song);
@@ -4880,9 +4649,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     try {
       final picked = await showMusicPickerWithLicense(context);
       if (!mounted || picked == null) return;
-      final score = picked.score;
-      _noteScoreProvenance(picked.provenance);
-      if (!_replaceMusicScore(score)) {
+      if (!_replaceMusicScore(picked)) {
         messenger.showSnackBar(
           SnackBar(
             content: Text(AppLocalizations.of(context)!.musicPickerFailed),
@@ -4903,54 +4670,17 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     }
   }
 
-  /// The WHOLE SONG's pitched channels as one multi-part score: each channel's
-  /// cells are concatenated across the order list (not just the current pattern
-  /// — that was the "place some notes first" bug when notes lived on another
-  /// pattern). Drums/empty channels are skipped. Null = nothing pitched.
-  ({List<TrackerChannel> channels, TrackerTiming timing})? _songAsChannels() {
-    _song.syncCurrent();
-    final chCount = _song.channelCount;
-    final rows = _song.rows;
-    final totalRows = rows * _song.order.length;
-    if (totalRows == 0) return null;
-    final combined = <List<TrackerCell>>[
-      for (var c = 0; c < chCount; c++) <TrackerCell>[],
-    ];
-    for (final o in _song.order) {
-      final pat = _song.patterns[o];
-      for (var c = 0; c < chCount; c++) {
-        combined[c].addAll(pat.cells[c]);
-      }
-    }
-    final channels = [
-      for (var c = 0; c < chCount; c++)
-        TrackerChannel(
-          id: _song.channels[c].id,
-          instrument: _song.channels[c].instrument,
-          rows: totalRows,
-          cells: combined[c],
-        ),
-    ];
-    return (channels: channels, timing: _song.timing.copyWith(rows: totalRows));
-  }
-
   /// Writes the whole song's pitched channels to the Song Book as multi-part
   /// MusicXML. Returns false when nothing pitched is placed anywhere.
   bool _writeToSongBook(UserSongsService songs, String title) {
-    final src = _songAsChannels();
-    if (src == null) return false;
-    final parts = trackerToScoreParts(src.channels, src.timing);
-    if (parts.isEmpty) return false;
-    final names = [
-      for (final c in src.channels)
-        if (c.hasAnyNote && c.instrument is! PercussionInstrument)
-          c.instrument.id,
-    ];
+    final parts = _songMultiPart();
+    if (parts == null) return false;
     songs.addSong(
-      ImportedSong(
+      ImportedSong.fromWorkshop(
+        credits: _song.scoreCredits,
         id: 'tracker-adv-${DateTime.now().millisecondsSinceEpoch}',
         title: title,
-        musicXml: multiPartToMusicXml(MultiPartScore(parts), partNames: names),
+        musicXml: multiPartToMusicXml(parts.score, partNames: parts.names),
       ),
     );
     return true;
@@ -5021,14 +4751,17 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// The whole song as a multi-part score (+ part names), or null when nothing
   /// pitched is placed. Shared by Save / Export / Open-in-Workshop.
   ({MultiPartScore score, List<String> names})? _songMultiPart() {
-    final src = _songAsChannels();
-    if (src == null) return null;
-    final parts = trackerToScoreParts(src.channels, src.timing);
+    final channels = trackerChannelsAcrossOrder(_song);
+    if (channels.isEmpty) return null;
+    final parts = trackerToScoreParts(
+      channels,
+      _song.timing.copyWith(rows: channels.first.cells.length),
+    );
     if (parts.isEmpty) return null;
     final names = [
-      for (final c in src.channels)
+      for (final c in channels)
         if (c.hasAnyNote && c.instrument is! PercussionInstrument)
-          c.instrument.id,
+          c.name ?? c.instrument.id,
     ];
     return (score: MultiPartScore(parts), names: names);
   }
@@ -5564,6 +5297,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
       MaterialPageRoute(
         builder: (_) => CompositionWorkshopScreen(
           initialScore: mp.score,
+          initialCredits: _song.scoreCredits,
           initialNames: mp.names,
         ),
       ),
@@ -5581,14 +5315,20 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
         if (document is! TabDocument) return;
         Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => TabWorkshopScreen(initialScore: document.toScore()),
+            builder: (_) => TabWorkshopScreen(
+              initialScore: document.toScore(),
+              initialCredits: _song.scoreCredits,
+            ),
           ),
         );
       case AppMode.score:
         if (document is! MultiPartScore) return;
         Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => CompositionWorkshopScreen(initialScore: document),
+            builder: (_) => CompositionWorkshopScreen(
+              initialScore: document,
+              initialCredits: _song.scoreCredits,
+            ),
           ),
         );
       case AppMode.tracker:
@@ -5632,11 +5372,11 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
         'abc' => multiPartScoreFromAbc(utf8.decode(bytes)),
         'mei' => multiPartScoreFromMei(utf8.decode(bytes)),
         'krn' => multiPartScoreFromKern(utf8.decode(bytes)),
-        'mxl' => multiPartScoreFromMusicXml(readMusicXmlFromMxl(bytes)),
+        'mxl' => readMusicXmlParts(readMusicXmlFromMxl(bytes)),
         'ly' => MultiPartScore.fromStaffSystem(
             StaffSystem([scoreFromLilyPond(utf8.decode(bytes))]),
           ),
-        _ => multiPartScoreFromMusicXml(utf8.decode(bytes)),
+        _ => readMusicXmlParts(utf8.decode(bytes)),
       };
       _replaceSong(_songFromMultiPart(mp));
     } catch (_) {
@@ -5695,254 +5435,66 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    return LayoutBuilder(
+      builder: (context, constraints) => _buildEditor(
+        l10n,
+        width: constraints.maxWidth - MediaQuery.paddingOf(context).horizontal,
+      ),
+    );
+  }
+
+  Widget _buildEditor(AppLocalizations l10n, {required double width}) {
     return PopScope(
       onPopInvokedWithResult: _onPopMaybeShare,
       child: Scaffold(
         appBar: GameAppBar(
           title: l10n.trackerAdvancedTitle,
           tutorial: advancedTrackerPrimer,
-          actions: [
-            IconButton(
-              icon: const Icon(Icons.undo),
-              tooltip: l10n.myMelodyUndo,
-              onPressed: _canUndo ? _undo : null,
-            ),
-            IconButton(
-              icon: const Icon(Icons.redo),
-              tooltip: l10n.workshopRedo,
-              onPressed: _canRedo ? _redo : null,
-            ),
-            // WS-T3 — 33 bindings and, until now, no way to discover any of
-            // them: you either knew the FT2 conventions already or the whole
-            // feature was invisible.
-            IconButton(
-              key: const ValueKey('tracker-tray-put'),
-              icon: const Icon(Icons.content_paste_go),
-              tooltip: l10n.trayPutSong,
-              onPressed: putOnTray,
-            ),
-            IconButton(
-              key: const ValueKey('tracker-tray-toggle'),
-              icon: Icon(_trayOpen ? Icons.inbox : Icons.inbox_outlined),
-              tooltip: l10n.trayTitle,
-              onPressed: () => setState(() => _trayOpen = !_trayOpen),
-            ),
-            IconButton(
-              icon: const Icon(Icons.keyboard),
-              tooltip: AppLocalizations.of(context)!.trackerKeyHelp,
-              onPressed: () => showKeymapSheet(
-                context,
-                keymap: _keymap,
-                supported: kTrackerIntents,
-                service: _keymapService,
-              ),
-            ),
-            // WS-T1 — following was hardcoded ON with no way to turn it off.
-            // That mattered less when the view moved once per row; now that it
-            // glides continuously, anyone editing while the song plays needs
-            // the switch.
-            IconButton(
-              icon: Icon(
-                _followPlay
-                    ? Icons.center_focus_strong
-                    : Icons.center_focus_weak,
-              ),
-              isSelected: _followPlay,
-              tooltip: AppLocalizations.of(context)!.trackerFollow,
-              onPressed: () => setState(() => _followPlay = !_followPlay),
-            ),
-            IconButton(
-              icon: Icon(_inspect ? Icons.search_off : Icons.search),
-              isSelected: _inspect,
-              tooltip: l10n.inspectMode,
-              onPressed: () => setState(() => _inspect = !_inspect),
-            ),
-            IconButton(
-              icon: const Icon(Icons.child_care),
-              tooltip: l10n.trackerModeToBeginner,
-              onPressed: _toBeginner,
-            ),
-            // (Play song lives in the transport row next to Play/Stop.)
-            IconButton(
-              icon: const Icon(Icons.tune),
-              tooltip: l10n.trackerMixer,
-              onPressed: () => _showMixer(l10n),
-            ),
-            IconButton(
-              icon: Badge(
-                isLabelVisible: _activeInstrument > 0,
-                label: Text('$_activeInstrument'),
-                child: const Icon(Icons.queue_music),
-              ),
-              tooltip: l10n.trackerInstruments,
-              onPressed: _showInstrumentPanel,
-            ),
-            _blockMenu(l10n),
-            IconButton(
-              icon: const Icon(Icons.delete_sweep_outlined),
-              tooltip: l10n.trackerClear,
-              onPressed: _confirmClearAll,
-            ),
-            // E4 — the shared "Open in…" action. Restricted to what this screen
-            // can actually PUSH: offering a destination it has no route to
-            // would convert the user's song and then drop it.
-            OpenInMenu(
-              from: AppMode.tracker,
-              // WS-X1 — when this screen is editing a project track, say so:
-              // a tracker target is LIVE (edits travel back), everything else
-              // is a copy. Null when there is no project link, which keeps the
-              // pre-project wording exactly as it was.
-              liveKind: hasLiveProjectLink ? AppMode.tracker : null,
-              targets: const [AppMode.tab, AppMode.score],
-              documentBuilder: () => _song,
-              onConverted: _openConvertedElsewhere,
-            ),
-            PopupMenuButton<String>(
-              icon: const Icon(Icons.more_vert),
-              onSelected: (v) {
-                switch (v) {
-                  case 'addMusic':
-                    _addMusic();
-                  case 'import':
-                    _importModule();
-                  case 'importScore':
-                    _importScore();
-                  case 'demo':
-                    _loadDemo();
-                  case 'starterBeat':
-                    _applyStarterBeat();
-                  case 'soundLibrary':
-                    _showSoundLibrary();
-                  case 'addToProject':
-                    _addToProjectFromMenu();
-                  case 'shareSong':
-                    _shareSong();
-                  case 'loadSong':
-                    _loadSong();
-                  case 'saveSong':
-                    _saveToSongBook();
-                  case 'exportDoor':
-                    _exportDoor();
-                  case 'daw':
-                    sendToDaw();
-                  case 'shareBeat':
-                    shareBeat();
-                  case 'loadBeat':
-                    loadSharedBeat();
-                  case 'shareMelody':
-                    shareMelody();
-                  case 'loadMelody':
-                    loadSharedMelody();
-                  case 'workshop':
-                    _openInWorkshop();
-                  case 'flowTimeline':
-                    _showFlowTimeline();
-                }
-              },
-              itemBuilder: (ctx) => [
-                _menuSection(l10n.trackerMenuOpenLibrary),
-                _menuRow(
-                  'addMusic',
-                  Icons.library_music_outlined,
-                  l10n.musicPickerTitle,
-                ),
-                _menuRow('import', Icons.library_music, l10n.trackerImportMod),
-                _menuRow(
-                  'importScore',
-                  Icons.file_open_outlined,
-                  l10n.trackerImportScore,
-                ),
-                _menuRow('demo', Icons.auto_awesome, l10n.trackerLoadDemo),
-                _menuRow(
-                  'starterBeat',
-                  Icons.auto_fix_high,
-                  l10n.trackerStarterBeat,
-                ),
-                _menuRow(
-                  'soundLibrary',
-                  Icons.library_music,
-                  l10n.trackerSoundLibrary,
-                ),
-                const PopupMenuDivider(),
-                _menuSection(l10n.trackerMenuSaveExport),
-                _menuRow(
-                  'saveSong',
-                  Icons.bookmark_add_outlined,
-                  l10n.trackerSaveSong,
-                ),
-                _menuRow(
-                  'addToProject',
-                  Icons.playlist_add,
-                  l10n.projectAddTrack,
-                ),
-                _menuRow('shareSong', Icons.ios_share, l10n.trackerShareSong),
-                _menuRow(
-                  'loadSong',
-                  Icons.download_outlined,
-                  l10n.trackerLoadSong,
-                ),
-                // WS-X6 — one export door. These were five sibling rows in a
-                // flat menu, so the difference between "a sound file", "the
-                // notes" and "a tracker module" was something you had to
-                // already know. The door groups them by what you are trying to
-                // do; nothing was removed.
-                _menuRow('exportDoor', Icons.download, l10n.audioExportTitle),
-                _menuRow('daw', Icons.library_add, l10n.dawSend),
-                _menuSection(l10n.trackerMenuShareSend),
-                _menuRow('shareBeat', Icons.upload, l10n.beatShare),
-                _menuRow('loadBeat', Icons.download, l10n.beatLoadShared),
-                _menuRow(
-                  'shareMelody',
-                  Icons.upload,
-                  l10n.tuneShare,
-                  enabled: _melodicIndex() >= 0,
-                ),
-                _menuRow(
-                  'loadMelody',
-                  Icons.download,
-                  l10n.tuneLoadShared,
-                  enabled: canLoadSharedMelody,
-                ),
-                const PopupMenuDivider(),
-                _menuRow(
-                  'flowTimeline',
-                  Icons.timeline,
-                  l10n.trackerFlowTimeline,
-                ),
-                _menuRow('workshop', Icons.edit_note, l10n.trackerOpenWorkshop),
-              ],
-            ),
-          ],
+          actions: _toolbarActions(
+            l10n,
+            compact: width < 960,
+            canDock: SoundBrowserDock.fits(width),
+          ),
         ),
         body: SafeArea(
-          child: Focus(
-            focusNode: _focus,
-            autofocus: true,
-            onKeyEvent: _onKey,
-            child: GestureDetector(
-              // Tap anywhere on the grid area keeps keyboard focus for entry.
-              onTap: _focus.requestFocus,
-              behavior: HitTestBehavior.deferToChild,
-              child: Column(
-                children: [
-                  _commandBar(l10n),
-                  // WS-X6 — the clipboard band, INLINE above the grid so a chip
-                  // and the drop target are in one tree: that is what lets
-                  // something put on in another editor be tapped straight into
-                  // this pattern.
-                  if (_trayOpen)
-                    TrayPanel(
-                      tray: _tray,
-                      title: l10n.trayTitle,
-                      emptyHint: l10n.trayEmpty,
-                      onPlace: _placeFromTray,
+          child: SoundBrowserDock(
+            open: _browserOpen,
+            onClose: () => setState(() => _browserOpen = false),
+            showVoices: true,
+            child: Focus(
+              focusNode: _focus,
+              autofocus: true,
+              onKeyEvent: _onKey,
+              child: GestureDetector(
+                // Tap anywhere on the grid area keeps keyboard focus for entry.
+                onTap: _focus.requestFocus,
+                behavior: HitTestBehavior.deferToChild,
+                child: Column(
+                  children: [
+                    LayoutBuilder(
+                      builder: (_, constraints) => _commandBar(
+                        l10n,
+                        compact: constraints.maxWidth < 420,
+                      ),
                     ),
-                  const Divider(height: 1),
-                  Expanded(child: _grid(context)),
-                  const Divider(height: 1),
-                  if (_showScope) _scopeStrip(context),
-                  _pianoBar(l10n),
-                ],
+                    // WS-X6 — the clipboard band, INLINE above the grid so a chip
+                    // and the drop target are in one tree: that is what lets
+                    // something put on in another editor be tapped straight into
+                    // this pattern.
+                    if (_trayOpen)
+                      TrayPanel(
+                        tray: _tray,
+                        title: l10n.trayTitle,
+                        emptyHint: l10n.trayEmpty,
+                        onPlace: _placeFromTray,
+                      ),
+                    const Divider(height: 1),
+                    Expanded(child: _grid(context)),
+                    const Divider(height: 1),
+                    if (_showScope) _scopeStrip(context),
+                    _pianoBar(l10n),
+                  ],
+                ),
               ),
             ),
           ),
@@ -5961,7 +5513,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     _tray.add(
       kind: AppMode.tracker,
       label: AppLocalizations.of(context)!.trackerAdvancedTitle,
-      document: _song,
+      document: _song.snapshot(),
     );
     setState(() => _trayOpen = true);
   }
@@ -6003,35 +5555,20 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// Loop target there is exactly one document shape to handle here.
   Future<bool> _dropHere(MusicDragPayload payload) async {
     final plan = _dropPlan(payload);
-    if (plan == null) return false;
-
-    if (plan.decision.needsConfirmation || plan.warnings.isNotEmpty) {
-      // Only a drop that COSTS something asks. Making people dismiss a dialog
-      // on every drop is how they learn to dismiss the one that mattered.
-      final proceed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(AppLocalizations.of(ctx)!.trackerDropLossyTitle),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [for (final line in plan.warnings) Text(line)],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: Text(MaterialLocalizations.of(ctx).cancelButtonLabel),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(AppLocalizations.of(ctx)!.trackerDropAnyway),
-            ),
-          ],
-        ),
-      );
-      if (proceed != true || !mounted) return false;
+    if (plan == null) {
+      final reason = _dropDecision(payload).reason;
+      if (reason != null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(reason)));
+      }
+      return false;
     }
-    _commitDrop(plan.fitted);
+
+    if (plan.warnings.isNotEmpty) {
+      final proceed = await confirmMusicDrop(context, plan.warnings);
+      if (!proceed || !mounted) return false;
+    }
+    _commitDrop(plan.fitted, payload.credits);
     return true;
   }
 
@@ -6053,22 +5590,27 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
     // longer grid has to be cut to land. The bridge answered honestly for the
     // conversion it did; the trim is ours, and hiding it would be exactly the
     // "lossy drop that did not ask" the protocol exists to prevent.
-    final fitted = fitCellsToPattern(
-      document.engine.exportCells(),
-      channels: _song.channelCount,
+    final fitted = fitChannelsToPattern(
+      document.channels,
+      _song.channels,
       rows: _song.rows,
     );
     return (
       decision: decision,
       fitted: fitted,
       warnings: <String>[
-        if (decision.report case final report?) ...[
-          for (final lost in report.lost) '• $lost',
-          for (final near in report.approximated) '~ $near',
-        ],
+        ...decision.warnings,
         if (fitted.droppedNotes > 0)
-          '• ${fitted.droppedNotes} notes do not fit this pattern '
+          '• ${fitted.droppedNotes} ${fitted.droppedNotes == 1 ? 'note does' : 'notes do'} not fit this pattern '
               '(${_song.channelCount} channels × ${_song.rows} rows)',
+        if (fitted.changedVoices)
+          '~ these notes use the instruments in the destination pattern',
+        if (document.timing.tempoBpm != _song.timing.tempoBpm ||
+            document.timing.swing != _song.timing.swing ||
+            document.timing.stepsPerBeat != _song.timing.stepsPerBeat ||
+            document.timing.meter != _song.timing.meter)
+          '~ the pattern keeps the destination tempo, swing and beat grid',
+        if (document.order.length > 1) '• the song order stays behind',
         if (document.patterns.length > 1)
           '• only the current pattern lands — the other '
               '${document.patterns.length - 1} stay behind',
@@ -6080,9 +5622,13 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   ///
   /// Through the ordinary edit path deliberately: that is what makes overwriting
   /// the pattern an acceptable thing for a drop to do at all.
-  void _commitDrop(FittedPattern fitted) {
+  void _commitDrop(FittedPattern fitted, ScoreCredits credits) {
     _pushUndo();
     setState(() {
+      _song.scoreCredits = ScoreCredits.shared([
+        ..._song.scoreCredits.all,
+        ...credits.all,
+      ]);
       for (var channel = 0; channel < fitted.cells.length; channel++) {
         _song.engine.setChannelCells(channel, fitted.cells[channel]);
       }
@@ -6115,7 +5661,14 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
         children: [
           SizedBox(width: _rowNumWidth),
           for (var c = 0; c < _song.channelCount; c++)
-            _channelHeader(c, scheme),
+            SoundDropTarget(
+              key: ValueKey('tracker-browser-channel-$c'),
+              onVoice: (saved) => unawaited(
+                _assignSavedInstrument(saved, _channelAssignment(c)),
+              ),
+              onPreset: (chain) => setChannelFxChain(c, chain),
+              child: _channelHeader(c, scheme),
+            ),
         ],
       ),
     );
@@ -6129,20 +5682,16 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   /// being a shelf rather than a per-surface list.
   Future<void> _showChannelFx(int channel) async {
     final l10n = AppLocalizations.of(context)!;
+    final target = _song.channels[channel];
+    List<FxSpec>? edited;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (sheetContext) => StatefulBuilder(
         builder: (context, setSheetState) {
-          void apply(List<FxSpec> chain) {
-            // No screen `setState`: the rack's sliders fire per drag FRAME, and
-            // nothing in this screen's build reads the chain — the same trap the
-            // Tab Workshop's rig sheet had, and the reason its drags used to
-            // rebuild a whole grid at 60 fps.
-            _song.engine.setChannelFxChain(channel, chain);
-            setSheetState(() {});
-          }
+          final chain = edited ?? target.fxChain;
+          void apply(List<FxSpec> next) => setSheetState(() => edited = next);
 
           return SafeArea(
             child: Padding(
@@ -6152,7 +5701,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '${_song.channels[channel].instrument.id} — '
+                    '${target.instrument.id} — '
                     '${l10n.trackerFxAdvanced}',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
@@ -6166,9 +5715,9 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
                       onPressed: () async {
                         final picked = await showFxPresetSheet(
                           context,
-                          current: _song.channels[channel].fxChain,
+                          current: chain,
                         );
-                        if (picked == null) return;
+                        if (picked == null || !context.mounted) return;
                         apply(picked);
                       },
                     ),
@@ -6178,7 +5727,7 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
                     child: SingleChildScrollView(
                       child: FxRack(
                         key: const ValueKey('tracker-channel-fx'),
-                        chain: _song.channels[channel].fxChain,
+                        chain: chain,
                         dense: true,
                         onChanged: apply,
                       ),
@@ -6191,10 +5740,13 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
         },
       ),
     );
-    if (!mounted) return;
-    // One re-render when the sheet closes, rather than per slider frame.
-    setState(() {});
-    _syncPlayback();
+    // Commit one edit for the whole rack, including any preset selection.
+    if (!mounted ||
+        channel >= _song.channelCount ||
+        !identical(_song.channels[channel], target)) {
+      return;
+    }
+    if (edited case final chain?) setChannelFxChain(channel, chain);
   }
 
   @override
@@ -6202,9 +5754,21 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
 
   @override
   void setChannelFxChain(int channel, List<FxSpec> chain) {
-    _song.engine.setChannelFxChain(channel, chain);
-    setState(() {});
-    _syncPlayback();
+    final target = _song.channels[channel];
+    final before = List.of(target.fxChain);
+    final legacy = List.of(target.effects);
+    final after = List.of(chain);
+    _editChannel(
+      label: AppLocalizations.of(context)!.trackerFxAdvanced,
+      apply: () => _song.engine.setChannelFxChain(channel, after),
+      restore: () {
+        if (legacy.isNotEmpty && before.isEmpty) {
+          _song.engine.setChannelEffects(channel, legacy);
+        } else {
+          _song.engine.setChannelFxChain(channel, before);
+        }
+      },
+    );
   }
 
   Widget _channelHeader(int c, ColorScheme scheme) {
@@ -6225,10 +5789,12 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
           // offered them. A long-press rather than another header button
           // because this header is 74 px wide and already carries three.
           InkWell(
+            key: ValueKey('tracker-channel-voice-$c'),
             onLongPress: () => _showChannelFx(c),
             onTap: () => _pickInstrument(c),
             child: Text(
-              _song.channels[c].instrument.id,
+              _song.channels[c].name ?? _song.channels[c].instrument.id,
+              maxLines: 1,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
               style: TextStyle(
@@ -6378,11 +5944,10 @@ class _AdvancedTrackerScreenState extends State<AdvancedTrackerScreen>
   Widget _rowWidget(
     int row,
     int activeRow,
-    int stepsPerBeat,
+    TrackerMeter meter,
     ColorScheme scheme,
   ) {
     final isActive = row == activeRow;
-    final meter = _meterFor(stepsPerBeat);
     // Bar before beat: every bar row is also a beat row.
     final isMeasure = meter.isBar(row);
     final isBeat = meter.isBeat(row);

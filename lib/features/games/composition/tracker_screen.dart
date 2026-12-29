@@ -34,6 +34,7 @@ import 'package:comet_beat/core/audio/tracker_song.dart';
 import 'package:comet_beat/core/audio/tracker_song_module.dart'
     show moduleDocFromSong;
 import 'package:comet_beat/core/audio/voice_clip_recorder.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/core/services/audio_service.dart';
 import 'package:comet_beat/core/services/beat_bridge.dart';
 import 'package:comet_beat/core/services/gapless_loop_player.dart';
@@ -49,6 +50,7 @@ import 'package:comet_beat/features/sound_lab/my_instruments_sheet.dart'
     show showMyInstrumentsSheet;
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/music_io/deliver_export.dart';
+import 'package:comet_beat/shared/music_io/license_gate.dart';
 import 'package:comet_beat/shared/score_theme.dart';
 import 'package:comet_beat/shared/tutorial/app_guides.dart';
 import 'package:comet_beat/shared/widgets/fx_preset_sheet.dart';
@@ -62,7 +64,11 @@ import 'package:flutter/scheduler.dart';
 import 'package:provider/provider.dart';
 
 class TrackerScreen extends StatefulWidget {
-  const TrackerScreen({super.key, this.initialSong});
+  const TrackerScreen({super.key, this.initialSong, this.captureVoice});
+
+  /// Supply mono samples in [-1, 1] at the synth sample rate. Defaults to
+  /// a two-second microphone recording.
+  final Future<Float64List> Function()? captureVoice;
 
   /// An optional Advanced-mode song to open with — the Advanced→Beginner switch
   /// hands its groove down here. Lossy on purpose (the kid grid is 8 steps,
@@ -230,6 +236,7 @@ abstract interface class TrackerTester {
 class _TrackerScreenState extends State<TrackerScreen>
     with SingleTickerProviderStateMixin
     implements TrackerTester {
+  ScoreCredits _credits = const ScoreCredits.empty();
   final _engine = TrackerEngine(
     timing: const TrackerTiming(
       rows: TrackerScreen.steps,
@@ -533,7 +540,8 @@ class _TrackerScreenState extends State<TrackerScreen>
     final parts = _trackerScoreParts();
     if (parts == null) return false;
     songs.addSong(
-      ImportedSong(
+      ImportedSong.fromWorkshop(
+        credits: _credits,
         id: 'tracker-${DateTime.now().millisecondsSinceEpoch}',
         title: title,
         musicXml: multiPartToMusicXml(parts.score, partNames: parts.names),
@@ -579,7 +587,7 @@ class _TrackerScreenState extends State<TrackerScreen>
       timing: _engine.timing,
       patterns: patterns,
       order: order,
-    );
+    )..scoreCredits = _credits;
   }
 
   /// Loads an Advanced-mode [song] onto the kid grid (the Advanced→Beginner
@@ -588,6 +596,7 @@ class _TrackerScreenState extends State<TrackerScreen>
   /// note snapped to the (wide) pentatonic; drums, and any channels/patterns
   /// beyond the grid, are dropped. A one-time notice tells the kid what changed.
   void _loadFromSong(TrackerSong song) {
+    _credits = song.scoreCredits;
     song.syncCurrent(); // flush live edits into patterns[current] before reading
     final steps = _engine.rows;
     final pitchedDest = [
@@ -741,6 +750,7 @@ class _TrackerScreenState extends State<TrackerScreen>
           s < imp.patterns.length ? fullSnap(imp.patterns[s]) : emptySnap();
     }
     _engine.importCells(_slots[0]);
+    _credits = const ScoreCredits.empty();
     setState(() {
       _selected = 0;
       _currentSlot = 0;
@@ -862,9 +872,16 @@ class _TrackerScreenState extends State<TrackerScreen>
 
   /// Hands an export to the user — a Save dialog on desktop, the share sheet
   /// on mobile, a download on the web (see [deliverExport]).
-  Future<void> _deliver(Uint8List bytes, String name, String label) {
+  Future<void> _deliver(Uint8List bytes, String name, String label) async {
+    if (!await confirmLicenseObligations(
+          context,
+          obligationsFor(_credits.all),
+        ) ||
+        !mounted) {
+      return;
+    }
     final l10n = AppLocalizations.of(context)!;
-    return deliverExport(
+    await deliverExport(
       ScaffoldMessenger.of(context),
       bytes: bytes,
       suggestedName: name,
@@ -1092,7 +1109,7 @@ class _TrackerScreenState extends State<TrackerScreen>
     final failed = AppLocalizations.of(context)!.trackerRecordFailed;
     setState(() => _isRecording = true);
     try {
-      final raw = await _recorder.record();
+      final raw = await (widget.captureVoice?.call() ?? _recorder.record());
       if (!mounted) return;
       setState(() => _isRecording = false);
       _assignVoice(raw, fx);
@@ -1181,16 +1198,22 @@ class _TrackerScreenState extends State<TrackerScreen>
     if (ch < 0) return;
     final steps = _engine.rows;
     final rows = <Drum, List<bool>>{};
+    final velocities = <Drum, List<double>>{};
     for (var s = 0; s < steps; s++) {
-      final midi = _engine.cellAt(ch, s).midi;
+      final cell = _engine.cellAt(ch, s);
+      final midi = cell.midi;
       if (midi == null) continue;
       final drum = Drum.values[midi.clamp(0, Drum.values.length - 1)];
       (rows[drum] ??= List<bool>.filled(steps, false))[s] = true;
+      if (cell.volume case final volume?) {
+        (velocities[drum] ??= List.filled(steps, 1.0))[s] = volume;
+      }
     }
     if (rows.isEmpty) return;
     BeatBridge.instance.publish(
       SharedBeat(
         rows: rows,
+        velocities: velocities.isEmpty ? null : velocities,
         tempoBpm: _engine.timing.tempoBpm,
         source: 'tracker',
       ),
@@ -1203,7 +1226,7 @@ class _TrackerScreenState extends State<TrackerScreen>
 
   @override
   bool get canLoadSharedBeat =>
-      BeatBridge.instance.hasBeat && _percussionIndex() >= 0;
+      BeatBridge.instance.availableFor() != null && _percussionIndex() >= 0;
 
   /// Maps any shared drum onto the beginner grid's kick / snare / hat.
   Drum _beginnerVoice(Drum d) => switch (d) {
@@ -1214,21 +1237,24 @@ class _TrackerScreenState extends State<TrackerScreen>
 
   @override
   void loadSharedBeat() {
-    final shared = BeatBridge.instance.current;
-    if (shared == null || shared.isEmpty) return;
+    final shared = BeatBridge.instance.availableFor();
+    if (shared == null) return;
     final ch = _percussionIndex();
     if (ch < 0) return;
     final steps = _engine.rows;
     final fitted = shared.rowsFitted(steps);
-    // Collapse to the loudest voice per step: kick beats snare beats hat.
+    // Collapse by voice priority: kick beats snare beats hat.
     const priority = [Drum.kick, Drum.snare, Drum.hat];
     for (var s = 0; s < steps; s++) {
       Drum? pick;
+      double? volume;
       for (final d in Drum.values) {
         if (!fitted[d]![s]) continue;
         final v = _beginnerVoice(d);
         if (pick == null || priority.indexOf(v) < priority.indexOf(pick)) {
           pick = v;
+          final gain = shared.velocityAt(d, s);
+          volume = gain == 1.0 ? null : gain;
         }
       }
       _engine.setCell(
@@ -1236,7 +1262,7 @@ class _TrackerScreenState extends State<TrackerScreen>
         s,
         pick == null
             ? TrackerCell.empty
-            : TrackerCell(midi: pick.index, volume: 1),
+            : TrackerCell(midi: pick.index, volume: volume),
       );
     }
     setState(() {});
@@ -1267,6 +1293,7 @@ class _TrackerScreenState extends State<TrackerScreen>
         cells: patternCellsFromMidiRows(rows),
         tempoBpm: _engine.timing.tempoBpm,
         source: 'tracker',
+        credits: _credits,
       ),
     );
     if (!mounted) return;
@@ -1277,11 +1304,11 @@ class _TrackerScreenState extends State<TrackerScreen>
 
   @override
   bool get canLoadSharedMelody =>
-      MelodyBridge.instance.hasMelody && _melodicIndex() >= 0;
+      MelodyBridge.instance.availableFor() != null && _melodicIndex() >= 0;
 
   @override
   void loadSharedMelody() {
-    final shared = MelodyBridge.instance.current;
+    final shared = MelodyBridge.instance.availableFor();
     if (shared == null || shared.isEmpty) return;
     final ch = _melodicIndex();
     if (ch < 0) return;
@@ -1291,6 +1318,7 @@ class _TrackerScreenState extends State<TrackerScreen>
       steps,
       transpose: shared.key,
     );
+    _credits = ScoreCredits.shared([..._credits.all, ...shared.credits.all]);
     for (var s = 0; s < steps; s++) {
       final midi = rows[s];
       _engine.setCell(
@@ -1642,10 +1670,12 @@ class _TrackerScreenState extends State<TrackerScreen>
   void _showRecordSheet() {
     showModalBottomSheet<void>(
       context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
       builder: (sheetContext) {
         final l10n = AppLocalizations.of(sheetContext)!;
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1656,6 +1686,7 @@ class _TrackerScreenState extends State<TrackerScreen>
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 12),
+                Text(l10n.workshopPlaybackSpeed),
                 // Speed (time-stretch, pitch preserved) — sticky across records.
                 StatefulBuilder(
                   builder: (context, setSheetState) => Wrap(
@@ -1677,6 +1708,7 @@ class _TrackerScreenState extends State<TrackerScreen>
                   ),
                 ),
                 const SizedBox(height: 12),
+                Text(l10n.trackerChannelVoice),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -1853,258 +1885,288 @@ class _TrackerScreenState extends State<TrackerScreen>
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              Text(
-                l10n.trackerPrompt,
-                style: Theme.of(context).textTheme.bodyMedium,
-                textAlign: TextAlign.center,
-              ),
-              if (_engine.isEmpty) ...[
-                const SizedBox(height: 8),
-                FilledButton.icon(
-                  key: const ValueKey('tracker-starter-groove'),
-                  onPressed: importDemo,
-                  icon: const Icon(Icons.auto_awesome),
-                  label: Text(l10n.trackerDemoTune),
-                ),
-              ],
-              const SizedBox(height: 10),
-              // Instrument tabs — pick the channel you're editing.
-              ValueListenableBuilder<double>(
-                valueListenable: _progress,
-                builder: (context, progress, _) => Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    for (var i = 0; i < _engine.channels.length; i++)
-                      Column(
-                        children: [
-                          _ChannelChip(
-                            label: _channelLabel(l10n, _engine.channels[i].id),
-                            icon: _channelIcons[_engine.channels[i].id]!,
-                            selected: i == _selected,
-                            hasNotes: _engine.channels[i].hasAnyNote,
-                            onTap: () => setState(() => _selected = i),
-                          ),
-                          const SizedBox(height: 4),
-                          Container(
-                            width: 80,
-                            height: 24,
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(
-                                color: Theme.of(context).dividerColor,
-                              ),
-                            ),
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(4),
-                              child: OscilloscopeWidget(
-                                pcm: _engine.getStem(i),
-                                progress: progress,
-                                waveColor: i == _selected
-                                    ? Theme.of(context).colorScheme.primary
-                                    : Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant,
-                                backgroundColor: Theme.of(context)
-                                    .colorScheme
-                                    .surfaceContainerLowest,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-              // Pattern slots (A–D) — build a few patterns, then Play song.
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final gridRows = _gridRows(_selected);
+              // Keep the grid playable when chips wrap or the song grows.
+              final scroll = constraints.maxWidth < 720 ||
+                  constraints.maxHeight < 740 ||
+                  _wideRange ||
+                  _order.length > 8 ||
+                  MediaQuery.textScalerOf(context).scale(14) > 16;
+              final grid = Column(
                 children: [
-                  Text(
-                    l10n.trackerPattern,
-                    style: Theme.of(context).textTheme.labelMedium,
-                  ),
-                  const SizedBox(width: 8),
-                  for (var i = 0; i < _slotCount; i++)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 3),
-                      child: ChoiceChip(
-                        label: Text(String.fromCharCode(65 + i)), // A B C D
-                        selected: i == _currentSlot,
-                        onSelected: (_) => _selectSlot(i),
-                        side: (i != _currentSlot && !_slotEmpty(_slots[i]))
-                            ? BorderSide(
-                                color: Theme.of(context).colorScheme.primary,
-                                width: 1.5,
-                              )
-                            : null,
-                      ),
-                    ),
-                ],
-              ),
-              // Song order-list: the play sequence; the sounding entry lights up.
-              Row(
-                children: [
-                  Text(
-                    l10n.trackerSong,
-                    style: Theme.of(context).textTheme.labelMedium,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: ValueListenableBuilder<int>(
-                      valueListenable: _playingOrder,
-                      builder: (context, playing, _) => Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        children: [
-                          for (var i = 0; i < _order.length; i++)
-                            InputChip(
-                              label: Text(String.fromCharCode(65 + _order[i])),
-                              selected: i == playing,
-                              onDeleted: () => _removeFromOrder(i),
-                            ),
-                          ActionChip(
-                            avatar: const Icon(Icons.add, size: 16),
-                            label: Text(String.fromCharCode(65 + _currentSlot)),
-                            onPressed: () => _addToOrder(_currentSlot),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              FilledButton.icon(
-                key: const ValueKey('tracker-play-song'),
-                onPressed: songHasContent ? _playSong : null,
-                icon: const Icon(Icons.play_arrow),
-                label: Text(l10n.trackerPlaySong),
-              ),
-              const SizedBox(height: 8),
-              _Playhead(step: _step, steps: _engine.rows),
-              const SizedBox(height: 8),
-              // The selected channel's grid: pentatonic pitch rows, or drum rows.
-              Expanded(
-                child: Column(
-                  children: [
-                    for (final gridRow in _gridRows(_selected))
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 3),
-                          child: Row(
-                            children: [
-                              if (gridRow.icon != null)
-                                SizedBox(
-                                  width: 24,
-                                  child: Icon(
-                                    gridRow.icon,
-                                    size: 16,
-                                    color: gridRow.color,
-                                  ),
+                  for (final (row, gridRow) in gridRows.indexed)
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 3),
+                        child: Row(
+                          children: [
+                            if (gridRow.icon != null)
+                              SizedBox(
+                                width: 24,
+                                child: Icon(
+                                  gridRow.icon,
+                                  size: 16,
+                                  color: gridRow.color,
                                 ),
-                              for (var step = 0; step < _engine.rows; step++)
-                                Expanded(
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 3,
-                                    ),
-                                    child: _Cell(
-                                      color: gridRow.color,
-                                      active: _engine
-                                              .cellAt(_selected, step)
-                                              .midi ==
-                                          gridRow.code,
-                                      soft: _engine
-                                              .cellAt(_selected, step)
-                                              .volume !=
-                                          null,
-                                      onTap: () =>
-                                          _onTapCode(gridRow.code, step),
-                                      onLongPress: () =>
-                                          _onLongPressCode(gridRow.code, step),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              // The "score view": ALL pitched channels as stacked staves (the
-              // full multi-part notation), or a rest bar when nothing's placed.
-              if (_showNotation) ...[
-                const SizedBox(height: 8),
-                Builder(
-                  builder: (context) {
-                    final parts = trackerToScoreParts(
-                      _engine.channels,
-                      _engine.timing,
-                    );
-                    final scores = parts.isEmpty ? [_selectedScore] : parts;
-                    return SizedBox(
-                      height: scores.length > 1 ? 140 : 92,
-                      child: Card(
-                        child: SingleChildScrollView(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              for (final s in scores)
-                                Padding(
+                              ),
+                            for (var step = 0; step < _engine.rows; step++)
+                              Expanded(
+                                child: Padding(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 4,
+                                    horizontal: 3,
                                   ),
-                                  child: StaffView(
-                                    score: s,
-                                    staffSpace: 7,
-                                    theme: kidsScoreTheme,
+                                  child: _Cell(
+                                    key: ValueKey('tracker-cell-$row-$step'),
+                                    color: gridRow.color,
+                                    active:
+                                        _engine.cellAt(_selected, step).midi ==
+                                            gridRow.code,
+                                    soft: _engine
+                                            .cellAt(_selected, step)
+                                            .volume !=
+                                        null,
+                                    onTap: () => _onTapCode(gridRow.code, step),
+                                    onLongPress: () =>
+                                        _onLongPressCode(gridRow.code, step),
                                   ),
                                 ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              );
+              final record = OutlinedButton.icon(
+                key: const ValueKey('tracker-record'),
+                onPressed: _isRecording ? null : _showRecordSheet,
+                icon: Icon(_isRecording ? Icons.mic : Icons.mic_none),
+                label: Text(
+                  _isRecording ? l10n.trackerRecording : l10n.trackerRecord,
+                ),
+              );
+              final editor = Column(
+                children: [
+                  Text(
+                    l10n.trackerPrompt,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                    textAlign: TextAlign.center,
+                  ),
+                  if (_engine.isEmpty) ...[
+                    const SizedBox(height: 8),
+                    FilledButton.icon(
+                      key: const ValueKey('tracker-starter-groove'),
+                      onPressed: importDemo,
+                      icon: const Icon(Icons.auto_awesome),
+                      label: Text(l10n.trackerDemoTune),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  // Instrument tabs — pick the channel you're editing.
+                  ValueListenableBuilder<double>(
+                    valueListenable: _progress,
+                    builder: (context, progress, _) => Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        for (var i = 0; i < _engine.channels.length; i++)
+                          Column(
+                            children: [
+                              _ChannelChip(
+                                label:
+                                    _channelLabel(l10n, _engine.channels[i].id),
+                                icon: _channelIcons[_engine.channels[i].id]!,
+                                selected: i == _selected,
+                                hasNotes: _engine.channels[i].hasAnyNote,
+                                onTap: () => setState(() => _selected = i),
+                              ),
+                              const SizedBox(height: 4),
+                              Container(
+                                width: 80,
+                                height: 24,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(
+                                    color: Theme.of(context).dividerColor,
+                                  ),
+                                ),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(4),
+                                  child: OscilloscopeWidget(
+                                    pcm: _engine.getStem(i),
+                                    progress: progress,
+                                    waveColor: i == _selected
+                                        ? Theme.of(context).colorScheme.primary
+                                        : Theme.of(context)
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                    backgroundColor: Theme.of(context)
+                                        .colorScheme
+                                        .surfaceContainerLowest,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  // Allow the label and slots to wrap on short phone widths.
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        l10n.trackerPattern,
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      const SizedBox(width: 8),
+                      for (var i = 0; i < _slotCount; i++)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 3),
+                          child: ChoiceChip(
+                            key: ValueKey('tracker-slot-$i'),
+                            label: Text(String.fromCharCode(65 + i)), // A B C D
+                            selected: i == _currentSlot,
+                            onSelected: (_) => _selectSlot(i),
+                            side: (i != _currentSlot && !_slotEmpty(_slots[i]))
+                                ? BorderSide(
+                                    color:
+                                        Theme.of(context).colorScheme.primary,
+                                    width: 1.5,
+                                  )
+                                : null,
+                          ),
+                        ),
+                    ],
+                  ),
+                  // Song order-list: the play sequence; the sounding entry lights up.
+                  Row(
+                    children: [
+                      Text(
+                        l10n.trackerSong,
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ValueListenableBuilder<int>(
+                          valueListenable: _playingOrder,
+                          builder: (context, playing, _) => Wrap(
+                            spacing: 4,
+                            runSpacing: 4,
+                            children: [
+                              for (var i = 0; i < _order.length; i++)
+                                InputChip(
+                                  label:
+                                      Text(String.fromCharCode(65 + _order[i])),
+                                  selected: i == playing,
+                                  onDeleted: () => _removeFromOrder(i),
+                                ),
+                              ActionChip(
+                                avatar: const Icon(Icons.add, size: 16),
+                                key: const ValueKey('tracker-append-slot'),
+                                label: Text(
+                                  String.fromCharCode(65 + _currentSlot),
+                                ),
+                                onPressed: () => _addToOrder(_currentSlot),
+                              ),
                             ],
                           ),
                         ),
                       ),
-                    );
-                  },
-                ),
-              ],
-              const SizedBox(height: 10),
-              // One Wrap for the tempo chips + Record/Clear so they flow onto a
-              // second line instead of overflowing on a narrow phone (the German
-              // button labels are wider than English).
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  for (final bpm in TrackerScreen.tempos)
-                    ChoiceChip(
-                      label: Text(_tempoLabel(l10n, bpm)),
-                      selected: _engine.timing.tempoBpm == bpm,
-                      onSelected: (_) => _setTempo(bpm),
-                    ),
-                  OutlinedButton.icon(
-                    onPressed: _isRecording ? null : _showRecordSheet,
-                    icon: Icon(_isRecording ? Icons.mic : Icons.mic_none),
-                    label: Text(
-                      _isRecording ? l10n.trackerRecording : l10n.trackerRecord,
-                    ),
+                    ],
                   ),
-                  OutlinedButton.icon(
-                    onPressed: _engine.isEmpty ? null : _clearAll,
-                    icon: const Icon(Icons.clear),
-                    label: Text(l10n.trackerClear),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (scroll) record,
+                      FilledButton.icon(
+                        key: const ValueKey('tracker-play-song'),
+                        onPressed: songHasContent ? _playSong : null,
+                        icon: const Icon(Icons.play_arrow),
+                        label: Text(l10n.trackerPlaySong),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  _Playhead(step: _step, steps: _engine.rows),
+                  const SizedBox(height: 8),
+                  if (scroll)
+                    SizedBox(height: gridRows.length * 46.0, child: grid)
+                  else
+                    Expanded(child: grid),
+                  // The "score view": ALL pitched channels as stacked staves (the
+                  // full multi-part notation), or a rest bar when nothing's placed.
+                  if (_showNotation) ...[
+                    const SizedBox(height: 8),
+                    Builder(
+                      builder: (context) {
+                        final parts = trackerToScoreParts(
+                          _engine.channels,
+                          _engine.timing,
+                        );
+                        final scores = parts.isEmpty ? [_selectedScore] : parts;
+                        return SizedBox(
+                          height: scores.length > 1 ? 140 : 92,
+                          child: Card(
+                            child: SingleChildScrollView(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (final s in scores)
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 4,
+                                      ),
+                                      child: StaffView(
+                                        score: s,
+                                        staffSpace: 7,
+                                        theme: kidsScoreTheme,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  // One Wrap for the tempo chips + Record/Clear so they flow onto a
+                  // second line instead of overflowing on a narrow phone (the German
+                  // button labels are wider than English).
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      for (final bpm in TrackerScreen.tempos)
+                        ChoiceChip(
+                          label: Text(_tempoLabel(l10n, bpm)),
+                          selected: _engine.timing.tempoBpm == bpm,
+                          onSelected: (_) => _setTempo(bpm),
+                        ),
+                      if (!scroll) record,
+                      OutlinedButton.icon(
+                        onPressed: _engine.isEmpty ? null : _clearAll,
+                        icon: const Icon(Icons.clear),
+                        label: Text(l10n.trackerClear),
+                      ),
+                    ],
                   ),
                 ],
-              ),
-            ],
+              );
+              return scroll ? SingleChildScrollView(child: editor) : editor;
+            },
           ),
         ),
       ),
@@ -2201,6 +2263,7 @@ class _Cell extends StatelessWidget {
     required this.active,
     required this.onTap,
     required this.onLongPress,
+    super.key,
     this.soft = false,
   });
 

@@ -154,7 +154,8 @@ int _topMidi(NoteElement note) {
 ///
 /// Returns null when the score carries no sounding note at all — the caller
 /// should say so rather than install a silent track.
-({List<PatternCell> cells, ScoreToLoopReport report})? loopCellsFromScore(
+({List<PatternCell> cells, ScoreToLoopReport report, int partIndex})?
+    loopCellsFromScore(
   MultiPartScore mp, {
   int steps = kPatternSteps,
 }) {
@@ -164,6 +165,7 @@ int _topMidi(NoteElement note) {
   if (walked.rows.every((r) => r == null)) return null;
   return (
     cells: patternCellsFromMidiRows(walked.rows, steps: steps),
+    partIndex: mp.parts.indexOf(part),
     report: walked.report,
   );
 }

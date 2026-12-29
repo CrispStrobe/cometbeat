@@ -5,17 +5,22 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:comet_beat/core/audio/daw_sources.dart' show TrackerSource;
+import 'package:comet_beat/core/audio/daw_sources.dart'
+    show ScoreSource, TrackerSource;
 import 'package:comet_beat/core/audio/daw_timeline.dart'
     show DawClipEffectType, DawFadeCurve, SampleSource, kDawSampleRate;
+import 'package:comet_beat/core/audio/tracker_engine.dart' show TrackerCell;
 import 'package:comet_beat/core/audio/tracker_song.dart' show TrackerSong;
+import 'package:comet_beat/core/midi/midi_input.dart';
 import 'package:comet_beat/core/services/daw_service.dart';
 import 'package:comet_beat/core/services/transport_service.dart';
 import 'package:comet_beat/features/games/composition/advanced_tracker_screen.dart'
-    show AdvancedTrackerScreen;
+    show AdvancedTrackerScreen, AdvancedTrackerTester;
 import 'package:comet_beat/features/games/composition/daw_screen.dart';
 import 'package:comet_beat/features/sound_lab/sample_clip_store.dart';
+import 'package:comet_beat/features/workshop/screens/composition_workshop_screen.dart';
 import 'package:comet_beat/shared/music_io/audio_export.dart';
+import 'package:comet_beat/shared/widgets/piano_keyboard.dart';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -828,31 +833,132 @@ void main() {
     expect(kDawClipEffectTypes.toSet(), hasLength(kDawClipEffectTypes.length));
   });
 
-  testWidgets('a tracker clip offers the way back to the Tracker',
+  testWidgets('Tracker MIDI edits replace the clip only on send',
       (tester) async {
-    // W4: material that arrived from the Tracker must be able to go home. The
-    // clip still holds the TrackerSong, so the inspector shows the same "Open
-    // in editor" door a score clip gets — otherwise the Audio Editor is a
-    // one-way street for anything but engraved music.
     await _pumpDaw(tester);
-    final service = Provider.of<DawService>(
-      tester.element(find.byType(DawScreen)),
-      listen: false,
+    final service = tester.element(find.byType(DawScreen)).read<DawService>();
+    final song = TrackerSong();
+    song.engine.setCell(0, 4, const TrackerCell(midi: 60));
+    service.addClip(TrackerSource(song), track: 1, startMs: 2000);
+    expect(service.trimClipEdge(1, 0, leading: true, deltaMs: 100), 100);
+    final original = service.timeline.tracks[1].clips.single;
+    final originalSong = (original.source as TrackerSource).song;
+    await tester.pumpAndSettle();
+
+    Future<AdvancedTrackerTester> openClip() async {
+      await tester.tap(find.text('🎹'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open in editor'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      final screen = find.byType(AdvancedTrackerScreen);
+      if (find.byType(BottomSheet).evaluate().isNotEmpty) {
+        Navigator.of(tester.element(screen)).pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+      return tester.state<State<AdvancedTrackerScreen>>(screen)
+          as AdvancedTrackerTester;
+    }
+
+    var tracker = await openClip();
+    tracker.debugMidiInput.send(
+      const MidiMessage(kind: MidiMessageKind.noteOn, data1: 64, data2: 100),
     );
-    service.addClip(TrackerSource(TrackerSong()));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('🎹'));
-    await tester.pumpAndSettle();
-    expect(find.text('Open in editor'), findsOneWidget);
-
-    await tester.tap(find.text('Open in editor'));
-    // Explicit pumps, not pumpAndSettle: the Tracker runs a continuous ticker,
-    // so settling never completes.
     await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
-    // Straight to the Tracker — no format sheet, because nothing is converted.
-    expect(find.byType(AdvancedTrackerScreen), findsOneWidget);
+    expect(tracker.noteCount, 2);
+    expect(originalSong.engine.cellAt(0, 0).midi, isNull);
+
+    Navigator.of(tester.element(find.byType(AdvancedTrackerScreen))).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    expect(service.timeline.tracks[1].clips.single, same(original));
+
+    tracker = await openClip();
+    expect(tracker.noteCount, 1);
+    tracker.debugMidiInput.send(
+      const MidiMessage(kind: MidiMessageKind.noteOn, data1: 67, data2: 100),
+    );
+    await tester.pump();
+    tracker.sendToDaw();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    final edited = service.timeline.tracks[1].clips.single;
+    expect((edited.source as TrackerSource).song.engine.cellAt(0, 0).midi, 67);
+    expect(edited.startMs, original.startMs);
+    expect(edited.trimStartMs, original.trimStartMs);
+    expect(service.clipCount, 1);
+    service.undo();
+    expect(
+      service.timeline.tracks[1].clips.single.source,
+      same(original.source),
+    );
+    expect(originalSong.engine.cellAt(0, 0).midi, isNull);
+  });
+
+  testWidgets('a blank Score lands on the chosen lane at the playhead',
+      (tester) async {
+    await _pumpDaw(tester);
+    final service = tester.element(find.byType(DawScreen)).read<DawService>();
+    service.setBpm(150);
+    final daw = _daw(tester);
+    daw.seekTo(2400);
+    await tester.pump();
+
+    await tester.tap(find.text('B').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('daw-lane-new-score')));
+    await tester.pumpAndSettle();
+    final finder = find.byType(CompositionWorkshopScreen);
+    final score = tester.state<State<CompositionWorkshopScreen>>(finder)
+        as CompositionWorkshopTester;
+    expect(score.noteCount, 0);
+    final keys = tester.widget<PianoKeyboard>(find.byType(PianoKeyboard));
+    keys.onKeyTap!(65);
+    await tester.pump();
+    expect(score.noteCount, 1);
+    expect(service.clipCount, 0);
+
+    score.sendToDaw();
+    await tester.pumpAndSettle();
+    final clip = service.timeline.tracks[1].clips.single;
+    expect(clip.startMs, 2400);
+    expect((clip.source as ScoreSource).quarterMs, 400);
+    expect(service.timeline.tracks.first.clips, isEmpty);
+    service.undo();
+    expect(service.clipCount, 0);
+    service.redo();
+    expect(service.trimClipEdge(1, 0, leading: true, deltaMs: 100), 100);
+    final trimmed = service.timeline.tracks[1].clips.single;
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('daw-clip-1-0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open in editor'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(ListTile, 'Score Workshop'),
+    );
+    await tester.pumpAndSettle();
+    final reopened = tester.state<State<CompositionWorkshopScreen>>(finder)
+        as CompositionWorkshopTester;
+    expect(reopened.noteCount, 1);
+    tester.widget<PianoKeyboard>(find.byType(PianoKeyboard)).onKeyTap!(69);
+    await tester.pump();
+    expect(reopened.noteCount, 2);
+    reopened.sendToDaw();
+    await tester.pumpAndSettle();
+
+    final edited = service.timeline.tracks[1].clips.single;
+    expect(edited.startMs, trimmed.startMs);
+    expect(edited.trimStartMs, trimmed.trimStartMs);
+    expect((edited.source as ScoreSource).quarterMs, 400);
+    service.undo();
+    expect(
+      service.timeline.tracks[1].clips.single.source,
+      same(trimmed.source),
+    );
   });
 
   testWidgets('a plain audio clip offers no way back — nothing to hand back',

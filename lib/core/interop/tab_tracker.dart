@@ -26,6 +26,7 @@
 //
 // Pure Dart, no Flutter.
 
+import 'package:comet_beat/core/audio/loop_timing.dart' show LoopMeter;
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 import 'package:comet_beat/core/audio/tracker_replay.dart' show kFxSetVolume;
 import 'package:comet_beat/core/audio/tracker_replayer.dart'
@@ -204,6 +205,7 @@ TabToTrackerResult trackerSongFromTabDocument(
 
   final timing = TrackerTiming(
     tempoBpm: tempoBpm,
+    meter: meterFromTimeSignature(doc.timeSignature) ?? LoopMeter.fourFour,
     rows: rows,
     stepsPerBeat: stepsPerBeat,
   );
@@ -239,6 +241,12 @@ TrackerToTabResult tabDocumentFromTrackerSong(
   // tracker_song_flatten.dart).
   final channels = trackerChannelsAcrossOrder(song);
   final rows = channels.isEmpty ? 0 : channels.first.cells.length;
+  // Drum indices are not pitches. Keep string numbering stable in mixed
+  // songs and exclude drum hits from both column starts and fret choices.
+  if (channels
+      .any((c) => c.instrument is PercussionInstrument && c.hasAnyNote)) {
+    report.addLost('drum hits have no fret positions');
+  }
 
   final capo = _asInt(notes.docMeta[AnnotationKeys.capo]) ?? 0;
   final tuning = tuningFromAnnotation(notes.docMeta[AnnotationKeys.tuning]) ??
@@ -264,7 +272,8 @@ TrackerToTabResult tabDocumentFromTrackerSong(
   };
   for (var row = 0; row < rows; row++) {
     for (final channel in channels) {
-      if (channel.cells[row].midi != null) {
+      if (channel.instrument is! PercussionInstrument &&
+          channel.cells[row].midi != null) {
         starts.add(row);
         break;
       }
@@ -281,6 +290,7 @@ TrackerToTabResult tabDocumentFromTrackerSong(
 
     final frets = <int, int>{};
     for (var s = 0; s < channels.length && s < tuning.stringCount; s++) {
+      if (channels[s].instrument is PercussionInstrument) continue;
       final midi = channels[s].cells[row].midi;
       if (midi == null) continue;
       final fret = midi - tuning.strings[s].midiNumber - capo;
@@ -347,9 +357,13 @@ TrackerToTabResult tabDocumentFromTrackerSong(
   final doc = TabDocument(
     tuning: tuning,
     columns: columns,
-    timeSignature:
-        _timeSignatureFrom(notes.docMeta[AnnotationKeys.timeSignature]) ??
-            TimeSignature.fourFour,
+    timeSignature: timeSignatureFromAnnotation(
+          notes.docMeta[AnnotationKeys.timeSignature],
+        ) ??
+        TimeSignature(
+          song.timing.meter.numerator,
+          song.timing.meter.denominator,
+        ),
     keySignature: KeySignature(
       _asInt(notes.docMeta[AnnotationKeys.keySignature]) ?? 0,
     ),
@@ -399,6 +413,7 @@ TabTechnique? _techniqueForTrackerFx(int fxCmd) => switch (fxCmd) {
 
 TrackerCell? _firstSounding(List<TrackerChannel> channels, int row) {
   for (final channel in channels) {
+    if (channel.instrument is PercussionInstrument) continue;
     final cell = channel.cells[row];
     if (cell.midi != null) return cell;
   }
@@ -439,14 +454,6 @@ NoteDuration _durationForSteps(
     if (length <= steps) return duration;
   }
   return ladder.isEmpty ? NoteDuration.quarter : ladder.last.$1;
-}
-
-TimeSignature? _timeSignatureFrom(Object? raw) {
-  if (raw is! List || raw.length != 2) return null;
-  final beats = _asInt(raw[0]);
-  final beatUnit = _asInt(raw[1]);
-  if (beats == null || beatUnit == null) return null;
-  return TimeSignature(beats, beatUnit);
 }
 
 NavigationMark? _navigationFrom(Object? raw) {

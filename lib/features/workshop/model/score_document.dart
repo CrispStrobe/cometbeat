@@ -12,8 +12,27 @@
 // over the whole set, while contiguous-only commands (block move, extend)
 // derive an index range from it.
 
+import 'package:comet_beat/core/licensing/license_obligations.dart'
+    show LicensedWork;
+import 'package:comet_beat/core/notation/bowed_arranger.dart'
+    show BowedInstrument, BowedSkill;
+import 'package:comet_beat/core/notation/bowed_score_fingering.dart'
+    show fingerBowedScore, stringMarksForFingerings;
+import 'package:comet_beat/core/notation/bowing.dart' show bowingFor;
+import 'package:comet_beat/core/notation/guitar_score_fingering.dart'
+    show guitarMarkings;
+import 'package:comet_beat/core/notation/musicxml_credits.dart'
+    show withoutMusicXmlCredits;
+import 'package:comet_beat/core/notation/musicxml_import.dart'
+    show pickupDuration;
+import 'package:comet_beat/core/notation/playing_state.dart';
+import 'package:comet_beat/core/notation/written_rhythm.dart';
 import 'package:comet_beat/shared/midi_pitch.dart';
 import 'package:crisp_notation/crisp_notation.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+
+part 'score_document_markings.dart';
+part 'score_document_voices.dart';
 
 /// One editable event in the flat stream: a note, a chord (several simultaneous
 /// pitches), or a rest, with a stable [id] so it can be selected and edited.
@@ -21,54 +40,129 @@ class EditorElement {
   /// A single note.
   EditorElement.note(
     Pitch pitch,
-    this.duration, {
-    required this.id,
-    this.articulations = const {},
-    this.tieToNext = false,
-    this.dynamic,
-    this.ornament,
-    this.graceNotes = const [],
-    this.graceStyle = GraceStyle.acciaccatura,
-    this.fingerings = const [],
-  }) : pitches = [pitch];
+    NoteDuration duration, {
+    required String id,
+    Set<Articulation> articulations = const {},
+    bool tieToNext = false,
+    DynamicLevel? dynamic,
+    Ornament? ornament,
+    List<Pitch> graceNotes = const [],
+    GraceStyle graceStyle = GraceStyle.acciaccatura,
+    List<int> fingerings = const [],
+    List<int> fingeringPitchIndices = const [],
+    Articulation? bowLock,
+  }) : this.chord(
+          [pitch],
+          duration,
+          id: id,
+          articulations: articulations,
+          tieToNext: tieToNext,
+          dynamic: dynamic,
+          ornament: ornament,
+          graceNotes: graceNotes,
+          graceStyle: graceStyle,
+          fingerings: fingerings,
+          fingeringPitchIndices: fingeringPitchIndices,
+          bowLock: bowLock,
+        );
 
-  /// A chord: two or more simultaneous pitches (kept low → high).
   const EditorElement.chord(
     this.pitches,
     this.duration, {
     required this.id,
     this.articulations = const {},
     this.tieToNext = false,
+    this.tiedPitches = const {},
     this.dynamic,
     this.ornament,
     this.graceNotes = const [],
     this.graceStyle = GraceStyle.acciaccatura,
+    this.graceTiesToMain = const {},
     this.fingerings = const [],
+    this.fingeringPitchIndices = const [],
+    this.bowLock,
+    this.showAccidental,
+    this.arpeggio,
+    this.tremolo,
+    this.flutterTongue = false,
+    this.notehead = NoteheadShape.normal,
+    this.noteheadsByPitch = const {},
+    this.velocity,
+    this.stemsDown,
+    this.hiddenRest = false,
   });
 
-  const EditorElement.rest(this.duration, {required this.id})
-      : pitches = const [],
-        fingerings = const [],
-        articulations = const {},
-        tieToNext = false,
-        dynamic = null,
-        ornament = null,
-        graceNotes = const [],
-        graceStyle = GraceStyle.acciaccatura;
+  const EditorElement.rest(
+    NoteDuration duration, {
+    required String id,
+    bool hidden = false,
+  }) : this.chord(const [], duration, id: id, hiddenRest: hidden);
+
+  factory EditorElement._fromNote(
+    NoteElement note,
+    String id,
+    DynamicLevel? level,
+  ) =>
+      EditorElement.chord(
+        List.unmodifiable(note.pitches),
+        note.duration,
+        id: id,
+        articulations: Set.unmodifiable(note.articulations),
+        tieToNext: note.tieToNext,
+        tiedPitches: Set.unmodifiable(note.tiedPitches),
+        dynamic: level,
+        ornament: note.ornament,
+        graceNotes: List.unmodifiable(note.graceNotes),
+        graceStyle: note.graceStyle,
+        graceTiesToMain: Set.unmodifiable(note.graceTiesToMain),
+        fingerings: List.unmodifiable(note.fingerings),
+        fingeringPitchIndices: List.unmodifiable(note.fingeringPitchIndices),
+        showAccidental: note.showAccidental,
+        arpeggio: note.arpeggio,
+        tremolo: note.tremolo,
+        flutterTongue: note.flutterTongue,
+        notehead: note.notehead,
+        noteheadsByPitch: Map.unmodifiable(note.noteheadsByPitch),
+        velocity: note.velocity,
+        stemsDown: note.stemsDown,
+      );
+
+  final bool hiddenRest;
+  final bool? showAccidental;
+  final Arpeggio? arpeggio;
+  final int? tremolo;
+  final bool flutterTongue;
+  final NoteheadShape notehead;
+  final Map<int, NoteheadShape> noteheadsByPitch;
+  final int? velocity;
+  final bool? stemsDown;
+  final Set<Pitch> tiedPitches;
+  final Set<int> graceTiesToMain;
+
+  bool get hasOutgoingTie => tieToNext || tiedPitches.isNotEmpty;
 
   /// The simultaneous pitches, low → high; empty for a rest.
   final List<Pitch> pitches;
   final NoteDuration duration;
   final String id;
 
-  /// Left-hand fingering digits, one per pitch, low → high (empty = unmarked).
-  ///
-  /// Held on the element rather than in a side table because a fingering belongs
-  /// to its note the way an articulation does — it must survive a
-  /// buildScore/loadScore round trip, or a pass that writes fingerings appears to
-  /// do nothing. That is exactly what happened when the Score Editor's "Cello
-  /// fingerings" action shipped before this field existed.
+  /// Keep the exact association between digits and written chord tones.
+  /// An unindexed stack belongs to the event as a whole.
   final List<int> fingerings;
+  final List<int> fingeringPitchIndices;
+
+  List<int?> get fingersByPitch {
+    final result = List<int?>.filled(pitches.length, null);
+    for (final (i, digit) in fingerings.indexed) {
+      final at = fingeringPitchIndices.isEmpty ? i : fingeringPitchIndices[i];
+      if (at >= 0 && at < result.length) result[at] ??= digit;
+    }
+    return result;
+  }
+
+  /// An editor-only stroke choice travels with this note through history,
+  /// reordering and part transfers. Only the articulation goes into the file.
+  final Articulation? bowLock;
 
   /// Note-only ornaments (rests ignore these).
   final Set<Articulation> articulations;
@@ -99,20 +193,34 @@ class EditorElement {
 
   /// This event as an immutable crisp_notation element.
   MusicElement toElement() => isRest
-      ? RestElement(duration, id: id)
+      ? RestElement(duration, id: id, hidden: hiddenRest)
       : NoteElement(
           pitches: pitches,
           duration: duration,
           id: id,
           articulations: articulations,
           fingerings: fingerings,
+          fingeringPitchIndices: fingeringPitchIndices,
           tieToNext: tieToNext,
           ornament: ornament,
           graceNotes: graceNotes,
           graceStyle: graceStyle,
+          graceTiesToMain: graceTiesToMain,
+          tiedPitches: tiedPitches,
+          showAccidental: showAccidental,
+          arpeggio: arpeggio,
+          tremolo: tremolo,
+          flutterTongue: flutterTongue,
+          notehead: notehead,
+          noteheadsByPitch: noteheadsByPitch,
+          velocity: velocity,
+          stemsDown: stemsDown,
         );
 
   EditorElement _copyWith({
+    String? id,
+    Map<int, NoteheadShape>? noteheadsByPitch,
+    Set<Pitch>? tiedPitches,
     List<Pitch>? pitches,
     NoteDuration? duration,
     Set<Articulation>? articulations,
@@ -124,11 +232,25 @@ class EditorElement {
     List<Pitch>? graceNotes,
     GraceStyle? graceStyle,
     List<int>? fingerings,
+    List<int>? fingeringPitchIndices,
+    Articulation? bowLock,
+    bool clearBowLock = false,
   }) =>
       EditorElement.chord(
         pitches ?? this.pitches,
         duration ?? this.duration,
-        id: id,
+        id: id ?? this.id,
+        hiddenRest: hiddenRest,
+        showAccidental: showAccidental,
+        arpeggio: arpeggio,
+        tremolo: tremolo,
+        flutterTongue: flutterTongue,
+        notehead: notehead,
+        noteheadsByPitch: noteheadsByPitch ?? this.noteheadsByPitch,
+        velocity: velocity,
+        stemsDown: stemsDown,
+        tiedPitches: tiedPitches ?? this.tiedPitches,
+        graceTiesToMain: graceNotes == null ? graceTiesToMain : const {},
         articulations: articulations ?? this.articulations,
         tieToNext: tieToNext ?? this.tieToNext,
         dynamic: clearDynamic ? null : (dyn ?? dynamic),
@@ -136,6 +258,9 @@ class EditorElement {
         graceNotes: graceNotes ?? this.graceNotes,
         graceStyle: graceStyle ?? this.graceStyle,
         fingerings: fingerings ?? this.fingerings,
+        fingeringPitchIndices:
+            fingeringPitchIndices ?? this.fingeringPitchIndices,
+        bowLock: clearBowLock ? null : bowLock ?? this.bowLock,
       );
 
   EditorElement withOrnament(Ornament? o) =>
@@ -151,29 +276,29 @@ class EditorElement {
       _copyWith(graceNotes: List.of(notes), graceStyle: style);
 
   /// Replace with a single pitch (collapses a chord).
-  EditorElement withPitch(Pitch pitch) => _copyWith(pitches: [pitch]);
+  EditorElement withPitch(Pitch pitch) => withPitches([pitch]);
 
-  EditorElement withPitches(List<Pitch> pitches) => _copyWith(pitches: pitches);
+  /// Transpose ties by chord position along with the pitches they belong to.
+  EditorElement withPitches(List<Pitch> next) => _copyWith(
+        pitches: next,
+        tiedPitches: tiedPitches.isEmpty
+            ? const {}
+            : {
+                for (final (i, p) in pitches.indexed)
+                  if (i < next.length && tiedPitches.contains(p)) next[i],
+              },
+      );
 
   EditorElement withDuration(NoteDuration duration) =>
       _copyWith(duration: duration);
 
-  EditorElement withId(String newId) => EditorElement.chord(
-        pitches,
-        duration,
-        id: newId,
-        articulations: articulations,
-        tieToNext: tieToNext,
-        dynamic: dynamic,
-        ornament: ornament,
-        graceNotes: graceNotes,
-        graceStyle: graceStyle,
-      );
+  EditorElement withId(String newId) => _copyWith(id: newId);
 
   EditorElement withArticulations(Set<Articulation> a) =>
       _copyWith(articulations: a);
 
-  EditorElement withTie(bool tie) => _copyWith(tieToNext: tie);
+  EditorElement withTie(bool tie) =>
+      _copyWith(tieToNext: tie, tiedPitches: const {});
 
   EditorElement withDynamic(DynamicLevel? d) =>
       _copyWith(dyn: d, clearDynamic: d == null);
@@ -183,7 +308,23 @@ class EditorElement {
     if (pitches.any((e) => e.midiNumber == p.midiNumber)) return this;
     final next = [...pitches, p]
       ..sort((a, b) => a.midiNumber.compareTo(b.midiNumber));
-    return _copyWith(pitches: next);
+    final inserted = next.indexOf(p);
+    final indices = fingeringPitchIndices.isNotEmpty
+        ? fingeringPitchIndices
+        : [
+            for (var i = 0; i < fingerings.length; i++)
+              i < pitches.length ? i : 0,
+          ];
+    return _copyWith(
+      pitches: next,
+      noteheadsByPitch: {
+        for (final entry in noteheadsByPitch.entries)
+          (entry.key < inserted ? entry.key : entry.key + 1): entry.value,
+      },
+      fingeringPitchIndices: [
+        for (final i in indices) i < inserted ? i : i + 1,
+      ],
+    );
   }
 
   /// Move so the lowest note lands on [target] — a single note re-pitches
@@ -191,9 +332,9 @@ class EditorElement {
   EditorElement moveTo(Pitch target) {
     if (pitches.length <= 1) return withPitch(target);
     final delta = target.midiNumber - pitches.first.midiNumber;
-    return _copyWith(
-      pitches: [for (final p in pitches) pitchFromMidi(p.midiNumber + delta)],
-    );
+    return withPitches([
+      for (final p in pitches) pitchFromMidi(p.midiNumber + delta),
+    ]);
   }
 }
 
@@ -220,20 +361,25 @@ class _Snapshot {
     this.tempoChanges,
     this.inlineClefs,
     this.elements2,
+    this.preserved,
     this.activeVoice,
     this.annotations,
     this.chordSymbols,
     this.tabVoicings,
     this.tabBarres,
+    this.credits,
+    this.bowedSkills,
   );
+  final Map<int, BowedSkill> bowedSkills;
+  final List<LicensedWork> credits;
   final List<EditorElement> elements;
 
   /// Staff text anchored to an element (string numerals, pizz./arco …),
   /// captured for undo.
-  final Map<String, String> annotations;
+  final List<Annotation> annotations;
 
   /// Chord symbols anchored to an element, captured for undo.
-  final Map<String, ChordSymbol> chordSymbols;
+  final List<ChordSymbol> chordSymbols;
 
   /// Tab facts anchored to an element — the per-pitch string choice and any
   /// barre — captured for undo.
@@ -242,6 +388,7 @@ class _Snapshot {
 
   /// The voice-2 element stream and which voice was active, captured for undo.
   final List<EditorElement> elements2;
+  final _PreservedVoices preserved;
   final int activeVoice;
   final TimeSignature timeSignature;
   final KeySignature keySignature;
@@ -276,15 +423,36 @@ class _Snapshot {
   /// element stream, keyed by id.
   final List<Slur> slurs;
   final List<Hairpin> hairpins;
-  final Map<String, Map<int, String>> lyrics;
+  final Map<String, Map<int, List<Lyric>>> lyrics;
 
   /// The anacrusis length (null = the piece starts on beat 1).
   final NoteDuration? pickup;
 }
 
+/// History supplied by the score that owns a part.
+abstract interface class ScoreDocumentHistory {
+  bool get canUndo;
+  bool get canRedo;
+  void recordEdit();
+  void editTogether(void Function() edit);
+  void undo();
+  void redo();
+}
+
+enum ScoreTransferResult {
+  moved,
+  invalidSelection,
+  differentTranspositions,
+  destinationFull,
+  linkedNotes,
+  notationChange,
+}
+
 /// The editable Workshop document: an ordered element stream, the document-level
 /// clef/time/key, a range selection, a clipboard, and undo/redo.
 class ScoreDocument {
+  static const maxVoiceElements = 256;
+
   ScoreDocument({
     this.timeSignature = TimeSignature.fourFour,
     this.keySignature = const KeySignature(0),
@@ -293,15 +461,38 @@ class ScoreDocument {
     this.tempo,
   });
 
+  /// Attached to this part so replacing music and undoing the replacement
+  /// restore its source credits along with the notes.
+  List<LicensedWork> _credits = const [];
+  List<LicensedWork> get credits => _credits;
+
   // Two engraved voices share one bar grid. Voice 1 (`_v1`) is the primary
   // stream; voice 2 (`_v2`) is an optional second voice (crisp_notation engraves
-  // voices 1 and 2 only, so we stop at two). All the editing/selection commands
+  // voices 1 and 2 only). All the editing/selection commands
   // operate on the ACTIVE voice via the [_elements] getter; only the render and
   // persistence paths (buildScore / loadScore / capture / restore) address a
-  // voice explicitly. When `_v2` is empty the document renders byte-for-byte as a
-  // single-voice score.
+  // voice explicitly. Imported voices 3 and 4 stay in their written bars.
   final List<EditorElement> _v1 = [];
   final List<EditorElement> _v2 = [];
+  _PreservedVoices _preserved = _PreservedVoices.empty;
+
+  /// First written bar whose rhythm differs from the imported score while
+  /// read-only voices are present. Compare on demand at export, not on taps.
+  int? get firstVoiceTimingChange =>
+      _preserved.rhythm?.firstChangedBar(buildScore());
+
+  /// Last bar with an imported third or fourth voice, or zero if none.
+  int get lastPreservedBar => _preserved.bars.length;
+
+  Iterable<String> get _allIds sync* {
+    for (final e in _v1) {
+      yield e.id;
+    }
+    for (final e in _v2) {
+      yield e.id;
+    }
+    yield* _preserved.ids;
+  }
 
   /// The voice the editing commands target: 0 = voice 1, 1 = voice 2.
   int _activeVoice = 0;
@@ -327,6 +518,7 @@ class ScoreDocument {
   /// Update bibliographic metadata and invalidate the rendered score cache.
   void setMetadata(ScoreMetadata value) {
     if (value == metadata) return;
+    history?.recordEdit();
     metadata = value;
     _invalidate();
   }
@@ -355,6 +547,8 @@ class ScoreDocument {
   var _nextId = 0;
 
   final List<EditorElement> _clipboard = [];
+  final _clipboardLyrics = <String, Map<int, List<Lyric>>>{};
+  List<LicensedWork> _clipboardCredits = const [];
   final List<_Snapshot> _undo = [];
   final List<_Snapshot> _redo = [];
 
@@ -363,17 +557,14 @@ class ScoreDocument {
   final List<Slur> _slurs = [];
   final List<Hairpin> _hairpins = [];
 
-  // Per-note lyric syllables: element id → verse number (1-based) → syllable.
-  final Map<String, Map<int, String>> _lyrics = {};
+  // Several syllables can share a note and verse (elision). Replace lists
+  // on edit so undo snapshots and pasted copies can safely share them.
+  final Map<String, Map<int, List<Lyric>>> _lyrics = {};
 
-  // Staff text anchored to an element: element id → text.
-  //
-  // ⚠ Added late, and its absence was a silent data loss: `Score.annotations`
-  // is where the cello pass puts its ROMAN STRING NUMERALS and where pizz./arco
-  // lives, and loadScore simply dropped them — the marks were computed, written
-  // into a Score, and thrown away one line later. Anything the editor round
-  // trips through Score must have a home here or it does not survive.
-  final Map<String, String> _annotations = {};
+  // Multiple independent marks (expression text, playing state and string
+  // numbers) may share an onset. Preserve their order and formatting.
+  final List<Annotation> _annotations = [];
+  Map<int, BowedSkill> _bowedSkills = const {};
 
   // Chord symbols anchored to an element: element id → symbol.
   //
@@ -383,7 +574,7 @@ class ScoreDocument {
   // engraves it — but this document neither read nor wrote it, so importing a
   // chart-bearing score into the Workshop dropped its harmony on the floor and
   // exporting could never put it back.
-  final Map<String, ChordSymbol> _chordSymbols = {};
+  final List<ChordSymbol> _chordSymbols = [];
 
   // TAB facts that belong to a note but are not properties of it: the string
   // each pitch is played on, and a barre held for the chord.
@@ -453,9 +644,23 @@ class ScoreDocument {
   // rebuilds don't force crisp_notation to re-lay-out every frame.
   Score? _scoreCache;
   GrandStaff? _grandCache;
+  final _continuations = <String, String>{};
+
+  void _recordContinuation(String fragment, String source) {
+    _continuations[fragment] = source;
+  }
+
+  /// Resolve only fragments generated by the current layout. Explicitly
+  /// tied notes remain independent editable elements.
+  String sourceId(String renderedId) {
+    if (_rhythmPolicy == RhythmPolicy.spill) return renderedId;
+    buildScore();
+    return _continuations[renderedId] ?? renderedId;
+  }
 
   void _invalidate() {
     _scoreCache = null;
+    _continuations.clear();
     _grandCache = null;
   }
 
@@ -464,9 +669,9 @@ class ScoreDocument {
   List<EditorElement> get elements => List.unmodifiable(_elements);
   int get length => _elements.length;
 
-  /// True only when **both** voices are empty (so Save/Clear reflect the whole
-  /// document, not just the active voice).
-  bool get isEmpty => _v1.isEmpty && _v2.isEmpty;
+  /// Save and Clear include imported voices even when both editable lines
+  /// have been deleted.
+  bool get isEmpty => _v1.isEmpty && _v2.isEmpty && _preserved.bars.isEmpty;
 
   /// The voice the editing commands currently target (0 = voice 1, 1 = voice 2).
   int get activeVoice => _activeVoice;
@@ -474,9 +679,10 @@ class ScoreDocument {
   /// Whether the document has any voice-2 content (drives showing the voice UI).
   bool get hasVoice2 => _v2.isNotEmpty;
 
-  /// Which voice owns [id] — 0 (voice 1), 1 (voice 2), or null if neither. Lets
+  /// Which voice owns [renderedId] — 0 (voice 1), 1 (voice 2), or null if neither. Lets
   /// the editor follow a cross-voice tap to the tapped note's voice.
-  int? voiceOfId(String id) {
+  int? voiceOfId(String renderedId) {
+    final id = sourceId(renderedId);
     if (_v1.any((e) => e.id == id)) return 0;
     if (_v2.any((e) => e.id == id)) return 1;
     return null;
@@ -542,9 +748,20 @@ class ScoreDocument {
     return idx.isEmpty ? null : _elements[idx.last].id;
   }
 
-  /// Every selected id (for highlighting) — exactly the set, no widening.
+  /// One id per selected editor element, for edits and clipboard commands.
   Set<String> get selectedIds =>
       {for (final i in _selectedIndices) _elements[i].id};
+
+  /// All written pieces of the selection, for highlighting and practice loops.
+  Set<String> get selectedScoreIds {
+    final ids = selectedIds;
+    if (ids.isEmpty || _rhythmPolicy == RhythmPolicy.spill) return ids;
+    buildScore();
+    for (final entry in _continuations.entries) {
+      if (ids.contains(entry.value)) ids.add(entry.key);
+    }
+    return ids;
+  }
 
   /// The focus element (or null).
   EditorElement? get selected {
@@ -557,15 +774,16 @@ class ScoreDocument {
   List<EditorElement> get selectedElements =>
       [for (final i in _selectedIndices) _elements[i]];
 
-  bool get canUndo => _undo.isNotEmpty;
-  bool get canRedo => _redo.isNotEmpty;
+  bool get canUndo => history?.canUndo ?? _undo.isNotEmpty;
+  bool get canRedo => history?.canRedo ?? _redo.isNotEmpty;
   bool get canPaste => _clipboard.isNotEmpty;
 
   /// The phrase slurs currently on the score.
   List<Slur> get slurs => List.unmodifiable(_slurs);
 
   /// The lyric syllable under element [id] for [verse] (null = none).
-  String? lyricOf(String id, {int verse = 1}) => _lyrics[id]?[verse];
+  String? lyricOf(String id, {int verse = 1}) =>
+      _lyrics[id]?[verse]?.map((l) => l.text).join('‿');
 
   /// The highest verse number carrying any lyric (0 = none). Lets the UI offer
   /// the next empty verse.
@@ -588,8 +806,10 @@ class ScoreDocument {
   bool get isSlurred {
     final notes = _selectedNoteIndices;
     if (notes.length < 2) return false;
-    return _slurs.contains(
-      Slur(_elements[notes.first].id, _elements[notes.last].id),
+    return _slurs.any(
+      (s) =>
+          s.startId == _elements[notes.first].id &&
+          s.endId == _elements[notes.last].id,
     );
   }
 
@@ -610,6 +830,25 @@ class ScoreDocument {
   String _newId() => 'w${_nextId++}';
 
   // ---- history -----------------------------------------------------------
+
+  /// The owning score's history. A standalone part keeps its own history.
+  ScoreDocumentHistory? history;
+
+  /// Capture content and selection for an undo step in the owning score.
+  void Function() captureRestore() {
+    final snapshot = _capture();
+    final selection = Set.of(_selectedIds);
+    final focus = _focusId;
+    final scoreMetadata = metadata;
+    return () {
+      metadata = scoreMetadata;
+      _restore(snapshot);
+      _selectedIds
+        ..clear()
+        ..addAll(selection);
+      _focusId = focus;
+    };
+  }
 
   _Snapshot _capture() => _Snapshot(
         List.of(_v1),
@@ -632,26 +871,37 @@ class ScoreDocument {
         Map.of(_tempoChanges),
         Map.of(_inlineClefs),
         List.of(_v2),
+        _preserved,
         _activeVoice,
-        Map.of(_annotations),
-        Map.of(_chordSymbols),
+        List.of(_annotations),
+        List.of(_chordSymbols),
         {for (final e in _tabVoicings.entries) e.key: List.of(e.value)},
         Map.of(_tabBarres),
+        _credits,
+        _bowedSkills,
       );
 
   void _snapshot() {
-    _undo.add(_capture());
-    _redo.clear();
+    final owner = history;
+    if (owner == null) {
+      _undo.add(_capture());
+      _redo.clear();
+    } else {
+      owner.recordEdit();
+    }
     _invalidate();
   }
 
   void _restore(_Snapshot s) {
+    _credits = s.credits;
+    _bowedSkills = s.bowedSkills;
     _v1
       ..clear()
       ..addAll(s.elements);
     _v2
       ..clear()
       ..addAll(s.elements2);
+    _preserved = s.preserved;
     _activeVoice = s.activeVoice;
     timeSignature = s.timeSignature;
     keySignature = s.keySignature;
@@ -718,12 +968,22 @@ class ScoreDocument {
   }
 
   void undo() {
+    final owner = history;
+    if (owner != null) {
+      owner.undo();
+      return;
+    }
     if (_undo.isEmpty) return;
     _redo.add(_capture());
     _restore(_undo.removeLast());
   }
 
   void redo() {
+    final owner = history;
+    if (owner != null) {
+      owner.redo();
+      return;
+    }
     if (_redo.isEmpty) return;
     _undo.add(_capture());
     _restore(_redo.removeLast());
@@ -747,10 +1007,11 @@ class ScoreDocument {
     _focusId = id;
   }
 
-  /// Tapping an element: collapse to a single selection of [id]; tapping the
+  /// Tapping an element: collapse to a single selection of [renderedId]; tapping the
   /// sole selected element clears it. (Discontiguous multi-select comes from the
   /// marquee — [selectByIds] — not from plain taps.)
-  void toggleSelected(String id) {
+  void toggleSelected(String renderedId) {
+    final id = sourceId(renderedId);
     final i = _indexOf(id);
     if (i < 0) return;
     if (!hasRange && _focusId == id) {
@@ -760,10 +1021,11 @@ class ScoreDocument {
     }
   }
 
-  /// Add [id] to the selection (or remove it if already selected) — the
+  /// Add [renderedId] to the selection (or remove it if already selected) — the
   /// discontiguous multi-select primitive (e.g. a modifier-tap). No-op for an
   /// unknown id.
-  void toggleInSelection(String id) {
+  void toggleInSelection(String renderedId) {
+    final id = sourceId(renderedId);
     if (_indexOf(id) < 0) return;
     if (!_selectedIds.add(id)) {
       _selectedIds.remove(id);
@@ -783,7 +1045,7 @@ class ScoreDocument {
   /// selection if none are found. Selection only — not undoable.
   void selectByIds(Iterable<String> ids) {
     final present = [
-      for (final id in ids)
+      for (final id in ids.map(sourceId))
         if (_indexOf(id) >= 0) id,
     ];
     if (present.isEmpty) {
@@ -878,9 +1140,15 @@ class ScoreDocument {
   /// `(pitch, duration)` pair whose null pitch means a rest. Used by the shared-
   /// tune load (MelodyBridge), where dropping a whole riff should be a single
   /// undo, not one per note. Selects the last element inserted.
-  void insertMelody(List<(Pitch?, NoteDuration)> notes) {
+  void insertMelody(
+    List<(Pitch?, NoteDuration)> notes, {
+    List<LicensedWork> credits = const [],
+  }) {
     if (notes.isEmpty) return;
     _snapshot();
+    if (credits.isNotEmpty) {
+      _credits = List.unmodifiable({..._credits, ...credits});
+    }
     var at = _caretIndex();
     for (final (pitch, duration) in notes) {
       final id = _newId();
@@ -1009,7 +1277,7 @@ class ScoreDocument {
   void toggleTieOfSelected() {
     final notes = _selectedNoteIndices;
     if (notes.isEmpty) return;
-    final allTied = notes.every((i) => _elements[i].tieToNext);
+    final allTied = notes.every((i) => _elements[i].hasOutgoingTie);
     _snapshot();
     for (final i in notes) {
       _elements[i] = _elements[i].withTie(!allTied);
@@ -1024,7 +1292,13 @@ class ScoreDocument {
     if (notes.length < 2) return;
     final slur = Slur(_elements[notes.first].id, _elements[notes.last].id);
     _snapshot();
-    if (!_slurs.remove(slur)) _slurs.add(slur);
+    if (isSlurred) {
+      _slurs.removeWhere(
+        (s) => s.startId == slur.startId && s.endId == slur.endId,
+      );
+    } else {
+      _slurs.add(slur);
+    }
   }
 
   /// Toggle a crescendo/diminuendo wedge over the selected range (needs ≥2
@@ -1049,20 +1323,34 @@ class ScoreDocument {
     final i = _indexOf(id);
     if (i < 0 || _elements[i].isRest) return;
     final t = (text ?? '').trim();
-    if ((_lyrics[id]?[verse] ?? '') == t) return;
+    if ((lyricOf(id, verse: verse) ?? '') == t) return;
     _snapshot();
     if (t.isEmpty) {
       _lyrics[id]?.remove(verse);
       if (_lyrics[id]?.isEmpty ?? false) _lyrics.remove(id);
     } else {
-      (_lyrics[id] ??= {})[verse] = t;
+      final previous = _lyrics[id]?[verse]?.last;
+      final syllables = t.split('‿');
+      (_lyrics[id] ??= {})[verse] = [
+        for (final (index, syllable) in syllables.indexed)
+          Lyric(
+            id,
+            syllable,
+            verse: verse,
+            elidesToNext: index < syllables.length - 1,
+            hyphenToNext: index == syllables.length - 1 &&
+                (previous?.hyphenToNext ?? false),
+            extender:
+                index == syllables.length - 1 && (previous?.extender ?? false),
+          ),
+      ];
     }
   }
 
   /// Drop any slur/lyric that references an id no longer in the stream (called
   /// after structural edits so spans never dangle).
   void _pruneOrnaments() {
-    final ids = {for (final e in _v1) e.id, for (final e in _v2) e.id};
+    final ids = _allIds.toSet();
     _slurs.removeWhere(
       (s) => !ids.contains(s.startId) || !ids.contains(s.endId),
     );
@@ -1070,8 +1358,8 @@ class ScoreDocument {
       (h) => !ids.contains(h.startId) || !ids.contains(h.endId),
     );
     _lyrics.removeWhere((id, _) => !ids.contains(id));
-    _annotations.removeWhere((id, _) => !ids.contains(id));
-    _chordSymbols.removeWhere((id, _) => !ids.contains(id));
+    _annotations.removeWhere((a) => !ids.contains(a.elementId));
+    _chordSymbols.removeWhere((c) => !ids.contains(c.elementId));
     _tabVoicings.removeWhere((id, _) => !ids.contains(id));
     _tabBarres.removeWhere((id, _) => !ids.contains(id));
   }
@@ -1093,15 +1381,12 @@ class ScoreDocument {
     _elements[f] = _elements[f].moveTo(pitch);
   }
 
-  /// Re-pitch the note [id] to the staff position of a dragged [target]
-  /// (keeps its accidental). Used by drag-to-move. Returns the new pitch, or
-  /// null if nothing changed. Undoable.
   /// The measure (bar) index the element [id] currently lays out in, or -1.
   int measureIndexOf(String id) {
     final measures = buildScore().measures;
     for (var m = 0; m < measures.length; m++) {
-      for (final el in measures[m].elements) {
-        if (el.id == id) return m;
+      for (final voice in measures[m].voices) {
+        if (voice.any((e) => e.id == id)) return m;
       }
     }
     return -1;
@@ -1112,12 +1397,15 @@ class ScoreDocument {
   /// a coarse (bar-level) reorder — dragging a note into another bar. Returns
   /// true if it moved. Undoable.
   bool moveByIdToMeasure(String id, int measureIndex) {
-    final from = _indexOf(id);
+    final from = _indexOf(sourceId(id));
     if (from < 0) return false;
     final measures = buildScore().measures;
     var target = 0;
     for (var m = 0; m < measureIndex && m < measures.length; m++) {
-      target += measures[m].elements.length;
+      // A continuation takes up time but has no insertion slot of its own.
+      for (final e in measures[m].voiceAt(activeVoice)) {
+        if (e.id != null && !_continuations.containsKey(e.id)) target++;
+      }
     }
     target = target.clamp(0, _elements.length);
     // No-op if it would land in the same slot.
@@ -1135,7 +1423,7 @@ class ScoreDocument {
   /// index is in the post-removal list — i.e. "how many elements end up before
   /// it"). No-op if it wouldn't move. Undoable.
   bool moveByIdToIndex(String id, int index) {
-    final from = _indexOf(id);
+    final from = _indexOf(sourceId(id));
     if (from < 0) return false;
     final target = index.clamp(0, _elements.length - 1);
     if (target == from) return false;
@@ -1147,8 +1435,11 @@ class ScoreDocument {
     return true;
   }
 
+  /// Re-pitch the note [id] to the staff position of a dragged [target]
+  /// (keeps its accidental). Used by drag-to-move. Returns the new pitch, or
+  /// null if nothing changed. Undoable.
   Pitch? moveById(String id, StaffTarget target, {Clef? clef}) {
-    final i = _indexOf(id);
+    final i = _indexOf(sourceId(id));
     if (i < 0 || _elements[i].isRest) return null;
     final current = _elements[i].pitch!;
     final moved =
@@ -1166,6 +1457,7 @@ class ScoreDocument {
     // Delete every selected element (the set may be discontiguous), not a range.
     final doomed = Set.of(selectedIds);
     _elements.removeWhere((e) => doomed.contains(e.id));
+    if (isEmpty) _credits = const [];
     _pruneOrnaments();
     clearSelection();
     if (_elements.isNotEmpty) {
@@ -1189,13 +1481,210 @@ class ScoreDocument {
     _elements.insert(_lo, e);
   }
 
+  /// Move a contiguous run between two parts in the same score history.
+  ///
+  /// The score groups both edits into one undo step. Validate before taking
+  /// that snapshot so a rejected move leaves the score and redo stack intact.
+  ScoreTransferResult transferSelectionTo(ScoreDocument target, int voice) {
+    final owner = history;
+    if (identical(this, target) ||
+        owner == null ||
+        !identical(owner, target.history) ||
+        voice < 0 ||
+        voice > 1 ||
+        !hasSelection ||
+        !_isContiguous) {
+      return ScoreTransferResult.invalidSelection;
+    }
+
+    final first = _lo;
+    final last = _hi;
+    final run = _elements.sublist(first, last + 1);
+    final ids = run.map((element) => element.id).toSet();
+    final targetVoice = voice == 0 ? target._v1 : target._v2;
+    final at =
+        target.activeVoice == voice ? target._caretIndex() : targetVoice.length;
+    if (targetVoice.length + run.length > maxVoiceElements) {
+      return ScoreTransferResult.destinationFull;
+    }
+    if (ids.any(_carriesStructuralMark)) {
+      return ScoreTransferResult.notationChange;
+    }
+
+    bool splitSpan(String start, String end) =>
+        ids.contains(start) != ids.contains(end);
+    final tuplets =
+        _tuplets.where((tuplet) => tuplet.memberIds.any(ids.contains)).toList();
+    if ((first > 0 && _elements[first - 1].hasOutgoingTie) ||
+        run.last.hasOutgoingTie ||
+        (at > 0 && targetVoice[at - 1].hasOutgoingTie) ||
+        _slurs.any((slur) => splitSpan(slur.startId, slur.endId)) ||
+        _hairpins.any((hairpin) => splitSpan(hairpin.startId, hairpin.endId)) ||
+        tuplets.any((tuplet) => !tuplet.memberIds.every(ids.contains))) {
+      return ScoreTransferResult.linkedNotes;
+    }
+
+    // Predict the new IDs without advancing the counter until validation passes.
+    final remap = {
+      for (final (offset, element) in run.indexed)
+        element.id: 'w${target._nextId + offset}',
+    };
+    final moved = [
+      for (final element in run) element.withId(remap[element.id]!),
+    ];
+    final movedTuplets = [
+      for (final tuplet in tuplets)
+        Tuplet(
+          tuplet.memberIds.map((id) => remap[id]!).toList(),
+          actual: tuplet.actual,
+          normal: tuplet.normal,
+          hidden: tuplet.hidden,
+        ),
+    ];
+    if (!target._transferTupletsFit(voice, at, moved, movedTuplets) ||
+        !_transferTupletsFit(
+          activeVoice,
+          first,
+          const [],
+          const [],
+          removed: run.length,
+          removedTuplets: tuplets,
+        )) {
+      return ScoreTransferResult.linkedNotes;
+    }
+
+    owner.editTogether(() {
+      target._snapshot();
+      target.setActiveVoice(voice);
+      target._nextId += moved.length;
+      targetVoice.insertAll(at, moved);
+      target._credits = List.unmodifiable({...target._credits, ..._credits});
+      _copyTransferredMarkings(target, remap);
+      target._tuplets.addAll(movedTuplets);
+      target.selectByIds(remap.values);
+      deleteSelected();
+    });
+    return ScoreTransferResult.moved;
+  }
+
+  bool _carriesStructuralMark(String id) =>
+      _clefChanges.containsKey(id) ||
+      _inlineClefs.containsKey(id) ||
+      _keyChanges.containsKey(id) ||
+      _timeChanges.containsKey(id) ||
+      _tempoChanges.containsKey(id) ||
+      _repeatStarts.contains(id) ||
+      _repeatEnds.contains(id) ||
+      _voltas.containsKey(id) ||
+      _navigation.containsKey(id);
+
+  void _copyTransferredMarkings(
+    ScoreDocument target,
+    Map<String, String> remap,
+  ) {
+    for (final a in _annotations) {
+      final id = remap[a.elementId];
+      if (id != null) target._annotations.add(reanchorAnnotation(a, id));
+    }
+    for (final symbol in _chordSymbols) {
+      final id = remap[symbol.elementId];
+      if (id != null) target._chordSymbols.add(symbol.copyWith(elementId: id));
+    }
+    for (final MapEntry(key: oldId, value: newId) in remap.entries) {
+      if (_lyrics[oldId] case final lyrics?) {
+        target._lyrics[newId] = Map.of(lyrics);
+      }
+      if (_tabVoicings[oldId] case final voicing?) {
+        target._tabVoicings[newId] = List.of(voicing);
+      }
+      if (_tabBarres[oldId] case final barre?) {
+        target._tabBarres[newId] =
+            TabBarre(newId, barre.fret, lowestString: barre.lowestString);
+      }
+    }
+    for (final slur in _slurs) {
+      if (remap[slur.startId] case final start?) {
+        target._slurs.add(
+          Slur(start, remap[slur.endId]!, placement: slur.placement),
+        );
+      }
+    }
+    for (final hairpin in _hairpins) {
+      if (remap[hairpin.startId] case final start?) {
+        target._hairpins.add(
+          Hairpin(
+            start,
+            remap[hairpin.endId]!,
+            hairpin.type,
+            above: hairpin.above,
+          ),
+        );
+      }
+    }
+  }
+
+  bool _transferTupletsFit(
+    int voice,
+    int at,
+    List<EditorElement> inserted,
+    List<Tuplet> insertedTuplets, {
+    int removed = 0,
+    List<Tuplet> removedTuplets = const [],
+  }) {
+    if (_tuplets.isEmpty && insertedTuplets.isEmpty) return true;
+    final edited = List.of(voice == 0 ? _v1 : _v2)
+      ..replaceRange(at, at + removed, inserted);
+    final primary = voice == 0 ? edited : _v1;
+    final secondary = voice == 1 ? edited : _v2;
+    final groups = [
+      for (final tuplet in _tuplets)
+        if (!removedTuplets.contains(tuplet)) tuplet,
+      ...insertedTuplets,
+    ];
+    // Keep every visible bracket and require moved tuplets to fit their new bar.
+    final previous = buildScore().measures;
+    final required = <Tuplet>{
+      ...insertedTuplets,
+      for (final voice in [0, 1])
+        for (final location
+            in _tupletLocations(previous, _tuplets, voice: voice))
+          if (!removedTuplets.contains(location.group)) location.group,
+    };
+    if (required.isEmpty) return true;
+    final scale = _tupletScale(groups);
+    for (final elements in [primary, secondary]) {
+      if (elements.isEmpty) continue;
+      final bars = reflow(
+        [for (final element in elements) element.toElement()],
+        timeSignature: timeSignature,
+        pickup: pickup,
+        timeChanges:
+            _timeChangesFor(elements, scale, voices: [primary, secondary]),
+        durationScale: scale,
+        tuplets: groups,
+        split: _rhythmPolicy == RhythmPolicy.split,
+      );
+      for (final location in _tupletLocations(bars, groups)) {
+        required.remove(location.group);
+      }
+    }
+    return required.isEmpty;
+  }
+
   // ---- clipboard ---------------------------------------------------------
 
   void copySelection() {
     if (!hasSelection) return;
+    _clipboardCredits = _credits;
     _clipboard
       ..clear()
       ..addAll(selectedElements);
+    _clipboardLyrics.clear();
+    for (final element in _clipboard) {
+      if (_lyrics[element.id] case final verses?) {
+        _clipboardLyrics[element.id] = Map.of(verses);
+      }
+    }
   }
 
   void cutSelection() {
@@ -1209,12 +1698,15 @@ class ScoreDocument {
   void paste() {
     if (_clipboard.isEmpty) return;
     _snapshot();
+    if (_clipboardCredits.isNotEmpty) {
+      _credits = List.unmodifiable({..._credits, ..._clipboardCredits});
+    }
     final at = _caretIndex();
     final fresh = <EditorElement>[];
     for (final c in _clipboard) {
       final e = c.withId(_newId());
       fresh.add(e);
-      final syllables = _lyrics[c.id];
+      final syllables = _clipboardLyrics[c.id];
       if (syllables != null) _lyrics[e.id] = Map.of(syllables);
     }
     _elements.insertAll(at, fresh);
@@ -1230,13 +1722,16 @@ class ScoreDocument {
   void clearAll() {
     if (isEmpty) return;
     _snapshot();
+    _credits = const [];
     _v1.clear();
     _v2.clear();
+    _preserved = _PreservedVoices.empty;
     _activeVoice = 0;
     _slurs.clear();
     _hairpins.clear();
     _lyrics.clear();
     _annotations.clear();
+    _bowedSkills = const {};
     _chordSymbols.clear();
     _tabVoicings.clear();
     _tabBarres.clear();
@@ -1268,11 +1763,18 @@ class ScoreDocument {
   /// Per-note attributes are recovered too: ornaments and grace notes ride the
   /// element as it is rebuilt.
   ///
-  /// Still dropped, because the flat element stream cannot represent them:
-  /// voices 2–4. Those are unblocked by the measure-spine work, not here —
-  /// see docs/WORKSHOP_PARITY.md.
-  void loadScore(Score score, {Clef? clefOverride}) {
+  /// Voices 3 and 4 are read-only and retain their original bar positions
+  /// when edits change the lengths of the first two voices.
+  ///
+  /// Returns the imported IDs mapped to local IDs so an ensemble can
+  /// reconnect cross-staff chords after all parts have loaded.
+  Map<String, String> loadScore(
+    Score score, {
+    Clef? clefOverride,
+    List<LicensedWork> credits = const [],
+  }) {
     _snapshot();
+    _credits = List.unmodifiable(credits);
     _v1.clear();
     _v2.clear();
     _activeVoice = 0;
@@ -1280,6 +1782,7 @@ class ScoreDocument {
     _hairpins.clear();
     _lyrics.clear();
     _annotations.clear();
+    _bowedSkills = const {};
     _chordSymbols.clear();
     _tabVoicings.clear();
     _tabBarres.clear();
@@ -1297,7 +1800,7 @@ class ScoreDocument {
     keySignature = score.keySignature;
     timeSignature = score.timeSignature ?? TimeSignature.fourFour;
     tempo = score.tempo;
-    metadata = score.metadata;
+    metadata = withoutMusicXmlCredits(score.metadata);
     pickup = _pickupOf(score);
     // Dynamics live in a side list keyed by element id, so they have to be
     // re-anchored onto the elements as we rebuild them.
@@ -1305,59 +1808,41 @@ class ScoreDocument {
     // Old element id → the fresh id we assign, so imported slurs/lyrics re-anchor.
     final remap = <String, String>{};
     for (final measure in score.measures) {
-      String? firstIdInBar;
-      final barNewIds = <String>[]; // new id per element, in reading order
-      final barV2NewIds = <String>[]; // same, for the bar's voice-2 elements
-      for (final el in measure.elements) {
-        final id = _newId();
-        firstIdInBar ??= id;
-        barNewIds.add(id);
-        if (el.id != null) remap[el.id!] = id;
-        if (el is NoteElement) {
-          _v1.add(
-            EditorElement.chord(
-              List.of(el.pitches),
-              el.duration,
-              id: id,
-              articulations: Set.of(el.articulations),
-              tieToNext: el.tieToNext,
-              dynamic: el.id == null ? null : dynamics[el.id!],
-              ornament: el.ornament,
-              graceNotes: List.of(el.graceNotes),
-              graceStyle: el.graceStyle,
-              fingerings: List.of(el.fingerings),
-            ),
+      // MusicXML represents a whole-bar rest as a whole note even when the
+      // implicit opening bar is shorter. Pack it at its sounding length.
+      NoteDuration restDuration(RestElement rest, List<MusicElement> voice) =>
+          identical(measure, score.measures.first) &&
+                  voice.length == 1 &&
+                  rest.duration == const NoteDuration(DurationBase.whole)
+              ? pickup ?? rest.duration
+              : rest.duration;
+
+      List<String> importVoice(
+        List<MusicElement> voice,
+        List<EditorElement> target,
+      ) {
+        final ids = <String>[];
+        for (final el in voice) {
+          final id = _newId();
+          ids.add(id);
+          if (el.id != null) remap[el.id!] = id;
+          target.add(
+            switch (el) {
+              NoteElement() => EditorElement._fromNote(el, id, dynamics[el.id]),
+              RestElement() => EditorElement.rest(
+                  restDuration(el, voice),
+                  id: id,
+                  hidden: el.hidden,
+                ),
+            },
           );
-        } else if (el is RestElement) {
-          _v1.add(EditorElement.rest(el.duration, id: id));
         }
+        return ids;
       }
-      // Recover voice 2 (notes/rests + their per-note attributes). Dynamics
-      // ride the element (re-anchored via [dynamics] like voice 1), and the
-      // [remap] is recorded so id-keyed lyrics/slurs on voice-2 notes re-anchor.
-      for (final el in measure.voice2) {
-        final id = _newId();
-        barV2NewIds.add(id);
-        if (el.id != null) remap[el.id!] = id;
-        if (el is NoteElement) {
-          _v2.add(
-            EditorElement.chord(
-              List.of(el.pitches),
-              el.duration,
-              id: id,
-              articulations: Set.of(el.articulations),
-              tieToNext: el.tieToNext,
-              dynamic: el.id == null ? null : dynamics[el.id!],
-              ornament: el.ornament,
-              graceNotes: List.of(el.graceNotes),
-              graceStyle: el.graceStyle,
-              fingerings: List.of(el.fingerings),
-            ),
-          );
-        } else if (el is RestElement) {
-          _v2.add(EditorElement.rest(el.duration, id: id));
-        }
-      }
+
+      final barNewIds = importVoice(measure.elements, _v1);
+      final barV2NewIds = importVoice(measure.voice2, _v2);
+      final firstIdInBar = barNewIds.firstOrNull ?? barV2NewIds.firstOrNull;
       // Recover mid-bar clef changes: each InlineClefChange sits at an onset
       // (fraction of a whole note from the bar start); anchor it to the element
       // whose preceding-duration in the bar equals that onset (the inverse of
@@ -1368,8 +1853,8 @@ class ScoreDocument {
           // Anchor to a voice-1 element at this onset; failing that (the clef
           // was anchored in voice 2, whose boundaries needn't match voice 1's),
           // try voice 2.
-          if (!_recoverInlineClef(ic, measure.elements, barNewIds)) {
-            _recoverInlineClef(ic, measure.voice2, barV2NewIds);
+          if (!_recoverInlineClef(ic, measure, 0, barNewIds)) {
+            _recoverInlineClef(ic, measure, 1, barV2NewIds);
           }
         }
       }
@@ -1407,36 +1892,42 @@ class ScoreDocument {
             newIds.sublist(span.startIndex, span.endIndex + 1),
             actual: span.actual,
             normal: span.normal,
+            hidden: span.hidden,
           ),
         );
       }
     }
+    _preserved = _PreservedVoices.read(score, _newId, remap);
     for (final s in score.slurs) {
       final start = remap[s.startId], end = remap[s.endId];
-      if (start != null && end != null) _slurs.add(Slur(start, end));
+      if (start != null && end != null) {
+        _slurs.add(Slur(start, end, placement: s.placement));
+      }
     }
     for (final h in score.hairpins) {
       final start = remap[h.startId], end = remap[h.endId];
       if (start != null && end != null) {
-        _hairpins.add(Hairpin(start, end, h.type));
+        _hairpins.add(Hairpin(start, end, h.type, above: h.above));
       }
     }
     for (final ly in score.lyrics) {
       final id = remap[ly.elementId];
-      if (id != null && ly.text.isNotEmpty) {
-        (_lyrics[id] ??= {})[ly.verse] = ly.text;
+      if (id != null) {
+        ((_lyrics[id] ??= {})[ly.verse] ??= []).add(ly);
       }
     }
     for (final a in score.annotations) {
       final id = remap[a.elementId];
-      if (id != null && a.text.isNotEmpty) _annotations[id] = a.text;
+      if (id != null && a.text.isNotEmpty) {
+        _annotations.add(reanchorAnnotation(a, id));
+      }
     }
     for (final c in score.chordSymbols) {
       final id = remap[c.elementId];
       // Re-anchored to this document's id for the note the symbol sat on, the
       // same way every other attachment is.
       if (id != null) {
-        _chordSymbols[id] = ChordSymbol(id, c.root, c.quality, bass: c.bass);
+        _chordSymbols.add(c.copyWith(elementId: id));
       }
     }
     for (final v in score.tabVoicings) {
@@ -1452,21 +1943,15 @@ class ScoreDocument {
       }
     }
     clearSelection();
+    return remap;
   }
 
-  /// The anacrusis of [score], recovered from its flagged opening bar.
-  ///
-  /// [buildScore] writes the pickup as `Measure(pickup: true)` and lets the bar
-  /// hold whatever music fits, so reading it back means re-measuring that bar's
-  /// contents. Returns null unless the total lands exactly on a duration the
-  /// editor can represent — an unrepresentable anacrusis re-packs as a normal
-  /// bar rather than silently rounding the music to the wrong length.
+  /// Use the declared length or the sounding duration of the longest voice.
+  /// Only promote lengths representable by the editor without rounding.
   static NoteDuration? _pickupOf(Score score) {
-    if (score.measures.isEmpty || !score.measures.first.pickup) return null;
-    var total = Fraction(0, 1);
-    for (final el in score.measures.first.elements) {
-      total = total + el.duration.toFraction();
-    }
+    if (score.measures.isEmpty) return null;
+    final total = pickupDuration(score.measures.first);
+    if (total == null) return null;
     for (final base in DurationBase.values) {
       for (var dots = 0; dots <= 2; dots++) {
         final candidate = NoteDuration(base, dots: dots);
@@ -1506,8 +1991,7 @@ class ScoreDocument {
   /// before element [id], at its onset within its bar (vs [setClefChangeAt],
   /// which draws at the bar start). Undoable; a no-op for an unknown id or an
   /// unchanged value. Element-anchored, so it rides re-barring. If [id] is the
-  /// first element of its bar the change draws at the bar start and is better
-  /// expressed via [setClefChangeAt]; here it simply produces no inline mark.
+  /// first element of its bar, the change draws at the bar start.
   void setInlineClefAt(String id, Clef? clef) {
     if (_indexOf(id) < 0) return;
     if (_inlineClefs[id] == clef) return;
@@ -1681,9 +2165,8 @@ class ScoreDocument {
 
   // ---- rendering ---------------------------------------------------------
 
-  /// Pack the flat element stream into bar-lined [Measure]s. A note that would
-  /// overflow the current bar starts a new one (no splitting/tying yet). An
-  /// empty document renders a single whole-rest bar so the staff stays wide.
+  /// Pack both voices according to [rhythmPolicy]. An empty document renders
+  /// a single whole-rest bar so the staff stays wide.
   Score buildScore() {
     return _scoreCache ??= Score(
       clef: clef,
@@ -1691,91 +2174,84 @@ class ScoreDocument {
       timeSignature: timeSignature,
       tempo: tempo,
       metadata: metadata,
-      measures: _withVoice2(
-        _withTuplets(
-          _withInlineClefs(
-            _withMidScoreChanges(
-              reflow(
-                [for (final e in _v1) e.toElement()],
-                timeSignature: timeSignature,
-                pickup: pickup,
-                timeChanges: _timeChangesFor(_v1, _tupletScale()),
-                durationScale: _tupletScale(),
-                split: _rhythmPolicy == RhythmPolicy.split,
-              ),
-            ),
-          ),
-        ),
-      ),
+      measures: _buildMeasures(),
       // Markings resolve by element id, and crisp_notation matches ids across
       // voices, so harvest both voices — a dynamic/lyric on a voice-2 note
       // renders on that note. Empty [_v2] leaves this identical to voice-1-only.
       dynamics: [
         for (final e in [..._v1, ..._v2])
           if (!e.isRest && e.dynamic != null) DynamicMarking(e.id, e.dynamic!),
+        ..._preserved.dynamics,
       ],
       slurs: List.of(_slurs),
       hairpins: List.of(_hairpins),
       lyrics: [
-        for (final e in [..._v1, ..._v2])
-          if (_lyrics[e.id] != null)
-            for (final v in _lyrics[e.id]!.entries)
-              Lyric(e.id, v.value, verse: v.key),
+        for (final id in _allIds)
+          if (_lyrics[id] != null)
+            for (final verse in _lyrics[id]!.values)
+              for (final lyric in verse) reanchorLyric(lyric, id),
       ],
-      annotations: [
-        for (final e in [..._v1, ..._v2])
-          if (_annotations[e.id] case final String text) Annotation(e.id, text),
-      ],
-      chordSymbols: [
-        for (final e in [..._v1, ..._v2])
-          if (_chordSymbols[e.id] case final ChordSymbol c) c,
-      ],
+      annotations: List.of(_annotations),
+      chordSymbols: List.of(_chordSymbols),
       tabVoicings: [
-        for (final e in [..._v1, ..._v2])
-          if (_tabVoicings[e.id] case final List<int> strings)
-            TabVoicing(e.id, strings),
+        for (final id in _allIds)
+          if (_tabVoicings[id] case final List<int> strings)
+            TabVoicing(id, strings),
       ],
       tabBarres: [
-        for (final e in [..._v1, ..._v2])
-          if (_tabBarres[e.id] case final TabBarre b) b,
+        for (final id in _allIds)
+          if (_tabBarres[id] case final TabBarre b) b,
       ],
     );
   }
 
-  /// Reflows voice 2 onto the **shared** bar grid and stamps each bar's
-  /// [Measure.voice2]. Voice 2 packs with the same meter / pickup / time changes
-  /// as voice 1 so the two agree on bar boundaries; it carries no tuplets or
-  /// mid-score changes of its own (those stay voice-1 features). The empty-voice
-  /// fast path returns [bars] untouched, so a single-voice document is
-  /// byte-identical to before.
-  List<Measure> _withVoice2(List<Measure> bars) {
-    if (_v2.isEmpty) return bars;
-    final v2 = reflow(
-      [for (final e in _v2) e.toElement()],
-      timeSignature: timeSignature,
-      pickup: pickup,
-      // A meter change re-bars BOTH voices (it's bar-level); translate the
-      // anchors onto voice 2 by onset so it packs on the same barlines as v1.
-      timeChanges: _timeChangesFor(_v2, _tupletScale()),
-      // Scale voice-2 tuplet members so a triplet packs at its sounding
-      // duration, exactly as voice 1 does (ids not in _v2 are ignored).
-      durationScale: _tupletScale(),
-      split: _rhythmPolicy == RhythmPolicy.split,
-    );
+  /// Pack each voice once. Apply shared markings after combining the
+  /// voices so anchors in a longer second voice still have a bar to mark.
+  List<Measure> _buildMeasures() {
+    if (_v1.isEmpty && _v2.isEmpty && _preserved.bars.isNotEmpty) {
+      return _preserved.bars;
+    }
+    final scale = _tupletScale(_tuplets);
+    List<Measure> pack(List<EditorElement> voice) => reflow(
+          [for (final e in voice) e.toElement()],
+          timeSignature: timeSignature,
+          pickup: pickup,
+          timeChanges: _timeChangesFor(voice, scale),
+          durationScale: scale,
+          tuplets: _tuplets,
+          onContinuation: _recordContinuation,
+          split: _rhythmPolicy == RhythmPolicy.split,
+        );
+
+    final upper = _withTuplets(pack(_v1));
+    final bars = _v2.isEmpty ? upper : _withVoice2(upper, pack(_v2));
+    return _preserved
+        .merge(_withMidScoreChanges(_withInlineClefs(bars, scale)));
+  }
+
+  List<Measure> _withVoice2(List<Measure> bars, List<Measure> v2) {
     // Voice-2 tuplets bracket on voice 2 (crisp_notation draws inner-voice
     // tuplets from Measure.tuplets whose span.voice != 0).
     final v2Tuplets = _tupletSpansByBar(v2, voice: 1);
     final n = bars.length > v2.length ? bars.length : v2.length;
     final out = <Measure>[];
     for (var i = 0; i < n; i++) {
-      final base = i < bars.length
+      final lower = i < v2.length ? v2[i] : null;
+      // When only the lower hand has music, it sets the bar's meter and
+      // pickup. The upper hand's placeholder must follow that same grid.
+      final base = _v1.isNotEmpty && i < bars.length
           ? bars[i]
-          : const Measure([RestElement(NoteDuration(DurationBase.whole))]);
-      final voice2 = i < v2.length ? v2[i].elements : const <MusicElement>[];
+          : lower!.copyWith(elements: const [RestElement(NoteDuration.whole)]);
+      final upperLength = base.actualDuration;
+      final lowerLength = lower?.actualDuration;
       final spans = v2Tuplets[i];
       out.add(
         base.copyWith(
-          voice2: voice2,
+          voice2: lower?.elements ?? const [],
+          actualDuration: lowerLength != null &&
+                  (upperLength == null || lowerLength > upperLength)
+              ? lowerLength
+              : upperLength,
           tuplets: spans == null ? base.tuplets : [...base.tuplets, ...spans],
         ),
       );
@@ -1783,120 +2259,10 @@ class ScoreDocument {
     return out;
   }
 
-  /// The score rendered across two clefs: each note goes on the treble staff
-  /// (from middle C up) or the bass staff (below), with a matching rest on the
-  /// other staff so both share the same bar grid. This displays one melody with
-  /// both clefs (no jarring whole-score flip) — it is not two independent voices.
-  GrandStaff buildGrandStaff() {
-    final cached = _grandCache;
-    if (cached != null) return cached;
-    // Markings ride by element id, so each note's dynamic/lyric goes on the
-    // staff that ends up holding that note (crisp_notation matches ids within a
-    // Score). Slurs and hairpins are two-id spans: they go on a staff only when
-    // BOTH endpoints landed there. Same-voice spans (all of them, in the
-    // two-voice path) are clean; a rare cross-staff span in the single-voice
-    // pitch-split path — a slur across middle C — is dropped, since this simple
-    // two-Score grand staff can't carry a span between staves.
-    List<DynamicMarking> dynamicsFor(Iterable<EditorElement> notes) => [
-          for (final e in notes)
-            if (!e.isRest && e.dynamic != null)
-              DynamicMarking(e.id, e.dynamic!),
-        ];
-    List<Lyric> lyricsFor(Iterable<EditorElement> notes) => [
-          for (final e in notes)
-            if (_lyrics[e.id] != null)
-              for (final v in _lyrics[e.id]!.entries)
-                Lyric(e.id, v.value, verse: v.key),
-        ];
-    List<Slur> slursFor(Set<String> ids) => [
-          for (final s in _slurs)
-            if (ids.contains(s.startId) && ids.contains(s.endId)) s,
-        ];
-    List<Hairpin> hairpinsFor(Set<String> ids) => [
-          for (final h in _hairpins)
-            if (ids.contains(h.startId) && ids.contains(h.endId)) h,
-        ];
-    // Two authored voices → a two-hand grand staff: voice 1 on the treble
-    // (right hand), voice 2 on the bass (left hand), so voice 2 is preserved
-    // instead of dropped. A single voice keeps the pitch auto-split below (high
-    // notes up, low notes down), which reads a one-line melody as a piano part.
-    if (hasVoice2) {
-      Score staff(List<EditorElement> voice, Clef clef) {
-        final ids = {
-          for (final e in voice)
-            if (!e.isRest) e.id,
-        };
-        return Score(
-          clef: clef,
-          keySignature: keySignature,
-          timeSignature: timeSignature,
-          measures: reflow(
-            [for (final e in voice) e.toElement()],
-            timeSignature: timeSignature,
-            pickup: pickup,
-          ),
-          dynamics: dynamicsFor(voice),
-          lyrics: lyricsFor(voice),
-          // Scoped to this staff's own ids: a symbol on the other staff's note
-          // would be unresolvable here, and `_layoutAnnotations` throws on an
-          // id it cannot find rather than skipping it.
-          chordSymbols: [
-            for (final e in voice)
-              if (_chordSymbols[e.id] case final ChordSymbol c) c,
-          ],
-          slurs: slursFor(ids),
-          hairpins: hairpinsFor(ids),
-        );
-      }
-
-      return _grandCache = GrandStaff(
-        upper: staff(_v1, Clef.treble),
-        lower: staff(_v2, Clef.bass),
-      );
-    }
-    final upper = <MusicElement>[];
-    final lower = <MusicElement>[];
-    final upperNotes = <EditorElement>[];
-    final lowerNotes = <EditorElement>[];
-    for (final e in _v1) {
-      if (e.isRest) {
-        upper.add(RestElement(e.duration, id: e.id));
-        lower.add(RestElement(e.duration));
-      } else if (e.pitch!.midiNumber >= 60) {
-        upper.add(e.toElement());
-        lower.add(RestElement(e.duration));
-        upperNotes.add(e);
-      } else {
-        lower.add(e.toElement());
-        upper.add(RestElement(e.duration));
-        lowerNotes.add(e);
-      }
-    }
-    final upperIds = {for (final e in upperNotes) e.id};
-    final lowerIds = {for (final e in lowerNotes) e.id};
-    return _grandCache = GrandStaff(
-      upper: Score(
-        clef: Clef.treble,
-        keySignature: keySignature,
-        timeSignature: timeSignature,
-        measures: reflow(upper, timeSignature: timeSignature, pickup: pickup),
-        dynamics: dynamicsFor(upperNotes),
-        lyrics: lyricsFor(upperNotes),
-        slurs: slursFor(upperIds),
-        hairpins: hairpinsFor(upperIds),
-      ),
-      lower: Score(
-        clef: Clef.bass,
-        keySignature: keySignature,
-        timeSignature: timeSignature,
-        measures: reflow(lower, timeSignature: timeSignature, pickup: pickup),
-        dynamics: dynamicsFor(lowerNotes),
-        lyrics: lyricsFor(lowerNotes),
-        slurs: slursFor(lowerIds),
-        hairpins: hairpinsFor(lowerIds),
-      ),
-    );
-  }
+  /// Use the same packed measures as the editor so switching views preserves
+  /// meter, pickups, tuplets, ties and the element ids used for selection.
+  GrandStaff buildGrandStaff() => _grandCache ??=
+      _grandStaff(buildScore(), splitMidi: 60, splitChords: false);
 
   /// Stamps mid-score clef / key changes onto the reflowed [bars].
   ///
@@ -1915,6 +2281,7 @@ class ScoreDocument {
   /// holds.
   List<Measure> _withMidScoreChanges(List<Measure> bars) {
     if (_clefChanges.isEmpty &&
+        _inlineClefs.isEmpty &&
         _keyChanges.isEmpty &&
         _tempoChanges.isEmpty &&
         _repeatStarts.isEmpty &&
@@ -1923,24 +2290,32 @@ class ScoreDocument {
         _navigation.isEmpty) {
       return bars;
     }
-    // These bar-level changes are voice-independent, but a user can anchor one
-    // to a voice-2 note (the setters run on the active voice). Voice 2 reflows
-    // on the same grid, so a v2 anchor's bar index matches voice 1's; look its
-    // ids up per bar so the change stamps the bar it lands in.
-    final v2ByBar = _v2.isEmpty ? const <int, List<String>>{} : _v2IdsByBar();
     var runningClef = clef;
     var runningKey = keySignature;
     var runningTempo = tempo;
     final out = <Measure>[];
     for (var bi = 0; bi < bars.length; bi++) {
       final m = bars[bi];
-      final v2ids = v2ByBar[bi] ?? const <String>[];
-      var next = m;
-      final clefHere = _anchoredIn(m, _clefChanges, extraIds: v2ids);
+      final v2ids = m.voice2.isEmpty
+          ? const <String>[]
+          : [
+              for (final e in m.voice2)
+                if (e.id != null) e.id!,
+            ];
+      final openingClefs =
+          m.inlineClefs.takeWhile((change) => change.onset == Fraction.zero);
+      var next = openingClefs.isEmpty
+          ? m
+          : m.copyWith(
+              inlineClefs: m.inlineClefs.skip(openingClefs.length).toList(),
+            );
+      final clefHere = openingClefs.lastOrNull?.clef ??
+          _anchoredIn(m, _clefChanges, extraIds: v2ids);
       if (clefHere != null && clefHere != runningClef) {
         next = next.copyWith(clefChange: clefHere);
-        runningClef = clefHere;
       }
+      runningClef =
+          next.inlineClefs.lastOrNull?.clef ?? clefHere ?? runningClef;
       final keyHere = _anchoredIn(m, _keyChanges, extraIds: v2ids);
       if (keyHere != null && keyHere != runningKey) {
         next = next.copyWith(keyChange: keyHere);
@@ -1966,27 +2341,6 @@ class ScoreDocument {
     return out;
   }
 
-  /// bar index → the voice-2 element ids that reflow into that bar, in reading
-  /// order. Voice 2 packs on the same grid (meter / pickup / time changes /
-  /// tuplet scale) as voice 1, so bar indices align across the two voices.
-  Map<int, List<String>> _v2IdsByBar() {
-    final v2 = reflow(
-      [for (final e in _v2) e.toElement()],
-      timeSignature: timeSignature,
-      pickup: pickup,
-      timeChanges: _timeChangesFor(_v2, _tupletScale()),
-      durationScale: _tupletScale(),
-      split: _rhythmPolicy == RhythmPolicy.split,
-    );
-    return {
-      for (var b = 0; b < v2.length; b++)
-        b: [
-          for (final el in v2[b].elements)
-            if (el.id != null) el.id!,
-        ],
-    };
-  }
-
   /// Stamps mid-*bar* clef changes onto the reflowed [bars].
   ///
   /// For each bar, walks its elements accumulating the onset (a [Fraction] of a
@@ -1995,32 +2349,18 @@ class ScoreDocument {
   /// element anchored in [_inlineClefs]. crisp_notation draws the new clef right
   /// before that element and carries it forward.
   ///
-  /// An anchor at onset 0 (the first element of a bar) is skipped — that is a
-  /// bar-*start* clef change, which [_clefChanges] / [_withMidScoreChanges]
-  /// already owns. The empty-anchor fast path returns [bars] untouched, so a
-  /// document without mid-bar clefs renders byte-for-byte as before.
-  List<Measure> _withInlineClefs(List<Measure> bars) {
+  /// [_withMidScoreChanges] converts onset-zero anchors to bar-start changes.
+  List<Measure> _withInlineClefs(
+    List<Measure> bars,
+    Map<String, Fraction> scale,
+  ) {
     if (_inlineClefs.isEmpty) return bars;
-    final scale = _tupletScale();
-    // A mid-bar clef is a Measure-level (voice-independent) change, but it can
-    // be anchored in either voice. Voice 2 reflows on the same grid, so its
-    // per-bar onsets line up with voice 1's; collect from both and merge.
-    final v2 = _v2.isEmpty
-        ? const <Measure>[]
-        : reflow(
-            [for (final e in _v2) e.toElement()],
-            timeSignature: timeSignature,
-            pickup: pickup,
-            timeChanges: _timeChangesFor(_v2, scale),
-            durationScale: scale,
-            split: _rhythmPolicy == RhythmPolicy.split,
-          );
     final out = <Measure>[];
     for (var bi = 0; bi < bars.length; bi++) {
       final m = bars[bi];
       final changes = <InlineClefChange>[];
       _collectInlineClefs(m.elements, scale, changes);
-      if (bi < v2.length) _collectInlineClefs(v2[bi].elements, scale, changes);
+      _collectInlineClefs(m.voice2, scale, changes);
       if (changes.isEmpty) {
         out.add(m);
         continue;
@@ -2032,19 +2372,18 @@ class ScoreDocument {
   }
 
   /// Appends an [InlineClefChange] for each element of [els] anchored in
-  /// [_inlineClefs], at its tuplet-scaled onset from the bar start. An anchor at
-  /// onset 0 is a bar-*start* clef ([_withMidScoreChanges] owns it), so skipped.
+  /// [_inlineClefs], at its tuplet-scaled onset from the bar start.
   void _collectInlineClefs(
     List<MusicElement> els,
     Map<String, Fraction> scale,
     List<InlineClefChange> out,
   ) {
-    final zero = Fraction(0, 1);
-    var onset = zero;
+    var onset = Fraction.zero;
     for (final el in els) {
       final id = el.id;
-      if (id != null && onset != zero && _inlineClefs.containsKey(id)) {
-        out.add(InlineClefChange(onset, _inlineClefs[id]!));
+      final change = _inlineClefs[id];
+      if (change != null) {
+        out.add(InlineClefChange(onset, change));
       }
       var dur = el.duration.toFraction();
       final s = id == null ? null : scale[id];
@@ -2053,23 +2392,20 @@ class ScoreDocument {
     }
   }
 
-  /// Anchors [ic] onto the element of [els] whose preceding-duration equals its
-  /// onset (the inverse of [_collectInlineClefs]), recording it against that
-  /// element's new id in [newIds]. Returns whether a match was found. Walks
-  /// unscaled durations, matching the original voice-1 recovery.
+  /// Inline clefs use sounding time, including all enclosing tuplets.
   bool _recoverInlineClef(
     InlineClefChange ic,
-    List<MusicElement> els,
+    Measure bar,
+    int voice,
     List<String> newIds,
   ) {
-    final zero = Fraction(0, 1);
-    var acc = zero;
-    for (var i = 0; i < els.length; i++) {
-      if (acc == ic.onset && acc != zero) {
+    var onset = Fraction.zero;
+    for (var i = 0; i < newIds.length; i++) {
+      if (onset == ic.onset && onset != Fraction.zero) {
         _inlineClefs[newIds[i]] = ic.clef;
         return true;
       }
-      acc = acc + els[i].duration.toFraction();
+      onset = onset + bar.effectiveDurationAt(i, voice: voice);
     }
     return false;
   }
@@ -2084,11 +2420,18 @@ class ScoreDocument {
       m.elements.any((e) => e.id != null && ids.contains(e.id)) ||
       extraIds.any(ids.contains);
 
-  /// element id → sounding-duration scale, for [reflow] (built from [_tuplets]).
-  Map<String, Fraction> _tupletScale() => {
-        for (final t in _tuplets)
-          for (final id in t.memberIds) id: t.scale,
-      };
+  /// Nested tuplet ratios multiply, including hidden time modifications.
+  Map<String, Fraction> _tupletScale(List<Tuplet> groups) {
+    final scales = <String, Fraction>{};
+    for (final group in groups) {
+      final ratio = group.scale;
+      for (final id in group.memberIds) {
+        final outer = scales[id];
+        scales[id] = outer == null ? ratio : outer * ratio;
+      }
+    }
+    return scales;
+  }
 
   /// [_timeChanges] re-keyed onto [voice]'s element ids by cumulative onset.
   ///
@@ -2107,8 +2450,9 @@ class ScoreDocument {
   /// a document with no meter changes is byte-identical.
   Map<String, TimeSignature> _timeChangesFor(
     List<EditorElement> voice,
-    Map<String, Fraction> scale,
-  ) {
+    Map<String, Fraction> scale, {
+    List<List<EditorElement>>? voices,
+  }) {
     if (_timeChanges.isEmpty) return const {};
     Fraction scaledDur(EditorElement e) {
       final d = e.duration.toFraction();
@@ -2118,7 +2462,7 @@ class ScoreDocument {
 
     // Onset of every anchored element (anchors live in one voice or the other).
     final onsetOf = <String, Fraction>{};
-    for (final v in [_v1, _v2]) {
+    for (final v in voices ?? [_v1, _v2]) {
       var acc = Fraction(0, 1);
       for (final e in v) {
         onsetOf[e.id] = acc;
@@ -2174,17 +2518,37 @@ class ScoreDocument {
     List<Measure> voiceBars, {
     required int voice,
   }) {
+    final perBar = <int, List<TupletSpan>>{};
+    for (final location in _tupletLocations(voiceBars, _tuplets)) {
+      (perBar[location.bar] ??= []).add(
+        TupletSpan(
+          location.start,
+          location.end,
+          actual: location.group.actual,
+          normal: location.group.normal,
+          hidden: location.group.hidden,
+          voice: voice,
+        ),
+      );
+    }
+    return perBar;
+  }
+
+  Iterable<({Tuplet group, int bar, int start, int end})> _tupletLocations(
+    List<Measure> bars,
+    List<Tuplet> groups, {
+    int voice = 0,
+  }) sync* {
     // element id → (bar index, index within that bar).
     final pos = <String, (int, int)>{};
-    for (var b = 0; b < voiceBars.length; b++) {
-      final els = voiceBars[b].elements;
+    for (var b = 0; b < bars.length; b++) {
+      final els = voice == 0 ? bars[b].elements : bars[b].voice2;
       for (var i = 0; i < els.length; i++) {
         final id = els[i].id;
         if (id != null) pos[id] = (b, i);
       }
     }
-    final perBar = <int, List<TupletSpan>>{};
-    for (final t in _tuplets) {
+    for (final t in groups) {
       final locs = [
         for (final id in t.memberIds)
           if (pos[id] case final p?) p,
@@ -2194,17 +2558,8 @@ class ScoreDocument {
       if (locs.any((l) => l.$1 != bar)) continue; // crosses a barline
       final idxs = [for (final l in locs) l.$2]..sort();
       if (idxs.last - idxs.first != idxs.length - 1) continue; // not contiguous
-      (perBar[bar] ??= []).add(
-        TupletSpan(
-          idxs.first,
-          idxs.last,
-          actual: t.actual,
-          normal: t.normal,
-          voice: voice,
-        ),
-      );
+      yield (group: t, bar: bar, start: idxs.first, end: idxs.last);
     }
-    return perBar;
   }
 
   /// The value anchored to an element within [m] (last anchor in reading order
@@ -2232,17 +2587,6 @@ class ScoreDocument {
   int get barCount => buildScore().measures.length;
 }
 
-/// Packs a flat element stream into bar-lined [Measure]s for the prevailing
-/// [timeSignature] and optional [pickup] (anacrusis). A note that would overflow
-/// the current bar starts a new one (no splitting/tying yet); an empty list
-/// yields a single whole-rest bar so the staff stays wide and tappable.
-///
-/// Pure and document-free by design: this is the seam the measure-spine work
-/// builds on (docs/WORKSHOP_PARITY.md, Cause 1 — bars become first-class and a
-/// `RhythmPolicy.spill` document reflows through exactly this). Its output is
-/// pinned byte-for-byte by `test/score_document_packing_golden_test.dart`, so
-/// the representation change stays externally invisible. Today its only callers
-/// are [ScoreDocument.buildScore] and [ScoreDocument.buildGrandStaff].
 /// How [reflow] handles a note that overruns its bar.
 enum RhythmPolicy {
   /// Short-fill the bar and start the note fresh in the next (kid sandbox).
@@ -2268,114 +2612,203 @@ final List<(NoteDuration, Fraction)> _notatableValues = () {
   return v;
 }();
 
-/// Decomposes [total] (a fraction of a whole note) into the fewest supported
-/// note values, largest first — e.g. 5/8 → [half, eighth], 5/16 → [quarter,
-/// sixteenth]. These are the tied pieces a split note becomes. Returns `[]` for
-/// a non-positive [total]; any residue it can't express (below a sixteenth) is
-/// dropped, which the bar-aligned caller never hits.
+/// Writes [total] exactly, largest values first. Return an empty list if
+/// the editor cannot express the entire duration.
 List<NoteDuration> notate(Fraction total) {
-  final zero = Fraction(0, 1);
+  // Dotted sixteenths give a grid of 1/32, but a single tick cannot be
+  // written. Every larger count is a sum of twos and threes.
+  if (total <= Fraction.zero || 32 % total.denominator != 0) return const [];
+  final tick = Fraction(1, 32);
   final out = <NoteDuration>[];
-  var rem = total;
-  var guard = 0;
-  while (rem.compareTo(zero) > 0 && guard++ < 64) {
-    var placed = false;
-    for (final (nd, frac) in _notatableValues) {
-      if (frac.compareTo(rem) <= 0) {
-        out.add(nd);
-        rem = rem - frac;
-        placed = true;
-        break;
-      }
+  var remaining = total;
+  for (final (duration, value) in _notatableValues) {
+    while (value <= remaining && remaining - value != tick) {
+      out.add(duration);
+      remaining = remaining - value;
     }
-    if (!placed) break; // residue smaller than a sixteenth
   }
-  return out;
+  return remaining == Fraction.zero ? out : const [];
+}
+
+/// Plan all bars before emitting the first tie. A failed tail must never
+/// leave half a note in the score or retry the same remainder forever.
+List<List<NoteDuration>>? _splitDurations(
+  Fraction remaining,
+  Fraction room,
+  Fraction full,
+) {
+  final bars = <List<NoteDuration>>[];
+  while (remaining > Fraction.zero) {
+    final take = remaining <= room ? remaining : room;
+    final pieces = notate(take);
+    if (pieces.isEmpty) return null;
+    bars.add(pieces);
+    remaining = remaining - take;
+    room = full;
+  }
+  return bars;
 }
 
 /// A tuplet group: the [memberIds] (consecutive notes/rests) are played [actual]
 /// in the time of [normal] of their written value — a triplet is 3:2, a
 /// quintuplet 5:4. Immutable; the document owns the list.
 class Tuplet {
-  Tuplet(List<String> memberIds, {required this.actual, required this.normal})
-      : memberIds = List.unmodifiable(memberIds);
+  Tuplet(
+    List<String> memberIds, {
+    required this.actual,
+    required this.normal,
+    this.hidden = false,
+  }) : memberIds = List.unmodifiable(memberIds);
 
   final List<String> memberIds;
   final int actual;
   final int normal;
+  final bool hidden;
 
   /// The factor a member's written duration is scaled by when it sounds and
   /// when [reflow] packs it into a bar (normal/actual — 2/3 for a triplet).
   Fraction get scale => Fraction(normal, actual);
 
-  Tuplet copy() => Tuplet(memberIds, actual: actual, normal: normal);
+  Tuplet copy() => Tuplet(
+        memberIds,
+        actual: actual,
+        normal: normal,
+        hidden: hidden,
+      );
 }
 
-/// Splits a single-staff [score] into a treble+bass [GrandStaff]: each note goes
-/// to the treble staff when its pitch is at/above [splitMidi] (middle C = 60),
-/// else the bass staff, with a matching rest on the other staff so both share
-/// the same bar grid. A chord is split per-note across the two staves. This
-/// mirrors [ScoreDocument.buildGrandStaff] but works from an already-engraved
-/// [Score] (e.g. a guitar tab), which is handy when low notes — a guitar's low
-/// E, say — would sink far below a single staff. Voice 1 only; other voices are
-/// dropped from the grand-staff view.
-GrandStaff grandStaffFromScore(Score score, {int splitMidi = 60}) {
-  final upper = <MusicElement>[];
-  final lower = <MusicElement>[];
-  for (final measure in score.measures) {
-    for (final el in measure.elements) {
-      if (el is NoteElement) {
-        final hi = [
-          for (final p in el.pitches)
-            if (p.midiNumber >= splitMidi) p,
-        ];
-        final lo = [
-          for (final p in el.pitches)
-            if (p.midiNumber < splitMidi) p,
-        ];
-        upper.add(
-          hi.isEmpty
-              ? RestElement(el.duration)
-              : NoteElement(
-                  pitches: hi,
-                  duration: el.duration,
-                  tieToNext: el.tieToNext,
-                  articulations: el.articulations,
-                ),
-        );
-        lower.add(
-          lo.isEmpty
-              ? RestElement(el.duration)
-              : NoteElement(
-                  pitches: lo,
-                  duration: el.duration,
-                  tieToNext: el.tieToNext,
-                  articulations: el.articulations,
-                ),
-        );
-      } else if (el is RestElement) {
-        upper.add(RestElement(el.duration));
-        lower.add(RestElement(el.duration));
-      }
+/// Place the two authored voices on separate staves. For a single voice,
+/// split pitches at middle C, including the individual tones of a chord.
+GrandStaff grandStaffFromScore(Score score, {int splitMidi = 60}) =>
+    _grandStaff(score, splitMidi: splitMidi, splitChords: true);
+
+GrandStaff _grandStaff(
+  Score score, {
+  required int splitMidi,
+  required bool splitChords,
+}) {
+  final separateHands = score.measures.any((m) => m.voice2.isNotEmpty);
+
+  // The Workshop selects a chord as a unit by its lowest pitch. Tab and
+  // Loop Studio can spread its tones across staves. Only the original note
+  // owns the id, so attached text and markings appear once.
+  MusicElement split(MusicElement el, bool upper) {
+    if (el is RestElement) return upper ? el : RestElement(el.duration);
+    final note = el as NoteElement;
+    final owns = (note.pitches.first.midiNumber >= splitMidi) == upper;
+    if (!splitChords || note.pitches.length == 1) {
+      return owns ? note : RestElement(note.duration);
     }
+    final pitches = [
+      for (final p in note.pitches)
+        if ((p.midiNumber >= splitMidi) == upper) p,
+    ];
+    if (pitches.isEmpty) return RestElement(note.duration);
+    if (pitches.length == note.pitches.length) return note;
+    return NoteElement(
+      pitches: pitches,
+      duration: note.duration,
+      id: owns ? note.id : null,
+      tieToNext: note.tieToNext,
+      articulations: note.articulations,
+    );
   }
-  final ts = score.timeSignature ?? const TimeSignature(4, 4);
-  return GrandStaff(
-    upper: Score(
-      clef: Clef.treble,
+
+  Measure project(Measure bar, bool upper) {
+    final voice = separateHands && !upper ? 1 : 0;
+    final elements = separateHands
+        ? bar.voiceAt(voice)
+        : [for (final e in bar.elements) split(e, upper)];
+    // Both staves have fixed clefs. Keep the packed bar boundaries and
+    // translate the lower hand's tuplets to its own first voice.
+    return Measure(
+      elements.isEmpty && bar.measureRepeat == null && bar.multiRest == null
+          ? const [RestElement(NoteDuration(DurationBase.whole))]
+          : elements,
+      tuplets: [
+        for (final t in bar.tupletsForVoice(voice))
+          if (voice == 0)
+            t
+          else
+            TupletSpan(
+              t.startIndex,
+              t.endIndex,
+              actual: t.actual,
+              normal: t.normal,
+              hidden: t.hidden,
+            ),
+      ],
+      pickup: bar.pickup,
+      actualDuration: bar.actualDuration,
+      timeChange: bar.timeChange,
+      keyChange: bar.keyChange,
+      tempoChange: upper ? bar.tempoChange : null,
+      inlineTempos: upper ? bar.inlineTempos : const [],
+      startRepeat: bar.startRepeat,
+      endRepeat: bar.endRepeat,
+      repeatTimes: bar.repeatTimes,
+      volta: bar.volta,
+      voltaNumbers: bar.voltaNumbers,
+      voltaText: bar.voltaText,
+      voltaOpenEnd: bar.voltaOpenEnd,
+      voltaContinued: bar.voltaContinued,
+      navigation: upper ? bar.navigation : null,
+      multiRest: bar.multiRest,
+      measureRepeat: bar.measureRepeat,
+      sectionLabel: upper ? bar.sectionLabel : null,
+      barline: bar.barline,
+      number: bar.number,
+    );
+  }
+
+  Score staff(bool upper) {
+    final measures = [for (final m in score.measures) project(m, upper)];
+    final ids = {
+      for (final m in measures)
+        for (final e in m.elements)
+          if (e.id != null) e.id!,
+    };
+    // A span can only be resolved within one Score. Cross-staff slurs and
+    // hairpins stay in the document but have no single-staff projection.
+    return Score(
+      clef: upper ? Clef.treble : Clef.bass,
       keySignature: score.keySignature,
-      timeSignature: ts,
-      measures: reflow(upper, timeSignature: ts),
-    ),
-    lower: Score(
-      clef: Clef.bass,
-      keySignature: score.keySignature,
-      timeSignature: ts,
-      measures: reflow(lower, timeSignature: ts),
-    ),
-  );
+      timeSignature: score.timeSignature,
+      tempo: upper ? score.tempo : null,
+      measures: measures,
+      dynamics: [
+        for (final d in score.dynamics)
+          if (ids.contains(d.elementId)) d,
+      ],
+      lyrics: [
+        for (final l in score.lyrics)
+          if (ids.contains(l.elementId)) l,
+      ],
+      chordSymbols: [
+        for (final c in score.chordSymbols)
+          if (ids.contains(c.elementId)) c,
+      ],
+      annotations: [
+        for (final a in score.annotations)
+          if (ids.contains(a.elementId)) a,
+      ],
+      slurs: [
+        for (final s in score.slurs)
+          if (ids.contains(s.startId) && ids.contains(s.endId)) s,
+      ],
+      hairpins: [
+        for (final h in score.hairpins)
+          if (ids.contains(h.startId) && ids.contains(h.endId)) h,
+      ],
+    );
+  }
+
+  return GrandStaff(upper: staff(true), lower: staff(false));
 }
 
+/// Pack events into measures using the opening [timeSignature], optional
+/// [pickup] and later [timeChanges]. With [split] enabled, a note crossing a
+/// bar line becomes tied fragments. Otherwise it starts in the next bar.
 List<Measure> reflow(
   List<MusicElement> elements, {
   required TimeSignature timeSignature,
@@ -2383,6 +2816,8 @@ List<Measure> reflow(
   Map<String, TimeSignature> timeChanges = const {},
   Map<String, Fraction> durationScale = const {},
   bool split = false,
+  List<Tuplet> tuplets = const [],
+  void Function(String fragment, String source)? onContinuation,
 }) {
   if (elements.isEmpty) {
     return const [
@@ -2433,7 +2868,31 @@ List<Measure> reflow(
     barTimeChange = null;
   }
 
-  for (final el in elements) {
+  // Keep a contiguous tuplet together when it fits in a fresh bar. Its
+  // sounding durations cannot be re-written as ordinary tied note values.
+  final startingGroups = <String, Tuplet>{};
+  if (split) {
+    for (final group in tuplets) {
+      if (group.memberIds.isEmpty) continue;
+      final id = group.memberIds.first;
+      final outer = startingGroups[id];
+      if (outer == null || group.memberIds.length > outer.memberIds.length) {
+        startingGroups[id] = group;
+      }
+    }
+  }
+  Fraction groupDuration(int start, Tuplet group) {
+    var total = zero;
+    for (final (offset, id) in group.memberIds.indexed) {
+      final i = start + offset;
+      if (i >= elements.length || elements[i].id != id) return zero;
+      final scale = durationScale[id] ?? group.scale;
+      total = total + elements[i].duration.toFraction() * scale;
+    }
+    return total;
+  }
+
+  for (final (index, el) in elements.indexed) {
     // A meter change must fall on a barline: close the current bar, switch
     // capacity, and mark the new bar. Anchored to the element id (like clef/key)
     // so it rides re-barring.
@@ -2451,84 +2910,76 @@ List<Measure> reflow(
         ? el.duration.toFraction()
         : el.duration.toFraction() * scale;
 
-    // SPILL (default): a note that would overflow starts a new bar, short-
-    // filling this one. Byte-identical to the single-meter packer.
-    if (!split) {
-      if (filled > zero && (filled + d) > capacity()) flush();
+    if (split && current.isNotEmpty) {
+      if (filled >= capacity()) {
+        flush();
+      } else if (startingGroups[el.id] case final group?) {
+        final total = groupDuration(index, group);
+        if (total <= full && filled + total > capacity()) flush();
+      }
+    }
+
+    if (!split || scale != null || filled + d <= capacity()) {
+      if (filled > zero && filled + d > capacity()) flush();
       current.add(el);
       filled = filled + d;
       continue;
     }
 
-    // SPLIT: if it fits whole in the current bar, place it as-is (keeping its
-    // id / articulations / tie). Otherwise notate it as tied pieces that fill
-    // each bar exactly and carry across the barline.
-    if ((filled + d).compareTo(capacity()) <= 0) {
+    var plan = _splitDurations(d, capacity() - filled, full);
+    if (plan == null && current.isNotEmpty) {
+      // The short space left here may be unwritable even though a fresh
+      // bar can hold the original duration (or an exact split of it).
+      flush();
+      if (d > full) plan = _splitDurations(d, full, full);
+    }
+    if (plan == null) {
       current.add(el);
       filled = filled + d;
       continue;
     }
-    final origTie = el is NoteElement && el.tieToNext;
-    var remaining = d;
     var pieceIndex = 0;
-    while (remaining.compareTo(zero) > 0) {
-      var room = capacity() - filled;
-      if (room.compareTo(zero) <= 0) {
-        flush();
-        room = capacity();
-      }
-      final take = remaining.compareTo(room) <= 0 ? remaining : room;
-      for (final nd in notate(take)) {
-        remaining = remaining - nd.toFraction();
-        final isVeryLast = remaining.compareTo(zero) <= 0;
-        current.add(
-          _splitPiece(el, nd, pieceIndex, tie: !isVeryLast || origTie),
-        );
+    for (final (bar, pieces) in plan.indexed) {
+      if (bar > 0) flush();
+      for (final (i, nd) in pieces.indexed) {
+        final last = bar == plan.length - 1 && i == pieces.length - 1;
+        final piece = _splitPiece(el, nd, pieceIndex, last: last);
+        if (pieceIndex > 0 && el.id != null) {
+          onContinuation?.call(piece.id!, el.id!);
+        }
+        current.add(piece);
         pieceIndex++;
         filled = filled + nd.toFraction();
       }
-      if (remaining.compareTo(zero) > 0) flush();
     }
   }
   if (current.isNotEmpty) flush();
   return bars;
 }
 
-/// One tied piece of a split note/rest: piece 0 keeps [src]'s id and every
-/// ONSET attribute (articulations, ornament, grace notes, accidental,
-/// fingerings, arpeggio, tremolo — they belong on the first of a tie);
-/// continuations get a derived id (`<id>s2`, `<id>s3`) and none of those, but do
-/// keep the notehead shape so a tied harmonic/diamond note stays visually
-/// consistent. [tie] carries the sustain to the next piece.
+/// Keep attack markings on the first piece. Every internal tie sustains all
+/// chord tones. Only the last piece inherits the original outgoing ties.
 MusicElement _splitPiece(
   MusicElement src,
   NoteDuration nd,
   int index, {
-  required bool tie,
+  required bool last,
 }) {
   final baseId = src.id;
-  final id =
-      index == 0 ? baseId : (baseId == null ? null : '${baseId}s${index + 1}');
-  if (src is NoteElement) {
-    final first = index == 0;
-    return NoteElement(
-      pitches: src.pitches,
-      duration: nd,
-      id: id,
-      // Onset-attached attributes: first piece only (repeating an ornament or
-      // grace flourish on each tied continuation would be wrong).
-      showAccidental: first ? src.showAccidental : null,
-      articulations: first ? src.articulations : const {},
-      graceNotes: first ? src.graceNotes : const [],
-      graceStyle: src.graceStyle,
-      ornament: first ? src.ornament : null,
-      fingerings: first ? src.fingerings : const [],
-      arpeggio: first ? src.arpeggio : null,
-      tremolo: first ? src.tremolo : null,
-      // Visual note appearance: consistent across the whole tie.
-      notehead: src.notehead,
-      tieToNext: tie,
-    );
+  final id = index == 0 || baseId == null ? baseId : '${baseId}s${index + 1}';
+  if (src is RestElement) return RestElement(nd, id: id, hidden: src.hidden);
+  final note = src as NoteElement;
+  if (index == 0) {
+    return note.copyWith(duration: nd, tieToNext: true, tiedPitches: const {});
   }
-  return RestElement(nd, id: id);
+  return NoteElement(
+    pitches: note.pitches,
+    duration: nd,
+    id: id,
+    notehead: note.notehead,
+    noteheadsByPitch: note.noteheadsByPitch,
+    stemsDown: note.stemsDown,
+    tieToNext: !last || note.tieToNext,
+    tiedPitches: last ? note.tiedPitches : const {},
+  );
 }

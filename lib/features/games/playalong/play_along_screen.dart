@@ -25,6 +25,8 @@ import 'package:comet_beat/core/audio/metronome.dart';
 import 'package:comet_beat/core/audio/microphone_pitch_service.dart';
 import 'package:comet_beat/core/audio/pitch_analysis.dart';
 import 'package:comet_beat/core/audio/play_along.dart';
+import 'package:comet_beat/core/audio/play_along_backing.dart';
+import 'package:comet_beat/core/audio/play_along_take.dart';
 import 'package:comet_beat/core/games/highway/highway_chart.dart'
     show HighwayChart, highwayChartFromTargets;
 import 'package:comet_beat/core/games/highway/highway_grading.dart'
@@ -43,8 +45,10 @@ import 'package:comet_beat/features/games/highway/highway_theme.dart'
 import 'package:comet_beat/features/games/highway/highway_view.dart'
     show HighwayView;
 import 'package:comet_beat/features/games/note_reading/note_names.dart';
+import 'package:comet_beat/features/games/playalong/take_report.dart';
 import 'package:comet_beat/features/games/widgets/game_app_bar.dart';
 import 'package:comet_beat/features/games/widgets/game_widgets.dart';
+import 'package:comet_beat/features/games/widgets/practice_input_button.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/midi_pitch.dart';
 import 'package:comet_beat/shared/score_theme.dart';
@@ -63,6 +67,9 @@ import 'package:crisp_notation/crisp_notation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:provider/provider.dart';
+
+export 'package:comet_beat/core/audio/play_along_backing.dart'
+    show PlayAlongAudioBacking;
 
 /// How the moving score is drawn. The child can switch live.
 enum PlayAlongView { highway, notation, falling, coach }
@@ -97,13 +104,20 @@ String playAlongSriId(String prefix, int midi) {
   return '$prefix.${p.step.name}$acc${p.octave}';
 }
 
-/// A recorded track to play along with instead of the synthesized melody — the
-/// instrumental stems of the learner's own song (practice stems). It starts on
-/// the chart's beat 0, which is why such a chart is laid out in absolute song
-/// time (`melodyChart`).
-abstract class PlayAlongAudioBacking {
-  Future<void> start();
-  Future<void> stop();
+class _SynthBacking implements PlayAlongAudioBacking {
+  _SynthBacking(this.audio, this.chart);
+
+  final AudioService audio;
+  final PlayAlongChart chart;
+
+  @override
+  Future<void> start({required Duration from, Duration? until}) {
+    final events = accompanimentEvents(chart, from: from, until: until);
+    return events.isEmpty ? audio.stop() : audio.playTimedChords(events);
+  }
+
+  @override
+  Future<void> stop() => audio.stop();
 }
 
 class PlayAlongScreen extends StatefulWidget {
@@ -116,7 +130,10 @@ class PlayAlongScreen extends StatefulWidget {
     this.scaleStarsToLength = false,
     this.fingeringInstrument,
     this.audioBacking,
+    this.createMicrophone,
   });
+
+  final MicrophonePitchService Function()? createMicrophone;
 
   /// When set, the backing toggle (on by default) plays this recording instead
   /// of the melody. The slow-down menu is hidden — a recording cannot follow
@@ -152,7 +169,10 @@ class PlayAlongScreen extends StatefulWidget {
 
 class _PlayAlongScreenState extends State<PlayAlongScreen>
     with SingleTickerProviderStateMixin {
-  final MicrophonePitchService _service = MicrophonePitchService();
+  late final _service =
+      widget.createMicrophone?.call() ?? MicrophonePitchService();
+  Future<void>? _pending;
+  bool get _locked => _running || _pending != null;
   late final Ticker _ticker;
   StreamSubscription<PitchReading>? _sub;
   late PlayAlongEngine _engine = _buildEngine();
@@ -161,6 +181,7 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
         _chart,
         centsTolerance: _difficulty.centsTolerance,
         hitCoverage: _difficulty.hitCoverage,
+        collectLoopPasses: true,
       );
 
   /// The chart at the selected tempo (notes unchanged, bpm scaled).
@@ -177,9 +198,11 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
   PlayAlongDifficulty _difficulty = PlayAlongDifficulty.medium;
   bool _backing =
       false; // play audible backing (Tier 0/1: needs headphones/AEC)
-  bool _backingStarted = false;
+  BackingTransport? _transport;
   bool _running = false;
   bool _finished = false;
+  PlayAlongTake? _currentTake;
+  PlayAlongTake? _previousTake;
   // Show bowed fingering digits over the notation. Only meaningful when the
   // chart is for a bowed instrument (fingeringInstrument != null); defaults on
   // there, since the whole point of the cello chart is to learn the fingering.
@@ -320,11 +343,16 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
 
   @override
   void dispose() {
-    widget.audioBacking?.stop();
+    unawaited(_transport?.stop());
     _ticker.dispose();
-    _sub?.cancel();
-    _service.dispose();
+    unawaited(_release());
     super.dispose();
+  }
+
+  Future<void> _release() async {
+    await _pending;
+    await _sub?.cancel();
+    await _service.dispose();
   }
 
   void _onTick(Duration elapsed) {
@@ -333,33 +361,18 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
       reading: _latest,
     );
     final c = _clicker.update(_engine.currentBeat);
-    final songPlaying =
-        widget.audioBacking != null && _backing && _engine.currentBeat >= 0;
-    if (c.click && !songPlaying) {
+    // The synth shares a player with the click. Let the backing own the
+    // downbeat so a late click cannot cut off the first note.
+    if (c.click && (_transport == null || _engine.inCountIn)) {
       context.read<AudioService>().playTick(accent: c.accent);
     }
-    // Tier 0/1: at the downbeat, start the backing track (headphones, or the
-    // platform echo-canceller so the mic doesn't grade the speaker).
-    if (_backing && !_backingStarted && _engine.currentBeat >= 0) {
-      _backingStarted = true;
-      final audio = widget.audioBacking;
-      if (audio != null) {
-        audio.start();
-      } else {
-        context.read<AudioService>().playSequence(_melody());
-      }
-    }
+    _transport?.update();
     if (_engine.finished) {
       _finish();
     } else {
       setState(() {});
     }
   }
-
-  List<(int, int)> _melody() => [
-        for (final n in _chart.notes)
-          (n.midi, (n.beats * _chart.beatMs).round()),
-      ];
 
   /// The value stars are graded from: the raw hit count, or — when
   /// [PlayAlongScreen.scaleStarsToLength] — a bracket-normalized score that
@@ -374,11 +387,17 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
 
   void _finish() {
     // Record the run so play/sing-along count toward stars like other games.
-    context.read<ProgressService>().recordResult(
-          widget.gameId,
-          score: _engine.hits,
-          stars: scoreToStars(widget.gameId, _starScore, _engine.hits > 0),
-        );
+    final progress = context.read<ProgressService>();
+    final last = progress.progressFor(widget.gameId).lastTake;
+    final take = PlayAlongTake.completed(_engine, a4: _service.detector.a4);
+    _previousTake = last;
+    _currentTake = take;
+    progress.recordResult(
+      widget.gameId,
+      take: take,
+      score: _engine.hits,
+      stars: scoreToStars(widget.gameId, _starScore, _engine.hits > 0),
+    );
     // Feed each note's outcome to spaced repetition, so notes the child keeps
     // missing come back in Review — same as every other game.
     final sri = context.read<SriService>();
@@ -392,63 +411,136 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
     if (mounted) setState(() => _finished = true);
   }
 
-  Future<void> _start() async {
+  Future<void> _transition(Future<void> Function() action) async {
+    if (_pending != null) return;
+    final task = action();
+    setState(() {
+      _pending = task;
+    });
+    try {
+      await task;
+    } finally {
+      if (mounted) setState(() => _pending = null);
+    }
+  }
+
+  Future<void> _start() => _transition(_startCapture);
+
+  Future<void> _startCapture() async {
     _clicker.reset();
-    _backingStarted = false;
     _service.echoCancel = _backing; // cancel the speaker when backing is on
     setState(() {
       _error = null;
       _finished = false;
-      _engine = _buildEngine();
+      // Keep the passage selected on the staff before Play was pressed.
+      final old = _engine;
+      _engine = _buildEngine()..setLoop(old.loopStartBeat, old.loopEndBeat);
     });
     try {
+      _service.configurePracticeInput(
+        context.read<SettingsService>().practiceInput,
+      );
       _sub = _service.readings.listen(
         (r) => _latest = r,
-        onError: (Object e) {
-          if (mounted) {
-            setState(
-              () => _error = (
-                reason: PitchCaptureError.unknown,
-                detail: '$e',
-              ),
-            );
-          }
-        },
+        onError: (Object _) => unawaited(_interrupted()),
       );
       await _service.start();
+      if (!mounted) return;
+      if (_backing) {
+        _transport = BackingTransport(
+          _engine,
+          widget.audioBacking ??
+              _SynthBacking(context.read<AudioService>(), _engine.chart),
+          onError: (error) =>
+              debugPrint('Play Along backing unavailable: $error'),
+        );
+      }
       unawaited(_ticker.start()); // TickerFuture completes only when stopped
-      if (mounted) setState(() => _running = true);
-    } on PitchCaptureException catch (e) {
+      setState(() => _running = true);
+    } catch (e) {
       await _sub?.cancel();
+      _sub = null;
       if (mounted) {
         setState(() {
           _running = false;
-          _error = (reason: e.reason, detail: e.detail);
+          _error = e is PitchCaptureException
+              ? (reason: e.reason, detail: e.detail)
+              : (reason: PitchCaptureError.unknown, detail: '$e');
         });
       }
     }
   }
 
+  Future<void> _interrupted() async {
+    // Don't keep grading the last good pitch or award stars for a partial take.
+    await _pending;
+    if (!mounted || !_running) return;
+    await _stop();
+    if (mounted) {
+      setState(() {
+        _error = (reason: PitchCaptureError.interrupted, detail: null);
+      });
+    }
+  }
+
   String _errorText(AppLocalizations l) => switch (_error!.reason) {
         PitchCaptureError.permissionDenied => l.micPermissionDenied,
+        PitchCaptureError.inputUnavailable => l.micInputUnavailable,
+        PitchCaptureError.interrupted => l.micInterrupted,
         PitchCaptureError.unsupported => l.micUnsupported,
         _ => l.micStartFailed(_error!.detail ?? _error!.reason.name),
       };
 
-  Future<void> _stop() async {
+  Future<void> _stop() => _transition(_stopCapture);
+
+  Future<void> _stopCapture() async {
     _ticker.stop();
-    await widget.audioBacking?.stop();
-    await _service.stop();
-    await _sub?.cancel();
+    final audio = context.read<AudioService>();
+    final stopping = _transport?.stop();
+    _transport = null;
+    final cancelling = _sub?.cancel();
+    _sub = null;
+    try {
+      await Future.wait<void>([
+        if (stopping != null) stopping,
+        if (cancelling != null) cancelling,
+        _service.stop(),
+      ]);
+    } catch (e) {
+      // Some platforms report an already-disconnected input again on stop.
+      _error = (reason: PitchCaptureError.interrupted, detail: '$e');
+    }
     // The mic (record) can leave the iOS/Android audio session routed to the
     // quiet earpiece; put playback back on the speaker so the rest of the app
     // isn't silent afterwards.
-    if (mounted) await context.read<AudioService>().configurePlaybackRoute();
+    if (mounted) await audio.configurePlaybackRoute();
     _latest = PitchReading.silent();
     if (mounted) setState(() => _running = false);
   }
 
-  void _preview() => context.read<AudioService>().playSequence(_melody());
+  void _preview() =>
+      context.read<AudioService>().playTimedChords(accompanimentEvents(_chart));
+
+  void _showReport() {
+    final pass = _engine.lastPass;
+    final prior = _engine.previousPass;
+    final a4 = _service.detector.a4;
+    final current =
+        pass == null ? _currentTake : PlayAlongTake.loop(_engine, pass, a4: a4);
+    if (current == null) return;
+    final previous = pass == null
+        ? _previousTake
+        : prior == null
+            ? null
+            : PlayAlongTake.loop(_engine, prior, a4: a4);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => TakeReport(current: current, previous: previous),
+    );
+  }
 
   /// Play just the chart's first pitch — a starting note to pitch off, WITHOUT
   /// giving away the tune (unlike [_preview], which plays the whole melody). The
@@ -462,24 +554,29 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
     final l = AppLocalizations.of(context)!;
     final active = _engine.activeNote;
     final liveMidi = _latest.hasPitch ? _latest.midi : null;
-    final onPitch = active != null &&
-        _latest.hasPitch &&
-        _latest.cents.abs() <= _engine.centsTolerance &&
-        (widget.chart.octaveAgnostic
-            ? _latest.nearestMidi % 12 == active.note.midi % 12
-            : _latest.nearestMidi == active.note.midi);
+    final cents =
+        active == null ? null : _engine.targetCents(_latest, active.note);
+    final onPitch = cents != null && cents.abs() <= _engine.centsTolerance;
+    final pass = _engine.lastPass;
+    final prior = _engine.previousPass;
 
     return Scaffold(
       appBar: GameAppBar(
         title: widget.title,
         actions: [
+          if (_finished && _currentTake != null)
+            TextButton.icon(
+              icon: const Icon(Icons.insights),
+              label: Text(l.takeReport),
+              onPressed: _showReport,
+            ),
           if (!_finished && widget.audioBacking == null)
             PopupMenuButton<double>(
               icon: const Icon(Icons.speed),
               tooltip: l.playAlongTempo,
               initialValue: _tempo,
               // Read when the engine is built at Play, so only change stopped.
-              enabled: !_running,
+              enabled: !_locked,
               onSelected: (t) => setState(() => _tempo = t),
               itemBuilder: (context) => [
                 for (final t in const [0.5, 0.75, 1.0])
@@ -495,7 +592,7 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
               tooltip: l.playAlongDifficulty,
               initialValue: _difficulty,
               // Read when the engine is built at Play, so only change stopped.
-              enabled: !_running,
+              enabled: !_locked,
               onSelected: (d) => setState(() => _difficulty = d),
               itemBuilder: (context) => [
                 for (final d in PlayAlongDifficulty.values)
@@ -511,7 +608,7 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
               // Changing it takes effect on the next Play (echoCancel is read
               // at start), so only allow toggling while stopped.
               onPressed:
-                  _running ? null : () => setState(() => _backing = !_backing),
+                  _locked ? null : () => setState(() => _backing = !_backing),
             ),
           if (!_finished &&
               widget.fingeringInstrument != null &&
@@ -543,7 +640,7 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
                 gameType: widget.gameId,
                 score: _engine.hits,
                 starScore: _starScore,
-                onRestart: _start,
+                onRestart: _pending == null ? _start : null,
               )
             : Column(
                 children: [
@@ -557,8 +654,12 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
                         Expanded(
                           child: _stat(
                             context,
-                            l.playAlongScore,
-                            '${_engine.hits}/${_engine.notes.length}',
+                            pass == null
+                                ? l.playAlongScore
+                                : '${l.dawLoop} ${pass.number}',
+                            pass == null
+                                ? '${_engine.hits}/${_engine.notes.length}'
+                                : '${prior == null ? '' : '${prior.hits} → '}${pass.hits}/${pass.notes.length}',
                           ),
                         ),
                         Expanded(
@@ -618,20 +719,34 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
                         if (widget.chart.octaveAgnostic &&
                             widget.chart.notes.isNotEmpty)
                           OutlinedButton.icon(
-                            onPressed: _running ? null : _referenceNote,
+                            onPressed: _locked ? null : _referenceNote,
                             icon: const Icon(Icons.music_note),
                             label: Text(l.playAlongReference),
                           ),
                         OutlinedButton.icon(
-                          onPressed: _running ? null : _preview,
+                          onPressed: _locked ? null : _preview,
                           icon: const Icon(Icons.volume_up),
                           label: Text(l.playAlongPreview),
                         ),
                         FilledButton.icon(
-                          onPressed: _running ? _stop : _start,
+                          onPressed: _pending != null
+                              ? null
+                              : _running
+                                  ? _stop
+                                  : _start,
                           icon: Icon(_running ? Icons.stop : Icons.play_arrow),
                           label: Text(_running ? l.micStop : widget.title),
                         ),
+                        PracticeInputButton(
+                          enabled: !_locked,
+                          listInputs: _service.listInputs,
+                        ),
+                        if (!_locked && pass != null)
+                          TextButton.icon(
+                            icon: const Icon(Icons.insights),
+                            label: Text(l.takeReport),
+                            onPressed: _showReport,
+                          ),
                       ],
                     ),
                   ),
@@ -739,8 +854,10 @@ class _PlayAlongScreenState extends State<PlayAlongScreen>
       case PlayAlongView.notation:
         return _NotationView(
           engine: _engine,
+          running: _running,
           score: _displayScore,
           scheme: scheme,
+          onLoopChanged: () => setState(() {}),
         );
     }
   }
@@ -902,6 +1019,7 @@ class _CoachView extends StatelessWidget {
     final text = Theme.of(context).textTheme;
     final ai = engine.activeIndex;
     final nowNote = ai >= 0 ? engine.notes[ai].note : null;
+    final cents = nowNote == null ? null : engine.targetCents(latest, nowNote);
     final ni = ai >= 0 ? ai + 1 : engine.nextIndex;
     final nextNote =
         (ni >= 0 && ni < engine.notes.length) ? engine.notes[ni].note : null;
@@ -911,31 +1029,42 @@ class _CoachView extends StatelessWidget {
         : (engine.inCountIn ? l.playAlongCountIn : '—');
 
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            nowLabel,
-            style: text.displayLarge?.copyWith(
-              fontWeight: FontWeight.bold,
-              fontSize: 96,
-              color: onPitch ? Colors.green : scheme.onSurface,
-            ),
-          ),
-          if (nextNote != null)
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
             Text(
-              '${l.playAlongNext}: ${spelledMidiName(context, nextNote.midi)}',
-              style: text.titleLarge?.copyWith(color: scheme.onSurfaceVariant),
+              nowLabel,
+              style: text.displayLarge?.copyWith(
+                fontWeight: FontWeight.bold,
+                fontSize: 96,
+                color: onPitch ? Colors.green : scheme.onSurface,
+              ),
             ),
-          const SizedBox(height: 32),
-          Text(
-            '${l.playAlongYou}: ${latest.hasPitch ? spelledMidiName(context, latest.nearestMidi) : '—'}'
-            '${latest.hasPitch ? '  ${latest.cents >= 0 ? '+' : ''}${latest.cents.toStringAsFixed(0)}¢' : ''}',
-            style: text.headlineSmall?.copyWith(
-              color: onPitch ? Colors.green : scheme.onSurfaceVariant,
+            // Keep the target stationary when the detector loses the pitch.
+            Text(
+              cents == null
+                  ? ' '
+                  : l.tunerCents(
+                      '${cents.round() > 0 ? '+' : ''}${cents.round()}',
+                    ),
+              style: text.titleLarge,
             ),
-          ),
-        ],
+            if (nextNote != null)
+              Text(
+                '${l.playAlongNext}: ${spelledMidiName(context, nextNote.midi)}',
+                style:
+                    text.titleLarge?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            const SizedBox(height: 12),
+            Text(
+              '${l.playAlongYou}: ${latest.hasPitch ? spelledMidiName(context, latest.nearestMidi) : '—'}',
+              style: text.headlineSmall?.copyWith(
+                color: onPitch ? Colors.green : scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -946,13 +1075,17 @@ class _CoachView extends StatelessWidget {
 class _NotationView extends StatefulWidget {
   const _NotationView({
     required this.engine,
+    required this.running,
     required this.score,
     required this.scheme,
+    required this.onLoopChanged,
   });
 
   final PlayAlongEngine engine;
+  final bool running;
   final Score score;
   final ColorScheme scheme;
+  final VoidCallback onLoopChanged;
 
   @override
   State<_NotationView> createState() => _NotationViewState();
@@ -992,12 +1125,25 @@ class _NotationViewState extends State<_NotationView> {
         _loopAnchor = null;
       }
     });
+    widget.onLoopChanged();
   }
 
   @override
   void initState() {
     super.initState();
+    // The engine survives a change of view. Restore the selected staff range.
+    final engine = widget.engine;
+    if (engine.isLooping) {
+      final lo = engine.notes.indexWhere(
+        (n) => n.note.startBeat == engine.loopStartBeat,
+      );
+      final hi = engine.notes.lastIndexWhere(
+        (n) => n.note.endBeat == engine.loopEndBeat,
+      );
+      if (lo >= 0 && hi >= lo) _editor.setLoop('n$lo', 'n$hi');
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _editor.attachViewport(
         scrollController: _scroll,
         rectOfElement: (id) {
@@ -1044,13 +1190,19 @@ class _NotationViewState extends State<_NotationView> {
         case NoteResult.hit:
           colors['n$i'] = Colors.green;
         case NoteResult.missed:
-          final ac = n.avgCents;
+          final ac = n.intonationMiss(
+            tolerance: widget.engine.centsTolerance,
+            coverage: widget.engine.hitCoverage,
+          );
           final (Color c, String msg) = ac == null
               ? (widget.scheme.error, l.playAlongMarkMiss)
               : ac < 0
                   ? (const Color(0xFF1E88E5), l.playAlongMarkFlat)
                   : (const Color(0xFFF57C00), l.playAlongMarkSharp);
-          marks['n$i'] = EditorMark(c, message: msg);
+          final detail = ac == null
+              ? msg
+              : '$msg (${l.tunerCents('${ac > 0 ? '+' : ''}${ac.round()}')})';
+          marks['n$i'] = EditorMark(c, message: detail);
         case NoteResult.pending:
           break;
       }
@@ -1060,9 +1212,12 @@ class _NotationViewState extends State<_NotationView> {
       _lastActive = ai;
       WidgetsBinding.instance.addPostFrameCallback((_) => _follow());
     }
-    final hint = widget.engine.isLooping
-        ? l.playAlongLooping
-        : (_loopAnchor != null ? l.playAlongLoopEnd : l.playAlongLoopHint);
+    final hint = switch (widget.engine.isLooping) {
+      true when widget.running && widget.engine.lastPass != null =>
+        '${l.micStop} → ${l.takeReport} · ${l.playAlongLooping}',
+      true => l.playAlongLooping,
+      false => _loopAnchor != null ? l.playAlongLoopEnd : l.playAlongLoopHint,
+    };
     return Column(
       children: [
         _LoopHint(text: hint, active: widget.engine.isLooping),

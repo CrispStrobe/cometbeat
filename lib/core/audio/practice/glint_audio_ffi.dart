@@ -16,6 +16,7 @@ import 'dart:io' show Platform;
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:comet_beat/core/audio/glint_library_io.dart';
 import 'package:comet_beat/core/audio/practice/song_audio.dart';
 import 'package:ffi/ffi.dart';
 
@@ -42,17 +43,9 @@ const int kGlintGaplessVersion = (0 << 16) | (8 << 8) | 1;
 typedef _VersionNative = Int32 Function();
 typedef _Version = int Function();
 
-/// Where a USABLE glint is: null path = this process (the app's plugin),
-/// otherwise a library path to open. Order: [explicit]; `COMET_GLINT_LIB`;
-/// the process. Null when none provides `glint_decode_audio` at
-/// [kGlintGaplessVersion] or later.
-///
-/// Deliberately NO lookup by bare library name: the system loader then
-/// searches /usr/local/lib and friends, and found a months-old
-/// libglint.dylib there that decodes every MP3 ~25 ms late. In the app the
-/// glint_vorbis plugin links glint into the process, so the process is the
-/// only place it needs to look; the version check refuses a stale library
-/// handed in explicitly, too.
+/// Check the explicit and environment overrides, linked symbols, then the
+/// packaged plugin. Avoid system-wide installations and reject old versions
+/// that do not trim MP3 decoder delay.
 ({String? path})? resolveGlint({String? explicit}) {
   bool usable(DynamicLibrary l) {
     if (!l.providesSymbol('glint_decode_audio') ||
@@ -73,6 +66,12 @@ typedef _Version = int Function();
   try {
     if (usable(DynamicLibrary.process())) return (path: null);
   } catch (_) {}
+  final bundled = bundledGlintLibrary;
+  if (bundled != null) {
+    try {
+      if (usable(DynamicLibrary.open(bundled))) return (path: bundled);
+    } catch (_) {}
+  }
   return null;
 }
 

@@ -11,6 +11,11 @@ back to per-file so only that one file is lost. `merge.py` then merges the lcov
 parts (DA + BRDA by max hit) into `coverage/merged.info` and prints the worst-
 covered files and the files no test loads.
 
+The harness returns a failure if any VM file still fails after retries.
+Inspect `coverage/parts/failed.txt` and `coverage/harness.log`. Manual CI
+coverage runs also exercise the spawners without the collector. Browser
+tests run separately in Chrome.
+
 ```bash
 # from the repo root (wrap with the broken-Ruby env from CLAUDE.md if needed)
 bash tool/coverage/run.sh          # ~45-75 min: writes coverage/parts/*.info

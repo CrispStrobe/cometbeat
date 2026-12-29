@@ -24,17 +24,19 @@ import 'package:comet_beat/features/sound_lab/instrument_play_screen.dart';
 import 'package:comet_beat/features/sound_lab/sample_clip_store.dart';
 import 'package:comet_beat/features/sound_lab/sample_extractor_screen.dart';
 import 'package:comet_beat/features/sound_lab/sound_lab_screen.dart';
+import 'package:comet_beat/features/sound_lab/soundfont_persist.dart'
+    show resolveSavedVoice;
 import 'package:comet_beat/features/sound_lab/voice_lab_screen.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/music/music_picker.dart'
-    show decodeMusicFile, showMusicPicker;
+    show PickedMusic, decodeMusicFile, showMusicPickerWithLicense;
 import 'package:comet_beat/shared/music/score_router.dart'
     show showScoreDestinations;
 import 'package:comet_beat/shared/music_io/audio_export.dart';
 import 'package:comet_beat/shared/music_io/audio_import.dart';
-import 'package:crisp_notation_core/crisp_notation_core.dart'
-    show MultiPartScore;
+import 'package:comet_beat/shared/widgets/sound_browser_drag.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -69,7 +71,7 @@ Future<SavedInstrument?> showMyInstrumentsSheet(
   Future<void> Function(SampleClip clip)? onCatalogSampleInsert,
   bool preferCatalogSampleInsert = false,
   Future<void> Function(SampleClip clip)? onSampleInsert,
-  Future<void> Function(MultiPartScore score)? onMusicSelected,
+  Future<void> Function(PickedMusic music)? onMusicSelected,
   Future<void> Function(Uint8List bytes)? onModuleSelected,
   Future<void> Function(TrackerInstrument instrument)? onSoundFontSelected,
 }) {
@@ -121,13 +123,14 @@ String _instrumentLabel(String id) {
       .join(' ');
 }
 
-@visibleForTesting
 class MyInstrumentsSheet extends StatefulWidget {
   const MyInstrumentsSheet({
     required this.store,
     this.pickable = true,
     this.restrictToCategory,
     this.includeBuiltIns = false,
+    this.instrumentsOnly = false,
+    this.draggable = false,
     this.onCatalogSampleInsert,
     this.preferCatalogSampleInsert = false,
     this.onSampleInsert,
@@ -149,13 +152,20 @@ class MyInstrumentsSheet extends StatefulWidget {
   /// before saved user/library items. Instrument selectors use this; management
   /// tests/screens keep the saved-only default.
   final bool includeBuiltIns;
+
+  /// The browser provides separate sample and catalog tabs. Keep every
+  /// other voice family here, including drums, effects and SoundFonts.
+  final bool instrumentsOnly;
+
+  /// A dock shares the screen with a target and offers audition and drag.
+  final bool draggable;
   final Future<void> Function(SampleClip clip)? onCatalogSampleInsert;
   final bool preferCatalogSampleInsert;
 
   /// Adds a saved sample directly to the host timeline. When set, sample rows
   /// expose the same explicit insertion action as catalog sample rows.
   final Future<void> Function(SampleClip clip)? onSampleInsert;
-  final Future<void> Function(MultiPartScore score)? onMusicSelected;
+  final Future<void> Function(PickedMusic music)? onMusicSelected;
   final Future<void> Function(Uint8List bytes)? onModuleSelected;
   final Future<void> Function(TrackerInstrument instrument)?
       onSoundFontSelected;
@@ -276,14 +286,22 @@ class _MyInstrumentsSheetState extends State<MyInstrumentsSheet>
     return s.isEmpty ? 'sample' : s;
   }
 
-  Future<void> _reload() async {
-    final list = await widget.store.load();
-    if (mounted) {
-      setState(() {
-        _items = [..._builtInItems(), ...list];
-        _loading = false;
-      });
-    }
+  Future<void> _reload() async => _setItems(await widget.store.load());
+
+  void _setItems(List<SavedInstrument> list) {
+    if (!mounted) return;
+    setState(() {
+      _items = [
+        ..._builtInItems(),
+        for (final item in list)
+          if (!widget.instrumentsOnly || item.category != 'Samples') item,
+      ];
+      if (widget.restrictToCategory == null &&
+          !_items.any((item) => item.category == _category)) {
+        _category = null;
+      }
+      _loading = false;
+    });
   }
 
   List<SavedInstrument> _builtInItems() {
@@ -324,14 +342,14 @@ class _MyInstrumentsSheetState extends State<MyInstrumentsSheet>
     // deleteAt indexes the FULL list (test seam); the UI deletes by name.
     if (_items[index].source == 'Built-in') return;
     final list = await widget.store.delete(_items[index].name);
-    if (mounted) setState(() => _items = [..._builtInItems(), ...list]);
+    _setItems(list);
   }
 
   Future<void> _deleteByName(String name) async {
     final item = _items.where((s) => s.name == name).firstOrNull;
     if (item?.source == 'Built-in') return;
     final list = await widget.store.delete(name);
-    if (mounted) setState(() => _items = [..._builtInItems(), ...list]);
+    _setItems(list);
   }
 
   void _playNote(TrackerInstrument inst, int midi) {
@@ -340,15 +358,27 @@ class _MyInstrumentsSheetState extends State<MyInstrumentsSheet>
     context.read<AudioService>().playWavBytes(pcmFloatToWav(pcm));
   }
 
-  void _audition(SavedInstrument s) {
-    final inst = s.instrument;
-    if (inst != null) _playNote(inst, 60); // references need the font — skip
+  Future<TrackerInstrument?> _voice(SavedInstrument saved) async {
+    final inst = await resolveSavedVoice(saved);
+    if (mounted && inst == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(AppLocalizations.of(context)!.drumkitSoundUnavailable),
+        ),
+      );
+    }
+    return inst;
+  }
+
+  Future<void> _audition(SavedInstrument saved) async {
+    final inst = await _voice(saved);
+    if (mounted && inst != null) _playNote(inst, 60);
   }
 
   /// Opens the full-keyboard live-play screen for [s].
   Future<void> _showKeyboard(SavedInstrument s) async {
-    final inst = s.instrument;
-    if (inst == null) return;
+    final inst = await _voice(s);
+    if (!mounted || inst == null) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => InstrumentPlayScreen(instrument: inst, name: s.name),
@@ -406,13 +436,19 @@ class _MyInstrumentsSheetState extends State<MyInstrumentsSheet>
   }
 
   Future<void> _browseMusicLibrary() async {
-    final score = await showMusicPicker(context);
-    if (score == null || !mounted) return;
-    Navigator.of(context).pop();
-    if (widget.onMusicSelected case final onMusicSelected?) {
-      await onMusicSelected(score);
-    } else if (mounted) {
-      await showScoreDestinations(context, score);
+    final picked = await showMusicPickerWithLicense(context);
+    if (picked == null || !mounted) return;
+    final navigator = Navigator.of(context);
+    final onMusicSelected = widget.onMusicSelected;
+    navigator.pop();
+    if (onMusicSelected != null) {
+      await onMusicSelected(picked);
+    } else {
+      await showScoreDestinations(
+        navigator.context,
+        picked.score,
+        credits: picked.scoreCredits,
+      );
     }
   }
 
@@ -475,18 +511,115 @@ class _MyInstrumentsSheetState extends State<MyInstrumentsSheet>
       builder: (_) => _FxGeneratorSheet(store: widget.store),
     );
     if (saved != null && mounted) {
-      // Refresh immediately from the modal result so the newly generated sound
-      // is visible even when the library sheet was opened from another picker.
-      setState(() {
-        _items = [
-          ..._builtInItems(),
-          ..._items.where((item) => item.name != saved.name),
-          saved,
-        ];
-        _loading = false;
-      });
+      _setItems([
+        for (final item in _items)
+          if (item.source != 'Built-in' && item.name != saved.name) item,
+        saved,
+      ]);
     }
   }
+
+  Widget _toolbar(AppLocalizations l10n) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Text(
+                l10n.soundLibraryTitle,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+            ),
+            if (_canBrowseCatalog)
+              IconButton(
+                icon: const Icon(Icons.cloud_outlined, size: 20),
+                tooltip: l10n.soundLibraryBrowseCatalog,
+                onPressed: _browseCatalog,
+              ),
+            if (widget.restrictToCategory == null)
+              IconButton(
+                icon: const Icon(Icons.library_music, size: 20),
+                tooltip: l10n.musicPickerTitle,
+                onPressed: _browseMusicLibrary,
+              ),
+            if (widget.restrictToCategory == null &&
+                widget.onModuleSelected != null)
+              IconButton(
+                icon: const Icon(Icons.travel_explore, size: 20),
+                tooltip: l10n.trackerModArchive,
+                onPressed: _browseModArchive,
+              ),
+            if (widget.restrictToCategory == null &&
+                widget.onSoundFontSelected != null)
+              IconButton(
+                icon: const Icon(Icons.piano, size: 20),
+                tooltip: l10n.trackerLoadSoundFont,
+                onPressed: _loadSoundFont,
+              ),
+            if (widget.restrictToCategory == null ||
+                widget.restrictToCategory == 'Samples')
+              IconButton(
+                icon: const Icon(Icons.file_upload_outlined, size: 20),
+                tooltip: l10n.mySamplesImport,
+                onPressed: _import,
+              ),
+            // One "create" menu gathers the sound-making tools: the sfxr FX
+            // generator, the Sound Lab + Voice Lab (which also open as Audio
+            // Editor modals), and the module/pack Sample Extractor.
+            if (widget.restrictToCategory == null)
+              PopupMenuButton<int>(
+                icon: const Icon(Icons.add, size: 22),
+                tooltip: l10n.soundLibraryNewFx,
+                onSelected: (v) {
+                  switch (v) {
+                    case 0:
+                      _generateFx();
+                    case 1:
+                      _openSoundLab();
+                    case 2:
+                      _openVoiceLab();
+                    case 3:
+                      _extractSamples();
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 0,
+                    child: _createRow(
+                      Icons.auto_awesome,
+                      l10n.soundLibraryNewFx,
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 1,
+                    child: _createRow(Icons.graphic_eq, l10n.soundLabTitle),
+                  ),
+                  PopupMenuItem(
+                    value: 2,
+                    child: _createRow(
+                      Icons.record_voice_over,
+                      l10n.voiceLabTitle,
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 3,
+                    child: _createRow(
+                      Icons.colorize,
+                      l10n.sampleExtractTitle,
+                    ),
+                  ),
+                ],
+              )
+            else if (widget.restrictToCategory == 'Samples')
+              IconButton(
+                icon: const Icon(Icons.colorize, size: 20),
+                tooltip: l10n.sampleExtractTitle,
+                onPressed: _extractSamples,
+              ),
+          ],
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -503,107 +636,17 @@ class _MyInstrumentsSheetState extends State<MyInstrumentsSheet>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
-              child: Row(
-                children: [
-                  const Icon(Icons.library_music_outlined, size: 20),
-                  const SizedBox(width: 8),
-                  Text(
-                    l10n.soundLibraryTitle,
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
-                  const Spacer(),
-                  if (_canBrowseCatalog)
-                    IconButton(
-                      icon: const Icon(Icons.cloud_outlined, size: 20),
-                      tooltip: l10n.soundLibraryBrowseCatalog,
-                      onPressed: _browseCatalog,
-                    ),
-                  if (widget.restrictToCategory == null)
-                    IconButton(
-                      icon: const Icon(Icons.library_music, size: 20),
-                      tooltip: l10n.musicPickerTitle,
-                      onPressed: _browseMusicLibrary,
-                    ),
-                  if (widget.restrictToCategory == null &&
-                      widget.onModuleSelected != null)
-                    IconButton(
-                      icon: const Icon(Icons.travel_explore, size: 20),
-                      tooltip: l10n.trackerModArchive,
-                      onPressed: _browseModArchive,
-                    ),
-                  if (widget.restrictToCategory == null &&
-                      widget.onSoundFontSelected != null)
-                    IconButton(
-                      icon: const Icon(Icons.piano, size: 20),
-                      tooltip: l10n.trackerLoadSoundFont,
-                      onPressed: _loadSoundFont,
-                    ),
-                  if (widget.restrictToCategory == null ||
-                      widget.restrictToCategory == 'Samples')
-                    IconButton(
-                      icon: const Icon(Icons.file_upload_outlined, size: 20),
-                      tooltip: l10n.mySamplesImport,
-                      onPressed: _import,
-                    ),
-                  // One "create" menu gathers the sound-making tools: the sfxr FX
-                  // generator, the Sound Lab + Voice Lab (which also open as Audio
-                  // Editor modals), and the module/pack Sample Extractor.
-                  if (widget.restrictToCategory == null)
-                    PopupMenuButton<int>(
-                      icon: const Icon(Icons.add, size: 22),
-                      tooltip: l10n.soundLibraryNewFx,
-                      onSelected: (v) {
-                        switch (v) {
-                          case 0:
-                            _generateFx();
-                          case 1:
-                            _openSoundLab();
-                          case 2:
-                            _openVoiceLab();
-                          case 3:
-                            _extractSamples();
-                        }
-                      },
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                          value: 0,
-                          child: _createRow(
-                            Icons.auto_awesome,
-                            l10n.soundLibraryNewFx,
-                          ),
-                        ),
-                        PopupMenuItem(
-                          value: 1,
-                          child:
-                              _createRow(Icons.graphic_eq, l10n.soundLabTitle),
-                        ),
-                        PopupMenuItem(
-                          value: 2,
-                          child: _createRow(
-                            Icons.record_voice_over,
-                            l10n.voiceLabTitle,
-                          ),
-                        ),
-                        PopupMenuItem(
-                          value: 3,
-                          child: _createRow(
-                            Icons.colorize,
-                            l10n.sampleExtractTitle,
-                          ),
-                        ),
-                      ],
-                    )
-                  else if (widget.restrictToCategory == 'Samples')
-                    IconButton(
-                      icon: const Icon(Icons.colorize, size: 20),
-                      tooltip: l10n.sampleExtractTitle,
-                      onPressed: _extractSamples,
-                    ),
-                ],
+            if (!widget.instrumentsOnly && !widget.draggable) _toolbar(l10n),
+            if (kIsWeb &&
+                widget.restrictToCategory == null &&
+                widget.onSoundFontSelected != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Text(
+                  l10n.soundfontWebHint,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ),
-            ),
             if (widget.restrictToCategory == null && tabs.length > 1)
               SizedBox(
                 height: 40,
@@ -649,7 +692,7 @@ class _MyInstrumentsSheetState extends State<MyInstrumentsSheet>
                           if (s.source != null) s.source!,
                           _categoryLabel(l10n, s.category),
                         ].join(' · ');
-                        return ListTile(
+                        final tile = ListTile(
                           title: Row(
                             children: [
                               Flexible(child: Text(s.name)),
@@ -675,35 +718,41 @@ class _MyInstrumentsSheetState extends State<MyInstrumentsSheet>
                           leading: IconButton(
                             icon: const Icon(Icons.play_arrow),
                             tooltip: l10n.myInstrumentsAudition,
-                            onPressed:
-                                s.isReference ? null : () => _audition(s),
+                            onPressed: () => _audition(s),
                           ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: const Icon(Icons.piano),
-                                tooltip: l10n.myInstrumentsPlay,
-                                onPressed: s.isReference
-                                    ? null
-                                    : () => _showKeyboard(s),
-                              ),
-                              if (s.category == 'Samples' &&
-                                  widget.onSampleInsert != null)
-                                IconButton(
-                                  icon: const Icon(Icons.playlist_add),
-                                  tooltip: l10n.catalogInsertInAudioTrack,
-                                  onPressed: () => _insertSample(s),
+                          trailing: widget.draggable
+                              ? const Icon(Icons.drag_indicator)
+                              : Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      icon: const Icon(Icons.piano),
+                                      tooltip: l10n.myInstrumentsPlay,
+                                      onPressed: () => _showKeyboard(s),
+                                    ),
+                                    if (s.category == 'Samples' &&
+                                        widget.onSampleInsert != null)
+                                      IconButton(
+                                        icon: const Icon(Icons.playlist_add),
+                                        tooltip: l10n.catalogInsertInAudioTrack,
+                                        onPressed: () => _insertSample(s),
+                                      ),
+                                    IconButton(
+                                      icon: const Icon(Icons.delete_outline),
+                                      tooltip: l10n.myInstrumentsDelete,
+                                      onPressed: s.source == 'Built-in'
+                                          ? null
+                                          : () => _deleteByName(s.name),
+                                    ),
+                                  ],
                                 ),
-                              IconButton(
-                                icon: const Icon(Icons.delete_outline),
-                                tooltip: l10n.myInstrumentsDelete,
-                                onPressed: s.source == 'Built-in'
-                                    ? null
-                                    : () => _deleteByName(s.name),
-                              ),
-                            ],
-                          ),
+                        );
+                        if (!widget.draggable) return tile;
+                        return SoundBrowserDrag<SavedInstrument>(
+                          key: ValueKey('browser-voice-${s.name}'),
+                          data: s,
+                          label: s.name,
+                          child: tile,
                         );
                       },
                     ),

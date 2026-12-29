@@ -7,7 +7,6 @@
 // they are the library, parameterised by what you ask it to show.
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/microphone_pitch_service.dart';
@@ -16,8 +15,8 @@ import 'package:comet_beat/core/audio/tracker_song_module.dart'
 import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/core/music/melodic_search.dart';
 import 'package:comet_beat/core/music/sung_melody.dart';
-import 'package:comet_beat/core/notation/multi_part_export.dart'
-    show multiTrackMidiToMultiPart;
+import 'package:comet_beat/core/notation/music_file.dart';
+import 'package:comet_beat/core/notation/musicxml_credits.dart';
 import 'package:comet_beat/features/games/composition/multipart_to_tracker.dart'
     show multiPartScoreFromTrackerSong;
 import 'package:comet_beat/features/games/songs/song_book.dart' show kSongs;
@@ -29,54 +28,15 @@ import 'package:comet_beat/features/library/source_registry.dart'
     show defaultHttpGet;
 import 'package:comet_beat/features/library/sources/cometbeat_catalog_source.dart'
     show CometbeatCatalogSource;
+import 'package:comet_beat/features/library/teaching_scores.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:crisp_notation_core/crisp_notation_core.dart'
-    show
-        MultiPartScore,
-        StaffSystem,
-        multiPartScoreFromAbc,
-        multiPartScoreFromKern,
-        multiPartScoreFromMei,
-        multiPartScoreFromMusicXml,
-        readGpifFromGp,
-        readGpifFromGpx,
-        readMscxFromMscz,
-        readMusicXmlFromMxl,
-        scoreFromGabc,
-        scoreFromGpif,
-        scoreFromLilyPond,
-        scoreFromMscx;
+    show MultiPartScore;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-/// Decode a notation file into a [MultiPartScore] by extension — every part
-/// kept where a multi-part reader exists (MusicXML/.mxl/ABC/MEI/**kern/MIDI);
-/// MuseScore (.mscx/.mscz), GP/GPX and Gregorio chant (.gabc) wrap their
-/// single-staff read. Pure; throws on a bad or unsupported file.
-MultiPartScore decodeMusicFile(String fileName, Uint8List bytes) {
-  final dot = fileName.lastIndexOf('.');
-  final ext = dot < 0 ? '' : fileName.substring(dot + 1).toLowerCase();
-  String text() => utf8.decode(bytes);
-  return switch (ext) {
-    'musicxml' || 'xml' => multiPartScoreFromMusicXml(text()),
-    'mxl' => multiPartScoreFromMusicXml(readMusicXmlFromMxl(bytes)),
-    'abc' => multiPartScoreFromAbc(text()),
-    'mei' => multiPartScoreFromMei(text()),
-    'krn' || 'kern' => multiPartScoreFromKern(text()),
-    'mid' || 'midi' => multiTrackMidiToMultiPart(bytes),
-    'mscx' => MultiPartScore([scoreFromMscx(text())]),
-    'mscz' => MultiPartScore([scoreFromMscx(readMscxFromMscz(bytes))]),
-    'gp' => MultiPartScore([scoreFromGpif(readGpifFromGp(bytes))]),
-    'gpx' => MultiPartScore([scoreFromGpif(readGpifFromGpx(bytes))]),
-    'ly' || 'lilypond' => MultiPartScore.fromStaffSystem(
-        StaffSystem([scoreFromLilyPond(text())]),
-      ),
-    'gabc' =>
-      MultiPartScore.fromStaffSystem(StaffSystem([scoreFromGabc(text())])),
-    _ => throw FormatException('Unsupported music format: .$ext'),
-  };
-}
+export 'package:comet_beat/core/notation/music_file.dart' show decodeMusicFile;
 
 /// Decodes either a notation score or a tracker module from a catalog item.
 /// Catalog metadata carries the collection because module extensions overlap
@@ -92,31 +52,17 @@ MultiPartScore decodeMusicAsset(
   return decodeMusicFile(fileName, bytes);
 }
 
-/// The notation formats the file importer accepts (the ones with a reader).
-const _kMusicExtensions = [
-  'musicxml',
-  'xml',
-  'mxl',
-  'abc',
-  'mei',
-  'krn',
-  'kern',
-  'mid',
-  'midi',
-  'mscx',
-  'mscz',
-  'gp',
-  'gpx',
-  'gabc',
-  'ly',
-  'lilypond',
-];
+/// A selection can include several credited works in one arrangement.
+class PickedMusic {
+  const PickedMusic(
+    this.score, {
+    this.scoreCredits = const ScoreCredits.empty(),
+  });
 
-/// Shows the music picker. Resolves to the chosen music as a [MultiPartScore],
-/// or null if cancelled.
-/// A picked piece of music plus the licence it came with (null when it carries
-/// none — a built-in, or a file the user opened themselves).
-typedef PickedMusic = ({MultiPartScore score, LicensedWork? provenance});
+  final MultiPartScore score;
+  final ScoreCredits scoreCredits;
+  List<LicensedWork> get credits => scoreCredits.all;
+}
 
 /// Pick music AND learn what it obliges.
 ///
@@ -168,13 +114,15 @@ class _MusicPickerSheet extends StatelessWidget {
     try {
       final file = await openFile(
         acceptedTypeGroups: const [
-          XTypeGroup(label: 'Music', extensions: _kMusicExtensions),
+          XTypeGroup(label: 'Music', extensions: musicFileExtensions),
         ],
       );
       if (file == null) return;
       final score = decodeMusicFile(file.name, await file.readAsBytes());
-      // A file the user opened themselves declares nothing and owes nothing.
-      navigator.pop((score: score, provenance: null));
+      if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      navigator.pop(PickedMusic(score, scoreCredits: musicXmlCredits(score)));
     } catch (_) {
       messenger.showSnackBar(SnackBar(content: Text(l10n.musicPickerFailed)));
     }
@@ -236,10 +184,7 @@ class _MusicPickerSheet extends StatelessWidget {
                 context,
                 song.title,
                 () => Navigator.of(context).pop(
-                  (
-                    score: MultiPartScore([song.score]),
-                    provenance: null, // built-in, ours, owes nothing
-                  ),
+                  PickedMusic(MultiPartScore([song.score])),
                 ),
               ),
             _header(context, l10n.musicPickerYours),
@@ -256,8 +201,9 @@ class _MusicPickerSheet extends StatelessWidget {
                 _songTile(
                   context,
                   s.title,
-                  () => Navigator.of(context)
-                      .pop(multiPartScoreFromMusicXml(s.musicXml)),
+                  () => Navigator.of(context).pop(
+                    PickedMusic(s.multiPart, scoreCredits: s.scoreCredits),
+                  ),
                 ),
           ],
         ),
@@ -376,7 +322,10 @@ class CatalogMusicSheet extends StatefulWidget {
     this.source,
     this.microphone,
     this.initialMelody,
+    this.teachingOnly = false,
   });
+
+  final bool teachingOnly;
 
   final ContentSource? source;
 
@@ -394,7 +343,12 @@ class _CatalogMusicSheetState extends State<CatalogMusicSheet> {
   // A MUSIC picker: only songs + tracker modules, so it never fetches the
   // instrument/sample/soundfont shards (the display already filters to these).
   late final ContentSource _source = widget.source ??
-      CometbeatCatalogSource(defaultHttpGet, kinds: const {'score', 'module'});
+      (widget.teachingOnly
+          ? CometbeatCatalogSource.scores(defaultHttpGet)
+          : CometbeatCatalogSource(
+              defaultHttpGet,
+              kinds: const {'score', 'module'},
+            ));
   List<LibraryItem>? _items;
   bool _failed = false;
   bool _fetching = false;
@@ -415,6 +369,7 @@ class _CatalogMusicSheetState extends State<CatalogMusicSheet> {
   /// wanted was almost certainly not in it, and there was no way to ask for it.
   /// A search box is what makes the rest of the catalog reachable at all.
   static const _pageSize = 300;
+  static const _catalogLimit = 100000;
 
   @override
   void initState() {
@@ -454,14 +409,23 @@ class _CatalogMusicSheetState extends State<CatalogMusicSheet> {
   Future<void> _load() async {
     final seq = ++_searchSeq;
     try {
-      final items = await _source.browse(query: _query, limit: _pageSize);
-      if (!mounted || seq != _searchSeq) return;
-      setState(
-        () => _items = [
-          for (final item in items)
-            if (item.collection == 'score' || item.collection == 'module') item,
-        ],
+      // Apply the eligibility check before the page limit so a prefix of
+      // excluded items cannot hide every usable match.
+      final items = await _source.browse(
+        query: _query,
+        limit: widget.teachingOnly ? _catalogLimit : _pageSize,
       );
+      if (!mounted || seq != _searchSeq) return;
+      setState(() {
+        _failed = false;
+        _items = widget.teachingOnly
+            ? items.where(isTeachingScore).take(_pageSize).toList()
+            : items
+                .where(
+                  (i) => i.collection == 'score' || i.collection == 'module',
+                )
+                .toList();
+      });
     } catch (_) {
       if (mounted && seq == _searchSeq) setState(() => _failed = true);
     }
@@ -489,7 +453,10 @@ class _CatalogMusicSheetState extends State<CatalogMusicSheet> {
     if (_pool != null || _poolLoading) return;
     setState(() => _poolLoading = true);
     try {
-      final built = melodicPoolFrom(await _source.browse(limit: 100000));
+      final items = await _source.browse(limit: _catalogLimit);
+      final built = melodicPoolFrom(
+        widget.teachingOnly ? items.where(isTeachingScore) : items,
+      );
       if (!mounted) return;
       setState(() {
         _pool = built.pool;
@@ -594,29 +561,27 @@ class _CatalogMusicSheetState extends State<CatalogMusicSheet> {
     final navigator = Navigator.of(context);
     try {
       final bytes = await _source.fetch(item);
+      if (!mounted) return;
+      if (ModalRoute.of(context)?.isCurrent == false) {
+        setState(() => _fetching = false);
+        return;
+      }
       final score = decodeMusicAsset(
         'x.${item.format}',
         bytes,
         collection: item.collection,
       );
-      navigator.pop(
-        (
-          score: score,
-          // The catalog states a licence and an attribution per item; both are
-          // needed for the credit line, so carry them rather than re-deriving.
-          provenance: item.declaredLicense.trim().isEmpty
-              ? null
-              : LicensedWork(
-                  title: item.title,
-                  license: item.declaredLicense,
-                  creator: item.composer.trim().isEmpty ? null : item.composer,
-                  source: _source.name,
-                  url: item.sourceUrl,
-                ),
-        ),
+      final embedded = musicXmlCredits(score);
+      final credits = catalogScoreCredits(
+        item,
+        embedded,
+        score.parts.length,
+        teachingOnly: widget.teachingOnly,
       );
+      navigator.pop(PickedMusic(score, scoreCredits: credits));
     } catch (_) {
-      if (mounted) setState(() => _fetching = false);
+      if (!mounted) return;
+      setState(() => _fetching = false);
       messenger.showSnackBar(SnackBar(content: Text(l10n.musicPickerFailed)));
     }
   }
@@ -636,9 +601,13 @@ class _CatalogMusicSheetState extends State<CatalogMusicSheet> {
                 children: [
                   const Icon(Icons.cloud_outlined, size: 20),
                   const SizedBox(width: 8),
-                  Text(
-                    l10n.musicPickerCatalog,
-                    style: Theme.of(context).textTheme.titleSmall,
+                  Expanded(
+                    child: Text(
+                      widget.teachingOnly
+                          ? l10n.songTeachingCatalog
+                          : l10n.musicPickerCatalog,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
                   ),
                 ],
               ),
@@ -714,8 +683,19 @@ class _CatalogMusicSheetState extends State<CatalogMusicSheet> {
   }
 
   Widget _results(AppLocalizations l10n, List<LibraryItem>? items) {
-    if (_failed) {
-      return Center(child: Text(l10n.musicPickerCatalogFailed));
+    if (_byMelody ? _pool == null && !_poolLoading : _failed) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(l10n.musicPickerCatalogFailed),
+            TextButton(
+              onPressed: _byMelody ? _ensurePool : _load,
+              child: Text(l10n.libraryRetry),
+            ),
+          ],
+        ),
+      );
     }
 
     if (_byMelody) {
@@ -771,6 +751,11 @@ class _CatalogMusicSheetState extends State<CatalogMusicSheet> {
               [
                 if (it.composer.isNotEmpty) it.composer,
                 it.declaredLicense,
+                if (widget.teachingOnly) ...[
+                  if (it.music?.key case final key?) key,
+                  if (it.music?.meter case final meter?) meter,
+                  if (it.music?.ambitusLabel case final range?) range,
+                ],
               ].join(' · '),
             ),
             trailing: Text(it.format.toUpperCase()),

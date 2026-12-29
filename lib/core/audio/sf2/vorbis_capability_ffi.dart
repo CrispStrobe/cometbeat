@@ -4,25 +4,11 @@
 // present (not yet bundled for this platform), returns null and `.sf3` falls
 // back to the clear rejection rather than crashing.
 
-import 'dart:io' show Platform;
-
+import 'package:comet_beat/core/audio/glint_library_io.dart';
 import 'package:comet_beat/core/audio/sf2/sf2.dart' show VorbisDecode;
 import 'package:comet_beat/core/audio/sf2/vorbis_glint_ffi.dart';
 
 export 'package:comet_beat/core/audio/sf2/vorbis_pcm.dart';
-
-/// Candidate glint library names to try, in order, per platform. When bundled
-/// in the app these resolve via the app's native search path; an override path
-/// (e.g. a dev build) can be passed to [loadGlintVorbis].
-List<String> _candidates() {
-  if (Platform.isMacOS) {
-    return const ['libglint.dylib', 'glint.framework/glint'];
-  }
-  if (Platform.isIOS) return const ['glint.framework/glint'];
-  if (Platform.isAndroid || Platform.isLinux) return const ['libglint.so'];
-  if (Platform.isWindows) return const ['glint.dll'];
-  return const [];
-}
 
 /// A glint-backed [VorbisDecode] for `.sf3`, or null if the glint decoder can't
 /// be loaded on this platform (then `.sf3` stays unsupported, no crash). Pass
@@ -45,7 +31,7 @@ VorbisDecode? loadGlintVorbis({String? libraryPath}) {
   } catch (_) {
     // Not compiled in (tests / plugin absent) → try a bundled library file.
   }
-  for (final name in _candidates()) {
+  for (final name in glintLibraryCandidates()) {
     try {
       return GlintVorbis.open(name).vorbisDecode;
     } catch (_) {
@@ -74,7 +60,7 @@ VorbisFileDecode? loadGlintVorbisFile({String? libraryPath}) {
   } catch (_) {
     // Not compiled in → try a bundled library file.
   }
-  for (final name in _candidates()) {
+  for (final name in glintLibraryCandidates()) {
     try {
       return GlintVorbis.open(name).vorbisFileDecode;
     } catch (_) {

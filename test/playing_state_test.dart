@@ -155,6 +155,30 @@ void main() {
       expect(_pattern(score, 4), ['P', 'P', 'A', 'A']);
     });
 
+    test('extending pizzicato keeps a later return after arco', () {
+      var score = _notes(5);
+      for (final (at, state) in [
+        ('n1', PlayingState.pizzicato),
+        ('n2', PlayingState.arco),
+        ('n3', PlayingState.pizzicato),
+        ('n0', PlayingState.pizzicato),
+      ]) {
+        score = scoreWithPlayingState(score, fromElementId: at, state: state);
+      }
+      expect(_pattern(score, 5), ['P', 'P', 'A', 'P', 'P']);
+      expect(
+        score.annotations.map((a) => a.elementId),
+        unorderedEquals(['n0', 'n2', 'n3']),
+      );
+      score = scoreWithPlayingState(
+        score,
+        fromElementId: 'n2',
+        state: PlayingState.pizzicato,
+      );
+      expect(_pattern(score, 5), ['P', 'P', 'P', 'P', 'P']);
+      expect(score.annotations.where((a) => a.text == 'arco'), isEmpty);
+    });
+
     test('an unknown anchor changes nothing', () {
       final plain = _notes(2);
       expect(

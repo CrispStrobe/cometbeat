@@ -4,7 +4,8 @@
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/beat_capture.dart' show BeatFrame;
-import 'package:comet_beat/core/audio/loop_engine.dart' show DrumRowsPattern;
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show DrumRowsPattern, LoopMeter, LoopTiming;
 import 'package:comet_beat/core/audio/synth.dart' show Drum;
 import 'package:comet_beat/core/audio/tracker_engine.dart'
     show SampleInstrument;
@@ -32,6 +33,26 @@ void main() {
     BeatBridge.instance.clear();
   });
 
+  testWidgets('Loop Studio fixes the length but still allows pad edits',
+      (tester) async {
+    await pumpGame(
+      tester,
+      const DrumkitScreen(
+        initialTiming: LoopTiming(tempoBpm: 120, meter: LoopMeter.sixEight),
+        fixedLength: true,
+      ),
+    );
+    final kit = _kit(tester);
+    kit.setBars(8);
+    expect(kit.bars, 2);
+    expect(kit.steps, 12);
+    expect(kit.canUndo, isFalse);
+    kit.toggle(Drum.hat, 11);
+    await tester.pump();
+    expect(kit.cellAt(Drum.hat, 11), isTrue);
+    expect(kit.canUndo, isTrue);
+  });
+
   testWidgets('round-trip: seeds the grid from initialBeat + reflects edits',
       (tester) async {
     final seed = DrumRowsPattern({
@@ -43,6 +64,8 @@ void main() {
     await pumpGame(tester, DrumkitScreen(initialBeat: seed));
     final kit = _kit(tester);
 
+    expect(kit.bars, 2);
+    expect(kit.steps, 16);
     // The pads start from the incoming drums pattern.
     expect(kit.cellAt(Drum.kick, 0), isTrue);
     expect(kit.cellAt(Drum.kick, 8), isTrue);
@@ -159,6 +182,91 @@ void main() {
     expect(kit.cellAt(Drum.kick, 0), isTrue);
     expect(kit.hitCount, 2);
   });
+
+  testWidgets('undo and redo resize the grid and restore late ghost hits',
+      (tester) async {
+    final seed = DrumRowsPattern(
+      {Drum.kick: List.filled(32, false)..[31] = true},
+      velocities: {Drum.kick: List<double>.filled(32, 1)..[31] = 0.4},
+    );
+    await pumpGame(tester, DrumkitScreen(initialBeat: seed));
+    final kit = _kit(tester);
+    expect(kit.bars, 4);
+    kit.setBars(2);
+    kit.undo();
+    await tester.pump();
+    expect(kit.steps, 32);
+    expect(kit.cellAt(Drum.kick, 31), isTrue);
+    expect(kit.velocityAt(Drum.kick, 31), 0.4);
+    kit.redo();
+    expect(kit.steps, 16);
+    kit.setBars(8);
+    kit.undo();
+    await tester.pump();
+    expect(kit.steps, 16);
+    expect(kit.currentPattern.rows[Drum.kick], hasLength(16));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a compound drum clip keeps its meter and silent trailing bars',
+      (tester) async {
+    const seed = DrumRowsPattern({
+      Drum.kick: [true],
+    });
+    await pumpGame(
+      tester,
+      const DrumkitScreen(
+        initialBeat: seed,
+        initialTiming: LoopTiming(
+          tempoBpm: 120,
+          bars: 4,
+          meter: LoopMeter.sixEight,
+        ),
+      ),
+    );
+    final kit = _kit(tester);
+    expect(kit.steps, 24);
+    expect(kit.cellAt(Drum.kick, 23), isFalse);
+    expect(kit.debugMusicXml(), contains('<beats>6</beats>'));
+    expect(kit.debugMusicXml(), contains('<beat-type>8</beat-type>'));
+  });
+
+  for (final meter in [LoopMeter.threeFour, LoopMeter.sixEight]) {
+    testWidgets(
+        '${meter.signature} shares ghost hits and tiles presets at bar boundaries',
+        (tester) async {
+      await pumpGame(
+        tester,
+        DrumkitScreen(initialTiming: LoopTiming(tempoBpm: 120, meter: meter)),
+      );
+      final kit = _kit(tester);
+      kit.toggle(Drum.kick, 11);
+      kit.cycleVelocity(Drum.kick, 11);
+      final ghost = kit.velocityAt(Drum.kick, 11);
+      kit.shareBeat();
+      expect(BeatBridge.instance.current!.meter, meter);
+      kit.clear();
+      kit.loadSharedBeat();
+      expect(kit.cellAt(Drum.kick, 11), isTrue);
+      expect(kit.velocityAt(Drum.kick, 11), ghost);
+      kit.setBars(4);
+      kit.debugLoadPreset(0);
+      await tester.pump();
+      expect(kit.steps, 24);
+      expect(kit.cellAt(Drum.kick, 6), isTrue);
+      expect(kit.cellAt(Drum.kick, 18), isTrue);
+      for (final row in kit.currentPattern.rows.values) {
+        expect(row.take(12), row.skip(12));
+      }
+      kit.toggle(Drum.hat, 23);
+      kit.shareBeat();
+      kit.setBars(2);
+      kit.loadSharedBeat();
+      expect(kit.bars, 4);
+      kit.undo();
+      expect(kit.bars, 2);
+    });
+  }
 
   testWidgets('a preset tiles across the extra bars', (tester) async {
     await pumpGame(tester, const DrumkitScreen());
@@ -418,9 +526,15 @@ void main() {
 
     kit.toggle(Drum.kick, 0);
     kit.toggle(Drum.snare, 4);
+    kit.cycleVelocity(Drum.snare, 4);
     await tester.pump();
     kit.sendToDaw();
     expect(daw.clipCount, 1);
+    final track = daw.timeline.tracks.indexWhere((t) => t.clips.isNotEmpty);
+    expect(
+      daw.clipDrumPattern(track, 0)?.velocities?[Drum.snare]?[4],
+      kit.velocityAt(Drum.snare, 4),
+    );
     // The sent clip renders to real audio (a DrumSource over the beat).
     expect(daw.bake(), isNotEmpty);
   });

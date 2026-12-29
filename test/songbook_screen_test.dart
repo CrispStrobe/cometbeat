@@ -2,6 +2,8 @@
 // SongCollection model. The list screen shows books and creates them; the book
 // screen adds songs from the picker and removes them.
 
+import 'package:comet_beat/core/licensing/license_obligations.dart';
+import 'package:comet_beat/core/notation/musicxml_credits.dart';
 import 'package:comet_beat/core/services/audio_service.dart';
 import 'package:comet_beat/core/services/settings_service.dart';
 import 'package:comet_beat/features/games/songs/song_screen.dart'
@@ -9,6 +11,8 @@ import 'package:comet_beat/features/games/songs/song_screen.dart'
 import 'package:comet_beat/features/games/songs/songbook_screen.dart';
 import 'package:comet_beat/features/games/songs/user_songs_service.dart';
 import 'package:comet_beat/features/harmony/chart_screen.dart';
+import 'package:comet_beat/features/workshop/screens/composition_workshop_screen.dart'
+    show CompositionWorkshopScreen;
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -57,6 +61,58 @@ Widget _host(UserSongsService songs, Widget child) => MultiProvider(
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('Edit a copy saves separately with the original credit',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 4000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    const work = LicensedWork(
+      title: 'Study',
+      license: 'CC BY 4.0',
+      creator: 'A. Author',
+      url: 'https://example.invalid/study',
+    );
+    final songs = UserSongsService()
+      ..addSong(
+        ImportedSong.fromWorkshop(
+          id: 'master',
+          title: 'Original study',
+          musicXml: _xml,
+          credits: ScoreCredits.shared(const [work]),
+        ),
+      );
+    final original = songs.songs.single.toJson();
+    final l10n = await AppLocalizations.delegate.load(const Locale('en'));
+    await tester.pumpWidget(_host(songs, const SongListScreen()));
+    await tester.pumpAndSettle();
+    final menu = find.descendant(
+      of: find.widgetWithText(Card, 'Original study'),
+      matching: find.byType(PopupMenuButton<String>),
+    );
+    await tester.ensureVisible(menu);
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.songEditCopy));
+    await tester.pumpAndSettle();
+    final workshop = tester.widget<CompositionWorkshopScreen>(
+      find.byType(CompositionWorkshopScreen),
+    );
+    expect(workshop.editSongId, isNull);
+    expect(songs.songs, hasLength(1));
+    await tester.tap(find.byIcon(Icons.more_vert).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.myMelodySave));
+    await tester.pumpAndSettle();
+    expect(songs.songs, hasLength(2));
+    expect(songs.songs.first.toJson(), original);
+    final copy = songs.songs.last;
+    expect(copy.id, isNot('master'));
+    expect(copy.title, l10n.songCopyTitle('Original study'));
+    expect(copy.score.metadata.title, copy.title);
+    expect(copy.credits, [work]);
+    expect(musicXmlCredits(copy.multiPart).all, [work]);
+  });
 
   testWidgets(
       'the Song Book lists the built-in children songs when the library is empty',

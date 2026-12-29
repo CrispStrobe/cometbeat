@@ -9,6 +9,7 @@ import 'dart:typed_data';
 
 import 'package:comet_beat/core/notation/multi_part_export.dart'
     show multiTrackMidiToMultiPart;
+import 'package:comet_beat/core/notation/music_file.dart';
 import 'package:comet_beat/features/games/songs/import/chordpro.dart';
 import 'package:comet_beat/features/games/songs/import/jams.dart';
 import 'package:comet_beat/features/games/songs/import/omr_import.dart';
@@ -20,20 +21,7 @@ import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/tutorial/app_guides.dart';
 import 'package:comet_beat/shared/tutorial/tutorial_button.dart';
 import 'package:crisp_notation/crisp_notation.dart'
-    show
-        MultiPartScore,
-        Score,
-        StaffSystem,
-        multiPartFromLilyPond,
-        multiPartScoreFromAbc,
-        multiPartScoreFromKern,
-        multiPartScoreFromMei,
-        multiPartScoreFromMusicRender,
-        multiPartScoreFromMusicXml,
-        multiPartToMusicXml,
-        readMusicXmlFromMxl,
-        scoreFromGabc,
-        scoreFromMusicXml;
+    show MultiPartScore, Score, multiPartScoreFromAbc, multiPartToMusicXml;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -74,30 +62,21 @@ class _ImportScreenState extends State<ImportScreen> {
     Navigator.of(context).pop();
   }
 
-  /// Title priority: the title field, else the score's embedded work title,
-  /// else [fallback].
-  String _musicXmlTitle(String xml, {required String fallback}) {
-    final typed = _title.text.trim();
-    if (typed.isNotEmpty) return typed;
-    final embedded = RegExp(r'<(?:work-title|movement-title)>([^<]+)<')
-        .firstMatch(xml)
-        ?.group(1)
-        ?.trim();
-    return (embedded != null && embedded.isNotEmpty) ? embedded : fallback;
+  void _storeXml(String xml, {String fallback = 'MusicXML'}) {
+    context.read<UserSongsService>().addSong(
+          ImportedSong.fromMusicXml(
+            id: _newId(),
+            title: _title.text,
+            fallback: fallback,
+            musicXml: xml,
+          ),
+        );
+    _done();
   }
 
   void _importMusicXml() {
     try {
-      final xml = _text.text.trim();
-      scoreFromMusicXml(xml); // validate before storing
-      context.read<UserSongsService>().addSong(
-            ImportedSong(
-              id: _newId(),
-              title: _musicXmlTitle(xml, fallback: 'MusicXML'),
-              musicXml: xml,
-            ),
-          );
-      _done();
+      _storeXml(_text.text.trim());
     } catch (e) {
       _fail(e);
     }
@@ -109,55 +88,16 @@ class _ImportScreenState extends State<ImportScreen> {
   Future<void> _importMusicFile() async {
     try {
       final file = await openFile(
-        acceptedTypeGroups: [
-          const XTypeGroup(
-            label: 'Music',
-            extensions: [
-              'musicxml',
-              'xml',
-              'mxl',
-              'abc',
-              'gabc',
-              'mei',
-              'krn',
-              'mid',
-              'midi',
-              'json',
-              'ly',
-              'lilypond',
-            ],
-          ),
+        acceptedTypeGroups: const [
+          XTypeGroup(label: 'Music', extensions: musicFileExtensions),
         ],
       );
       if (file == null || !mounted) return;
       final bytes = await file.readAsBytes();
       if (!mounted) return;
       final ext = file.name.split('.').last.toLowerCase();
-      final mp = switch (ext) {
-        'mid' || 'midi' => multiTrackMidiToMultiPart(bytes),
-        'abc' => multiPartScoreFromAbc(utf8.decode(bytes)),
-        // GABC (Gregorio chant, e.g. the CC0 GregoBase corpus): single staff.
-        'gabc' => MultiPartScore.fromStaffSystem(
-            StaffSystem([scoreFromGabc(utf8.decode(bytes))]),
-          ),
-        'mei' => multiPartScoreFromMei(utf8.decode(bytes)),
-        'krn' => multiPartScoreFromKern(utf8.decode(bytes)),
-        'mxl' => multiPartScoreFromMusicXml(readMusicXmlFromMxl(bytes)),
-        'ly' || 'lilypond' => multiPartFromLilyPond(utf8.decode(bytes)),
-        // muspy / PDMX "MusicRender" JSON (MuseScore's own JSON export).
-        'json' => multiPartScoreFromMusicRender(utf8.decode(bytes)),
-        _ => multiPartScoreFromMusicXml(utf8.decode(bytes)),
-      };
       final base = file.name.replaceAll(RegExp(r'\.[^.]+$'), '');
-      final typed = _title.text.trim();
-      context.read<UserSongsService>().addSong(
-            ImportedSong(
-              id: _newId(),
-              title: typed.isNotEmpty ? typed : base,
-              musicXml: multiPartToMusicXml(mp),
-            ),
-          );
-      _done();
+      _storeXml(bytesToMusicXml(ext, bytes), fallback: base);
     } catch (e) {
       if (mounted) _fail(e);
     }

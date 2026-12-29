@@ -51,7 +51,7 @@ Future<TrackerInstrument?> showSoundFontSheet(
   BuildContext context, {
   SoundFontPicker pick = _defaultPick,
   VorbisDecode? vorbis,
-  SoundFontBytesDownloader download = downloadGmSoundFontBytes,
+  SoundFontBytesDownloader? download = kIsWeb ? null : downloadGmSoundFontBytes,
   void Function(Uint8List fontBytes, Sf2Preset preset)? onPresetChosen,
 }) {
   return showModalBottomSheet<TrackerInstrument>(
@@ -79,7 +79,7 @@ class _SoundFontSheet extends StatefulWidget {
 
   /// Fetches a catalog SoundFont's bytes (licence-gated + cached). Injected for
   /// tests; defaults to the real HTTP+disk downloader.
-  final SoundFontBytesDownloader download;
+  final SoundFontBytesDownloader? download;
 
   /// Fired when the user confirms a preset, with the raw font bytes + the picked
   /// preset — so a caller can persist it as a reusable library voice. Optional;
@@ -107,6 +107,7 @@ class _SoundFontSheetState extends State<_SoundFontSheet> {
     });
     try {
       final picked = await widget.pick();
+      if (!mounted) return;
       if (picked == null) {
         setState(() => _busy = false);
         return;
@@ -115,6 +116,7 @@ class _SoundFontSheetState extends State<_SoundFontSheet> {
         picked.bytes,
         vorbis: widget.vorbis,
       );
+      if (!mounted) return;
       setState(() {
         _font = loaded;
         _fontBytes = picked.bytes;
@@ -125,11 +127,13 @@ class _SoundFontSheetState extends State<_SoundFontSheet> {
         _busy = false;
       });
     } on SoundFontLoadException catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = e.message;
         _busy = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = 'Could not load this SoundFont.';
         _busy = false;
@@ -141,6 +145,8 @@ class _SoundFontSheetState extends State<_SoundFontSheet> {
   /// cached) and load it into the browser. `.sf3` fonts decode via the glint
   /// Vorbis path `loadSoundFont` auto-selects.
   Future<void> _downloadGm() async {
+    final download = widget.download;
+    if (download == null) return;
     final source = await _pickCatalogSource();
     if (source == null || !mounted) return;
     setState(() {
@@ -148,7 +154,7 @@ class _SoundFontSheetState extends State<_SoundFontSheet> {
       _error = null;
     });
     try {
-      final bytes = await widget.download(source);
+      final bytes = await download(source);
       final loaded = await loadSoundFontAsync(bytes, vorbis: widget.vorbis);
       if (!mounted) return;
       setState(() {
@@ -316,7 +322,7 @@ class _SoundFontSheetState extends State<_SoundFontSheet> {
       );
 
   Widget _empty(ThemeData theme) => Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -334,7 +340,7 @@ class _SoundFontSheetState extends State<_SoundFontSheet> {
               ),
               // Fetch a free General-MIDI font on demand (native only — the web
               // build has no disk cache for a 140 MB download).
-              if (!kIsWeb) ...[
+              if (widget.download != null) ...[
                 const SizedBox(height: 8),
                 TextButton.icon(
                   onPressed: _busy ? null : _downloadGm,
@@ -342,6 +348,13 @@ class _SoundFontSheetState extends State<_SoundFontSheet> {
                   label: Text(
                     AppLocalizations.of(context)!.soundfontDownloadGmEllipsis,
                   ),
+                ),
+              ] else ...[
+                const SizedBox(height: 12),
+                Text(
+                  AppLocalizations.of(context)!.soundfontWebHint,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall,
                 ),
               ],
               if (_busy) ...[
@@ -405,7 +418,9 @@ class _SoundFontSheetState extends State<_SoundFontSheet> {
 
   Widget _footer(ThemeData theme) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Row(
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 8,
           children: [
             if (_font != null)
               TextButton.icon(
@@ -413,12 +428,10 @@ class _SoundFontSheetState extends State<_SoundFontSheet> {
                 icon: const Icon(Icons.folder_open, size: 18),
                 label: Text(AppLocalizations.of(context)!.soundfontChangeFile),
               ),
-            const Spacer(),
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
               child: Text(AppLocalizations.of(context)!.dawCancel),
             ),
-            const SizedBox(width: 8),
             FilledButton(
               onPressed: _selectedInst == null
                   ? null

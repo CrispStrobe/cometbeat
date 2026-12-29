@@ -40,16 +40,20 @@ class StepGridView extends StatelessWidget {
     super.key,
     required this.cells,
     required this.steps,
+    this.stepsPerPulse = 4,
+    this.stepsPerBar = 16,
     this.percussive = false,
     this.melodyRows = const [],
     this.playStep,
     this.onToggle,
     this.onLongPress,
     this.height,
-  });
+  }) : assert(stepsPerPulse > 0 && stepsPerBar > 0);
 
   final List<StepCell> cells;
   final int steps;
+  final int stepsPerPulse;
+  final int stepsPerBar;
   final bool percussive;
 
   /// The melodic pitch grid (ascending MIDI); ignored when [percussive].
@@ -81,6 +85,8 @@ class StepGridView extends StatelessWidget {
         cells: cells,
         percussive: percussive,
         steps: steps,
+        stepsPerPulse: stepsPerPulse,
+        stepsPerBar: stepsPerBar,
         playStep: playStep,
         melodyRows: melodyRows,
         fill: scheme.primary,
@@ -181,6 +187,8 @@ class _StepGridPainter extends CustomPainter {
     required this.cells,
     required this.percussive,
     required this.steps,
+    required this.stepsPerPulse,
+    required this.stepsPerBar,
     required this.playStep,
     required this.melodyRows,
     required this.fill,
@@ -192,6 +200,8 @@ class _StepGridPainter extends CustomPainter {
   final List<StepCell> cells;
   final bool percussive;
   final int steps;
+  final int stepsPerPulse;
+  final int stepsPerBar;
   final int? playStep;
   final List<int> melodyRows;
   final Color fill;
@@ -221,15 +231,15 @@ class _StepGridPainter extends CustomPainter {
         Paint()..color = play.withValues(alpha: 0.35),
       );
     }
-    // Beat lines every 4 steps; heavier bar lines every 16.
-    for (var s = 4; s < steps; s += 4) {
+    // The tracker uses sixteenths and Loop Studio uses eighths.
+    for (var s = stepsPerPulse; s < steps; s += stepsPerPulse) {
       final x = s * stepW;
       canvas.drawLine(
         Offset(x, 0),
         Offset(x, size.height),
         Paint()
-          ..color = s % 16 == 0 ? bar : grid
-          ..strokeWidth = s % 16 == 0 ? 1.2 : 0.6,
+          ..color = s % stepsPerBar == 0 ? bar : grid
+          ..strokeWidth = s % stepsPerBar == 0 ? 1.2 : 0.6,
       );
     }
 
@@ -298,6 +308,8 @@ class _StepGridPainter extends CustomPainter {
   bool shouldRepaint(_StepGridPainter old) =>
       old.cells != cells ||
       old.steps != steps ||
+      old.stepsPerPulse != stepsPerPulse ||
+      old.stepsPerBar != stepsPerBar ||
       old.percussive != percussive ||
       old.playStep != playStep ||
       old.melodyRows != melodyRows ||

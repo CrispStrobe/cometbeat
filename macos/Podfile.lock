@@ -7,6 +7,8 @@ PODS:
   - crispembed (0.16.0)
   - file_selector_macos (0.0.1):
     - FlutterMacOS
+  - flutter_midi_command_darwin (1.0.0):
+    - FlutterMacOS
   - flutter_soloud (0.0.1):
     - FlutterMacOS
   - flutter_tts (0.0.1):
@@ -35,6 +37,7 @@ DEPENDENCIES:
   - audioplayers_darwin (from `Flutter/ephemeral/.symlinks/plugins/audioplayers_darwin/darwin`)
   - crispembed (from `Flutter/ephemeral/.symlinks/plugins/crispembed/macos`)
   - file_selector_macos (from `Flutter/ephemeral/.symlinks/plugins/file_selector_macos/macos`)
+  - flutter_midi_command_darwin (from `Flutter/ephemeral/.symlinks/plugins/flutter_midi_command_darwin/darwin`)
   - flutter_soloud (from `Flutter/ephemeral/.symlinks/plugins/flutter_soloud/macos`)
   - flutter_tts (from `Flutter/ephemeral/.symlinks/plugins/flutter_tts/macos`)
   - FlutterMacOS (from `Flutter/ephemeral`)
@@ -56,6 +59,8 @@ EXTERNAL SOURCES:
     :path: Flutter/ephemeral/.symlinks/plugins/crispembed/macos
   file_selector_macos:
     :path: Flutter/ephemeral/.symlinks/plugins/file_selector_macos/macos
+  flutter_midi_command_darwin:
+    :path: Flutter/ephemeral/.symlinks/plugins/flutter_midi_command_darwin/darwin
   flutter_soloud:
     :path: Flutter/ephemeral/.symlinks/plugins/flutter_soloud/macos
   flutter_tts:
@@ -84,6 +89,7 @@ SPEC CHECKSUMS:
   audioplayers_darwin: 835ced6edd4c9fc8ebb0a7cc9e294a91d99917d5
   crispembed: e2022c98c282745048e83558fe7001393bfd96a5
   file_selector_macos: 9e9e068e90ebee155097d00e89ae91edb2374db7
+  flutter_midi_command_darwin: b3d31006edeb0626bd2f0d32dfce927be0c86bbd
   flutter_soloud: 4322a497664da9906d95dc91d7588751659d9dbf
   flutter_tts: ae915565cc6948444b513acc8ee021993281e027
   FlutterMacOS: d0db08ddef1a9af05a5ec4b724367152bb0500b1

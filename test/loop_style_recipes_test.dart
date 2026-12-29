@@ -62,15 +62,15 @@ void main() {
         expect(r.kits.every(kits.contains), isTrue, reason: r.id);
         expect(r.progressions.every(progs.contains), isTrue, reason: r.id);
         for (final shape in [...r.bassBars, ...r.chordBars, ...r.sparkleBars]) {
-          expect(() => parseChordBar(shape), returnsNormally);
+          expect(() => parseChordBar(shape, meter: r.meter), returnsNormally);
         }
         for (final rh in r.melodyRhythms) {
-          expect(rh.length, 8, reason: '${r.id} rhythm $rh');
+          expect(rh.length, r.meter.stepsPerBar, reason: '${r.id} rhythm $rh');
           expect(rh.contains('n'), isTrue);
         }
         for (final t in r.drums) {
           for (final row in t.rows.values) {
-            expect(row.length, kPatternSteps, reason: r.id);
+            expect(row.length, r.meter.patternSteps, reason: r.id);
           }
         }
       }
@@ -102,7 +102,7 @@ void main() {
               if (v is MelodicPattern) {
                 expect(
                   v.cells.fold<int>(0, (s, c) => s + c.steps),
-                  kPatternSteps,
+                  r.meter.patternSteps,
                 );
               }
             }
@@ -143,7 +143,7 @@ void main() {
               if (t == null) continue;
               expect(t.every((x) => x >= 0 && x <= 3), isTrue);
               final shift = bar.scaleSteps?[i] ?? 0;
-              if (onsets[i].isEven) {
+              if (onsets[i] % r.meter.stepsPerPulse == 0) {
                 expect(shift, 0, reason: '${r.id}/$seed melody on a beat');
               }
             }
@@ -157,7 +157,7 @@ void main() {
     for (final r in kStyleRecipes) {
       test('${r.id}: renders, bounded, aligned, deterministic', () {
         for (final seed in _seeds.take(2)) {
-          LoopEngine make() => LoopEngine()
+          LoopEngine make() => LoopEngine(meter: r.meter)
             ..setRecipe(r.id, seed)
             ..enabled.addAll(kRecipeTrackIds);
           final e = make();
@@ -177,9 +177,15 @@ void main() {
             for (final v in track.variants) {
               expect(
                 v
-                    .render(LoopTiming(tempoBpm: e.tempoBpm, swing: e.swing))
+                    .render(
+                      LoopTiming(
+                        meter: r.meter,
+                        tempoBpm: e.tempoBpm,
+                        swing: e.swing,
+                      ),
+                    )
                     .length,
-                LoopTiming(tempoBpm: e.tempoBpm).totalSamples,
+                LoopTiming(meter: r.meter, tempoBpm: e.tempoBpm).totalSamples,
               );
             }
           }
@@ -188,7 +194,7 @@ void main() {
           final vamp = readWavPcm16(e.renderLoop());
           expect(
             vamp.samples.length ~/ vamp.channels,
-            LoopTiming(tempoBpm: e.tempoBpm).totalSamples,
+            LoopTiming(meter: r.meter, tempoBpm: e.tempoBpm).totalSamples,
           );
         }
       });
@@ -217,6 +223,112 @@ void main() {
       expect(fnv32(''), 0x811c9dc5);
       expect(fnv32('a'), 0xe40c292c); // FNV-1a reference value
     });
+  });
+
+  for (final recipe
+      in kStyleRecipes.where((r) => r.meter != LoopMeter.fourFour)) {
+    test(
+        '${recipe.id} keeps the seed and locked part through a token and a roll',
+        () {
+      final e = LoopEngine(meter: recipe.meter)
+        ..setRecipe(recipe.id, 13)
+        ..enabled.addAll(kRecipeTrackIds)
+        ..rollTrack('melody', 71)
+        ..lockedTracks.add('melody')
+        ..rollGroove(recipe.id, 25);
+      final token = encodeGrooveToken(e.spec);
+      expect(token, startsWith('KU2.'));
+      final spec = decodeGrooveToken(token)!;
+      expect(spec.recipeSeed, 25);
+      expect(spec.trackPins['melody'], RecipePin(recipe.id, 71));
+      final restored = LoopEngine()..applySpec(spec);
+      expect(encodeGrooveToken(restored.spec), token);
+      expect(restored.renderLoop(), e.renderLoop());
+      restored.applySpec(GrooveSpec(meter: recipe.meter));
+      expect(restored.recipeId, isNull);
+      expect(restored.cellsFor('melody')!.single.midis, isNull);
+      expect(restored.trackPins, isEmpty);
+    });
+
+    test(
+        '${recipe.id} variations and fills cover a progression and a polymetric vamp',
+        () {
+      final e = LoopEngine(meter: recipe.meter)
+        ..setRecipe(recipe.id, 7)
+        ..enabled.addAll(['drums', 'melody']);
+      expect(e.timing.totalSteps, 24);
+      final normal = e.renderLoop();
+      final filled = e.renderLoop(fill: true);
+      expect(filled, isNot(normal));
+      final half = e.timing.totalSamples ~/ 2;
+      expect(
+        readWavPcm16(filled).samples.take(half),
+        readWavPcm16(normal).samples.take(half),
+      );
+      expect(e.renderVariedLoop(3), e.renderVariedLoop(3));
+      expect(e.renderVariedLoop(3, fill: true).length, e.renderLoop().length);
+      e
+        ..progression = null
+        ..setTrackSteps('bass', 8);
+      final frames = e.timing.totalSamples;
+      final straight = readWavPcm16(e.renderLoop()).samples;
+      final fill = readWavPcm16(e.renderLoop(fill: true)).samples;
+      expect(straight.length, frames);
+      expect(fill.take(frames ~/ 2), straight.take(frames ~/ 2));
+      expect(fill.skip(frames ~/ 2), isNot(straight.skip(frames ~/ 2)));
+      final varied = readWavPcm16(e.renderVariedLoop(5)).samples;
+      expect(varied.length, frames);
+      expect(varied.skip(frames ~/ 2).any((sample) => sample != 0), isTrue);
+      expect(varied, isNot(straight));
+      expect(readWavPcm16(e.renderLoop()).samples, straight);
+    });
+
+    test('${recipe.id} keeps hand edits through fills and variations', () {
+      final e = LoopEngine(meter: recipe.meter)
+        ..setRecipe(recipe.id, 4)
+        ..enabled.addAll(['drums', 'melody'])
+        ..setTrackDrums(
+          'drums',
+          DrumRowsPattern({Drum.hat: stepRow('...........x')}),
+        )
+        ..setTrackCells(
+          'melody',
+          const [
+            PatternCell(steps: 10),
+            PatternCell(midis: [72], steps: 2),
+          ],
+        );
+      final authored = e.renderLoop();
+      expect(e.renderLoop(fill: true), authored);
+      expect(e.renderVariedLoop(3, fill: true), authored);
+      expect(e.renderVariedLoop(5), authored);
+    });
+  }
+
+  test('foreign recipes and pins cannot change the active band', () {
+    final e = LoopEngine(meter: LoopMeter.sixEight)
+      ..setRecipe('jig', 3)
+      ..rollTrack('bass', 18)
+      ..variants['bass'] = 1;
+    final original = e.spec.cacheKey;
+    expect(e.setRecipe('waltz', 1), isFalse);
+    e.rollGroove('pop', 0);
+    expect(e.spec.cacheKey, original);
+    const bad = GrooveSpec(
+      meter: LoopMeter.sixEight,
+      recipeId: 'jig',
+      trackPins: {'bass': RecipePin('waltz', 17)},
+    );
+    expect(decodeGrooveToken(encodeGrooveToken(bad)), isNull);
+    expect(() => e.applySpec(bad), throwsFormatException);
+    expect(e.spec.cacheKey, original);
+    for (final wrong in const [
+      GrooveSpec(recipeId: 'waltz'),
+      GrooveSpec(meter: LoopMeter.threeFour, recipeId: 'pop'),
+      GrooveSpec(meter: LoopMeter.sixEight, recipeId: 'waltz'),
+    ]) {
+      expect(decodeGrooveToken(encodeGrooveToken(wrong)), isNull);
+    }
   });
 
   group('share token', () {
@@ -276,7 +388,7 @@ void main() {
     test('every bass bar starts on the progression chord root', () {
       final detector = PitchDetector();
       for (final r in kStyleRecipes) {
-        final e = LoopEngine()
+        final e = LoopEngine(meter: r.meter)
           ..setRecipe(r.id, 5)
           ..enabled.add('bass');
         final prog = e.progression!;
@@ -290,7 +402,7 @@ void main() {
         var step = 0;
         var bar = -1;
         for (final c in cells) {
-          final b = step ~/ 8;
+          final b = step ~/ r.meter.stepsPerBar;
           if (b != bar && c.midis != null) {
             bar = b;
             // Skip the attack, read a window inside the note.

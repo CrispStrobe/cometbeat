@@ -12,6 +12,8 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:comet_beat/core/audio/crisp_dsp/resample.dart'
+    show resampleCubic;
 import 'package:comet_beat/core/audio/synth.dart' show Segment, kSampleRate;
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 
@@ -19,7 +21,7 @@ import 'package:comet_beat/core/audio/tracker_engine.dart';
 // that loop_instrument_render uses, so a held note's row count == its duration.
 const double _stepMs = 125;
 
-int _freqToMidi(double f) =>
+int segmentMidi(double f) =>
     f <= 0 ? 0 : (69 + 12 * (log(f / 440) / ln2)).round();
 
 /// Render one note held for [durMs] through [inst] (struck on step 0, sustained
@@ -52,7 +54,7 @@ Float64List renderSegmentsThroughInstrument(
   final placed = <(int, Float64List)>[];
   for (var i = 0; i < segments.length; i++) {
     for (final f in segments[i].freqs) {
-      final note = _renderHeldNote(inst, _freqToMidi(f), segments[i].ms);
+      final note = _renderHeldNote(inst, segmentMidi(f), segments[i].ms);
       placed.add((offsets[i], note));
       final end = offsets[i] + note.length;
       if (end > maxEnd) maxEnd = end;
@@ -68,6 +70,47 @@ Float64List renderSegmentsThroughInstrument(
     for (var i = 0; i < out.length; i++) {
       out[i] *= gain;
     }
+  }
+  return out;
+}
+
+/// Back-to-back segments with exact sample boundaries, for the band's
+/// non-overlapping stems. Render one chord at a time at the tracker rate.
+/// The same segment must have identical duration and sound in isolation.
+Float64List renderTimedSegments(
+  List<Segment> segments,
+  TrackerInstrument inst, {
+  int sampleRate = kSampleRate,
+}) {
+  int length(Segment s) => s.ms * sampleRate ~/ 1000;
+  final out = Float64List(segments.fold<int>(0, (n, s) => n + length(s)));
+  var start = 0;
+  for (final s in segments) {
+    final count = length(s);
+    if (s.freqs.isNotEmpty && count > 0) {
+      final timing = TrackerTiming(
+        rows: 1,
+        rowStartOverride: [0, s.ms * kSampleRate ~/ 1000],
+        rowOnsetMsOverride: [0, s.ms.toDouble()],
+      );
+      for (final f in s.freqs) {
+        final note =
+            inst.renderChannel([TrackerCell(midi: segmentMidi(f))], timing);
+        final pcm = sampleRate == kSampleRate
+            ? note
+            : resampleCubic(note, kSampleRate / sampleRate);
+        final n = min(count, pcm.length);
+        for (var i = 0; i < n; i++) {
+          out[start + i] += pcm[i];
+        }
+      }
+      // Taper abrupt sample cuts and square waves to zero over the last 3 ms.
+      final fade = min(count, sampleRate * 3 ~/ 1000);
+      for (var i = 0; i < fade; i++) {
+        out[start + count - 1 - i] *= i / fade;
+      }
+    }
+    start += count;
   }
   return out;
 }

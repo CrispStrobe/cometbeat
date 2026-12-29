@@ -13,9 +13,10 @@
 part of 'daw_screen.dart';
 
 extension _DawScreenMixing on _DawScreenState {
-  /// Track name → a small menu to rename the lane or remove it.
+  /// Track name → lane actions and effects.
   Future<void> _trackMenu(int i) async {
     final l10n = AppLocalizations.of(context)!;
+    final lane = _daw.timeline.tracks[i];
     final controller = TextEditingController(text: _daw.trackName(i));
     final action = await showDialog<String>(
       context: context,
@@ -36,6 +37,26 @@ extension _DawScreenMixing on _DawScreenState {
                     onSubmitted: (_) => Navigator.of(ctx).pop('rename'),
                   ),
                   const SizedBox(height: 16),
+                  TextButton.icon(
+                    key: const Key('daw-lane-new-score'),
+                    icon: const Icon(Icons.note_add_outlined),
+                    label: Text(l10n.dawLaneNewScore),
+                    onPressed: () => Navigator.pop(ctx, 'newScore'),
+                  ),
+                  if (lane.clips.isNotEmpty)
+                    TextButton.icon(
+                      key: const Key('daw-send-lane-tracker'),
+                      icon: const Icon(Icons.piano_outlined),
+                      label: Text(l10n.dawLaneToTracker),
+                      onPressed: lane.muted || lane.clips.every((c) => c.muted)
+                          ? null
+                          : () async {
+                              final ok = await _confirmLaneCopy();
+                              if (ok && ctx.mounted) {
+                                Navigator.of(ctx).pop('tracker');
+                              }
+                            },
+                    ),
                   _trackFxEditor(ctx, i, setDialog),
                 ],
               ),
@@ -72,7 +93,83 @@ extension _DawScreenMixing on _DawScreenState {
       removeTrack(i);
     } else if (action == 'instrument') {
       await _assignTrackInstrument(i);
+    } else if (action == 'newScore') {
+      _newScoreClip(lane);
+    } else if (action == 'tracker') {
+      final index = _daw.timeline.tracks.indexOf(lane);
+      TrackerSong? copy;
+      try {
+        copy = trackerSongFromLane(_daw, index);
+      } on Exception catch (error) {
+        debugPrint('Could not render lane: $error');
+      }
+      if (copy == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(l10n.dawLaneCopyFailed)),
+        );
+        return;
+      }
+      if (_playing) stop();
+      openTrackerSong(context, copy);
     }
+  }
+
+  void _newScoreClip(DawTrack lane) {
+    final daw = _daw;
+    final startMs = daw.snapPosition(playheadMs);
+    final quarterMs = (60000 / daw.tempoMap.bpmAt(startMs)).round();
+    if (_playing) stop();
+    unawaited(
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => CompositionWorkshopScreen(
+            onReturnToDaw: (score, credits) {
+              final hasNotes = score.parts.any(
+                (part) => part.measures.any(
+                  (measure) => measure.voices.any(
+                    (voice) => voice.any((element) => element is NoteElement),
+                  ),
+                ),
+              );
+              if (!hasNotes) return;
+              final tracks = daw.timeline.tracks;
+              final index = tracks.indexOf(lane);
+              daw.addClip(
+                ScoreSource(score, quarterMs: quarterMs),
+                track: index < 0 ? tracks.length : index,
+                startMs: startMs,
+                credits: credits,
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<bool> _confirmLaneCopy() async {
+    final l10n = AppLocalizations.of(context)!;
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            scrollable: true,
+            title: Text(l10n.dawLaneCopyTitle),
+            content: Text(l10n.dawLaneCopyLosses),
+            actions: [
+              TextButton(
+                key: const Key('daw-lane-cancel'),
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(l10n.dawCancel),
+              ),
+              FilledButton(
+                key: const Key('daw-lane-confirm'),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(l10n.dawLaneOpenCopy),
+              ),
+            ],
+          ),
+        ) ??
+        false;
   }
 
   Widget _trackFxEditor(
@@ -1136,19 +1233,14 @@ extension _DawScreenMixing on _DawScreenState {
   }
 
   bool _validClipSelection(DawClipTarget target) =>
-      target.track >= 0 &&
-      target.track < _daw.timeline.tracks.length &&
-      target.index >= 0 &&
-      target.index < _daw.timeline.tracks[target.track].clips.length;
+      _selection.valid(_daw.timeline, target);
 
   List<DawClipTarget> _selectedClipTargets(
     int fallbackTrack,
     int fallbackIndex,
   ) {
-    final targets = [
-      for (final target in _selectedClips)
-        if (_validClipSelection(target)) target,
-    ]..sort((a, b) {
+    final targets = _selection.targets(_daw.timeline)
+      ..sort((a, b) {
         final byTrack = a.track.compareTo(b.track);
         return byTrack != 0 ? byTrack : a.index.compareTo(b.index);
       });
@@ -1177,10 +1269,7 @@ extension _DawScreenMixing on _DawScreenState {
   }
 
   void _deleteSelectedClips({bool copyFirst = false}) {
-    final targets = [
-      for (final target in _selectedClips)
-        if (_validClipSelection(target)) target,
-    ];
+    final targets = _selection.targets(_daw.timeline);
     if (targets.isEmpty) return;
     if (copyFirst) _copySelectedClips();
     final removed = _daw.removeClipTargets(targets);

@@ -30,6 +30,10 @@ on:
         description: 'Build & sign only, do NOT upload'
         type: boolean
         default: true
+      upload_only:
+        description: 'Handle TestFlight distribution separately after upload'
+        type: boolean
+        default: false
       testflight_notes:
         description: 'TestFlight "What to Test" (empty = none)'
         type: string
@@ -39,11 +43,6 @@ env:
   BUNDLE_ID: com.crispstrobe.cometBeat
   PROFILE_NAME: CometBeat AppStore CI
   FLUTTER_VERSION: '3.44.4'
-  # CrispEmbed main's pubspec says 0.17.14 but no v0.17.14 release (and so no
-  # prebuilt tarball) exists yet; the podspecs would 404. Fetch the published
-  # v0.17.12 libs instead. CometBeat only uses CrispEmbedOmr, whose C API is
-  # unchanged since 0.16. Drop once v0.17.14 is released.
-  CRISPEMBED_PREBUILT_VERSION: '0.17.12'
 
 jobs:
   build-upload:
@@ -69,6 +68,9 @@ jobs:
           set -euo pipefail
           XC=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
           sudo xcode-select -s "$XC/Contents/Developer"
+          uptime
+          memory_pressure -Q
+          df -h .
           xcodebuild -version
           SDK=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iphoneos SDK: $SDK"
@@ -76,33 +78,12 @@ jobs:
             echo "::error::iOS SDK $SDK < 27 (ITMS-90725)"; exit 1
           fi
 
-      - name: Checkout crisp_notation (sibling path dependency)
-        uses: actions/checkout@v4
-        with:
-          repository: CrispStrobe/crisp_notation
-          ref: main
-          path: crisp_notation
-
-      # crispembed is a native FFI path dep (../CrispEmbed/flutter/crispembed);
-      # pub get needs the sibling present even where the plugin isn't built.
-      - name: Checkout CrispEmbed (sibling FFI path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          # Pinned for reproducible store builds: 0d3974ab (#132) carries the
-          # macOS dylib flatten fix (#128) and the CRISPEMBED_PREBUILT_VERSION
-          # override. Bump together with the env var below.
-          ref: 0d3974abe84508b994b068f66172a8d438fc7b9b
-          path: CrispEmbed
-
-      # onnx_runtime_dart is a dev_dependency; pub get resolves dev deps, so the
-      # sibling must be present even though the release build never exercises it.
-      - name: Checkout onnx_runtime_dart (sibling dev path dependency)
-        uses: actions/checkout@v4
-        with:
-          repository: CrispStrobe/onnx_runtime_dart
-          ref: main
-          path: onnx_runtime_dart
+      - name: Checkout pinned sibling packages
+        working-directory: cometbeat
+        run: |
+          set -euo pipefail
+          nice -n 10 bash tool/bootstrap.sh --checkout-only
+          nice -n 10 bash tool/apple_native.sh ios
 
       # iOS HD TTS: fetch the prebuilt crispasr.xcframework (device+sim slices)
       # from its CrispASR release rather than committing 80 MB to this repo. The
@@ -114,6 +95,7 @@ jobs:
           mkdir -p ios/Frameworks
           curl -fsSL -o /tmp/crispasr-ios.zip \
             https://github.com/CrispStrobe/CrispASR/releases/download/ios-xcframework-20260727/crispasr-ios.xcframework.zip
+          echo "ca1f9f52bc5534e77680ba389b038ab698b9bb1eeaddb6ae9d49d3e7d6ea080b  /tmp/crispasr-ios.zip" | shasum -a 256 -c -
           unzip -qo /tmp/crispasr-ios.zip -d ios/Frameworks/
           test -d ios/Frameworks/crispasr.xcframework && echo "crispasr.xcframework fetched"
 
@@ -127,7 +109,7 @@ jobs:
         run: flutter config --no-enable-swift-package-manager
 
       - name: Resolve dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Import signing certificate into a temp keychain
         env:
@@ -149,7 +131,9 @@ jobs:
           # keep the default (login) keychain on the search list too
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PW" "$KC" >/dev/null
-          security find-identity -v -p codesigning "$KC"
+          DIST_SHA=$(security find-identity -v -p codesigning "$KC" | awk '/Apple Distribution:/ {print $2}')
+          [[ "$DIST_SHA" =~ ^[0-9A-Fa-f]{40}$ ]]
+          echo "DIST_SHA=$DIST_SHA" >> "$GITHUB_ENV"
 
       - name: Install provisioning profile
         env:
@@ -189,7 +173,7 @@ jobs:
             <key>method</key><string>app-store-connect</string>
             <key>teamID</key><string>${{ secrets.ASC_TEAM_ID }}</string>
             <key>signingStyle</key><string>manual</string>
-            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>signingCertificate</key><string>$DIST_SHA</string>
             <key>provisioningProfiles</key>
             <dict><key>${{ env.BUNDLE_ID }}</key><string>${{ env.PROFILE_NAME }}</string></dict>
             <key>destination</key><string>export</string>
@@ -205,7 +189,9 @@ jobs:
           # FlutterGeneratedPluginSwiftPackage) and the CocoaPods integration
           # WITHOUT building — this sets the Flutter.framework search paths that a
           # bare xcodebuild would otherwise miss in the SPM/CocoaPods hybrid.
-          PATH="/usr/bin:$PATH" flutter build ios --release --config-only --no-codesign
+          uptime
+          memory_pressure -Q
+          PATH="/usr/bin:$PATH" nice -n 10 flutter build ios --release --config-only --no-codesign
           PATH="/usr/bin:$PATH" env -u GEM_HOME -u GEM_PATH -u RUBYOPT \
             pod install --project-directory=ios
           # ARCHIVE UNSIGNED. A bare `xcodebuild archive` insists on an iOS
@@ -215,12 +201,12 @@ jobs:
           # Distribution signing (imported cert + installed App Store profile) —
           # the standard "sign at export" CI pattern. No account, no dev cert, no
           # -allowProvisioningUpdates (which churns certs).
-          PATH="/usr/bin:$PATH" xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner \
+          PATH="/usr/bin:$PATH" nice -n 10 xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -archivePath build/ios/archive/Runner.xcarchive \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             clean archive
-          PATH="/usr/bin:$PATH" xcodebuild -exportArchive \
+          PATH="/usr/bin:$PATH" nice -n 10 xcodebuild -exportArchive \
             -archivePath build/ios/archive/Runner.xcarchive \
             -exportPath build/ios/ipa \
             -exportOptionsPlist .appstoreconnect/ExportOptions.plist
@@ -240,12 +226,16 @@ jobs:
           codesign --verify --strict --verbose=2 "$APP/Frameworks/crispasr.framework"
           echo "crispasr.framework embedded + validly signed"
 
-      - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: cometbeat-ipa
-          path: cometbeat/build/ios/ipa/*.ipa
-          if-no-files-found: error
+      - name: Launch on an iPhone simulator
+        timeout-minutes: 18
+        run: bash tool/apple_launch_check.sh ios
+
+      - name: Validate with App Store Connect
+        run: |
+          set -euo pipefail
+          xcrun altool --validate-app -f "$IPA" --type ios \
+            --apple-id "${{ secrets.ASC_APP_ID }}" \
+            --apiKey "${{ secrets.ASC_KEY_ID }}" --apiIssuer "${{ secrets.ASC_ISSUER_ID }}"
 
       - name: Upload to App Store Connect
         if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
@@ -259,14 +249,14 @@ jobs:
             --bundle-id "${{ env.BUNDLE_ID }}" \
             --bundle-version "$BUILD" \
             --bundle-short-version-string "$VER" \
-            --api-key "${{ secrets.ASC_KEY_ID }}" \
-            --api-issuer "${{ secrets.ASC_ISSUER_ID }}"
+            --apiKey "${{ secrets.ASC_KEY_ID }}" \
+            --apiIssuer "${{ secrets.ASC_ISSUER_ID }}"
 
       # TestFlight: altool only uploads. Wait for processing, add the build to
       # every beta group (internal AND external) and submit it for Beta App
       # Review so external testers get it once approved. tool/testflight_distribute.py.
       - name: Distribute on TestFlight (internal + external)
-        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+        if: ${{ github.event_name == 'push' || (!inputs.dry_run && !inputs.upload_only) }}
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -284,3 +274,12 @@ jobs:
             .venv-asc/bin/python tool/testflight_distribute.py \
               --version "$VER" --build "$BUILD" --platform IOS \
               --notes "${NOTES:-}"
+
+      - name: Upload IPA artifact
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cometbeat-ipa
+          path: cometbeat/build/ios/ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 1

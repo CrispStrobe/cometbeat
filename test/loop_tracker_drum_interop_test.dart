@@ -378,12 +378,12 @@ void main() {
       expect(out.report.lost.any((s) => s.contains('pitched channel')), isTrue);
     });
 
-    test('a hand-built percussion channel is still read', () {
+    test('hand-built percussion can switch drums on each step', () {
       // No `drum_` id, but a PercussionInstrument encoding the drum in the note.
       const cells = [
-        TrackerCell(midi: 2), // Drum.values[2]
-        TrackerCell.empty,
         TrackerCell(midi: 2),
+        TrackerCell.empty,
+        TrackerCell(midi: 1, volume: 0.6),
         TrackerCell.empty,
       ];
       final song = TrackerSong.fromParts(
@@ -403,15 +403,20 @@ void main() {
       );
       final out = sharedBeatFromTrackerSong(song);
       expect(out.beat, isNotNull);
-      expect(out.beat!.rows[Drum.values[2]], [true, false, true, false]);
+      expect(out.beat!.rows[Drum.values[2]], [true, false, false, false]);
+      expect(out.beat!.rows[Drum.values[1]], [false, false, true, false]);
+      expect(out.beat!.velocityAt(Drum.values[1], 2), 0.6);
     });
 
-    test('per-hit velocity is reported as lost — a beat row is on or off', () {
+    test('per-hit velocity survives Tracker edits and a second load', () {
       final song = drumSongFromBeat(_beat());
       final kick = song.channels.indexWhere((c) => c.id == 'drum_kick');
       song.engine.setCell(kick, 0, const TrackerCell(midi: 0, volume: 0.3));
       final out = sharedBeatFromTrackerSong(song);
-      expect(out.report.lost.any((s) => s.contains('velocity')), isTrue);
+      expect(out.report.lost, isEmpty);
+      expect(out.beat!.velocityAt(Drum.kick, 0), 0.3);
+      final reloaded = drumSongFromBeat(out.beat!);
+      expect(reloaded.channels[kick].cells[0].volume, 0.3);
     });
 
     test('drumForChannel refuses to guess from a pitched channel', () {

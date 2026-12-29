@@ -1,315 +1,194 @@
-// bin/notaconv.dart
-//
-// Headless notation bridge — converts BETWEEN tracker modules and notation files
-// (Standard MIDI + MusicXML), both directions, through the ModuleDoc ↔ Score
-// bridge (lib/core/audio/mod/module_notation.dart). Pure Dart, runs under plain
-// `dart run` like bin/listen.dart. The conversion logic lives in lib and is
-// unit-tested (test/module_notation_test.dart); this file is just I/O + routing.
-//
-//   Module → notation
-//     dart run bin/notaconv.dart song.xm out.mid            # busiest channel → MIDI
-//     dart run bin/notaconv.dart song.it out.mid --channel 2
-//     dart run bin/notaconv.dart song.it out.mid --multi    # every channel → a MIDI track
-//     dart run bin/notaconv.dart song.s3m out.xml           # all channels → MusicXML
-//
-//   Notation → module (the reverse)
-//     dart run bin/notaconv.dart tune.mid out.it            # MIDI → a playable .it
-//     dart run bin/notaconv.dart score.xml out.xm           # MusicXML → .xm (one channel/part)
-//
-//   Notation → notation
-//     dart run bin/notaconv.dart tune.mid out.xml           # MIDI → MusicXML (and vice-versa)
-//
-// Rows quantize to a --steps-per-beat grid (default 4 = sixteenths); held runs
-// become tied notes; a rest round-trips via a neutral note-off.
-
+// Flutter-free conversion between tracker modules and editable scores.
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/mod/module_convert.dart';
 import 'package:comet_beat/core/audio/mod/module_doc.dart';
 import 'package:comet_beat/core/audio/mod/module_notation.dart';
-// crisp_notation_core is the Flutter-free notation core (a dependency_override,
-// re-exported via crisp_notation) — import it directly to stay Flutter-free.
-// ignore: depend_on_referenced_packages
+import 'package:comet_beat/core/notation/multi_part_export.dart'
+    show ensembleToKern;
+import 'package:comet_beat/core/notation/music_file.dart';
+import 'package:comet_beat/core/notation/written_rhythm.dart';
 import 'package:crisp_notation_core/crisp_notation_core.dart';
 
-const _extToFormat = <String, ModuleFormat>{
+const _modules = {
   'mod': ModuleFormat.mod,
   'xm': ModuleFormat.xm,
   's3m': ModuleFormat.s3m,
   'it': ModuleFormat.it,
 };
 
-const _extToText = <String, TextNotation>{
-  'abc': TextNotation.abc,
-  'krn': TextNotation.kern,
-  'kern': TextNotation.kern,
-  'mei': TextNotation.mei,
-  'mscx': TextNotation.musescore,
-  'ly': TextNotation.lilypond,
-  'lily': TextNotation.lilypond,
-};
-
-String _ext(String path) => path.split('.').last.toLowerCase();
-bool _isMidi(String e) => e == 'mid' || e == 'midi';
-bool _isXml(String e) => e == 'xml' || e == 'musicxml';
-bool _isMscz(String e) => e == 'mscz'; // MuseScore zipped container (binary)
+String get _usage => '''
+Usage: dart run bin/notaconv.dart <in> <out> [--channel N | --multi] [--steps-per-beat K] [--check-rhythm]
+Input: ${musicFileExtensions.join(', ')} or MOD, XM, S3M, IT
+Output: xml/musicxml, mxl, mid/midi, abc, krn/kern, mei, mscx/mscz,
+        ly/lily/lilypond, brf (Braille), mod, xm, s3m, it
+Module to MIDI uses the busiest channel by default. Use --multi for every
+sounding channel or --channel N for one (zero based). Other notation outputs
+keep every sounding channel unless --channel is specified.
+Score to module takes the top voice of each part. The grid defaults to 4
+steps per beat. Use tabconv for Guitar Pro output and modconv for modules.
+--check-rhythm reopens a score output before writing. Reject changes to part
+or bar counts, meter, bar length or note timing by voice. Excludes BRF and
+module outputs. Does not compare pitches, tempo, ties or playback order.
+''';
 
 void main(List<String> args) {
-  final positional = <String>[];
-  int? channel;
-  var stepsPerBeat = 4;
-  var multi = false;
-  for (var i = 0; i < args.length; i++) {
-    final a = args[i];
-    switch (a) {
-      case '--channel':
-        channel = int.tryParse(i + 1 < args.length ? args[++i] : '');
-      case '--steps-per-beat':
-        stepsPerBeat = int.tryParse(i + 1 < args.length ? args[++i] : '') ?? 4;
-      case '--multi':
-        multi = true;
-      default:
-        if (a.startsWith('-')) {
-          stderr.writeln('notaconv: unknown option $a');
-          exitCode = 2;
-          return;
-        }
-        positional.add(a);
-    }
-  }
-  if (positional.length < 2 || stepsPerBeat < 1) {
-    stderr.writeln('usage: dart run bin/notaconv.dart <in> <out> '
-        '[--channel N] [--steps-per-beat K] [--multi]\n'
-        '  in/out by extension: module (.mod/.xm/.s3m/.it), MIDI (.mid), '
-        'MusicXML (.xml)');
-    exitCode = 2;
+  if (args.contains('--help') || args.contains('-h')) {
+    stdout.write(_usage);
     return;
   }
-
-  final inPath = positional[0], outPath = positional[1];
-  final inFile = File(inPath);
-  if (!inFile.existsSync()) {
-    stderr.writeln('notaconv: no such file: $inPath');
-    exitCode = 2;
-    return;
-  }
-  final bytes = inFile.readAsBytesSync();
-  final outExt = _ext(outPath);
-
   try {
-    // ── Source: a module, a MIDI file, or a MusicXML file ─────────────────────
-    if (sniffModuleFormat(bytes) != null) {
-      _fromModule(
-        parseAnyModule(bytes),
-        outPath,
-        outExt,
-        channel: channel,
-        stepsPerBeat: stepsPerBeat,
-        multi: multi,
-      );
-    } else if (_isMidi(_ext(inPath))) {
-      // A multi-track MIDI keeps every track as a part; a single-track one is a
-      // plain Score.
-      final mp = multiTrackMidiToMultiPart(bytes);
-      if (mp.parts.length > 1) {
-        _fromMultiPart(mp, outPath, outExt: outExt, stepsPerBeat: stepsPerBeat);
-      } else {
-        _fromScore(
-          mp.parts.isNotEmpty ? mp.parts.first : scoreFromMidi(bytes),
-          outPath,
-          outExt,
-          stepsPerBeat: stepsPerBeat,
-        );
+    final paths = <String>[];
+    int? channel;
+    var steps = 4;
+    var multi = false;
+    var checkRhythm = false;
+    for (var i = 0; i < args.length; i++) {
+      final arg = args[i];
+      switch (arg) {
+        case '--channel':
+        case '--steps-per-beat':
+          final n = ++i < args.length ? int.tryParse(args[i]) : null;
+          if (n == null || n < (arg == '--channel' ? 0 : 1)) {
+            throw ArgumentError('invalid value for $arg');
+          }
+          if (arg == '--channel') {
+            channel = n;
+          } else {
+            steps = n;
+          }
+        case '--multi':
+          multi = true;
+        case '--check-rhythm':
+          checkRhythm = true;
+        default:
+          if (arg.startsWith('-')) throw ArgumentError('unknown option $arg');
+          paths.add(arg);
       }
-    } else if (_isXml(_ext(inPath))) {
-      _fromMultiPart(
-        multiPartScoreFromMusicXml(String.fromCharCodes(bytes)),
-        outPath,
-        outExt: outExt,
-        stepsPerBeat: stepsPerBeat,
-      );
-    } else if (_isMscz(_ext(inPath))) {
-      _fromScore(
-        scoreFromMscz(bytes),
-        outPath,
-        outExt,
-        stepsPerBeat: stepsPerBeat,
-      );
-    } else if (_extToText[_ext(inPath)] != null) {
-      final inFmt = _extToText[_ext(inPath)]!;
-      final score = textNotationToScore(String.fromCharCodes(bytes), inFmt);
-      if (score == null) {
-        stderr.writeln('notaconv: ${inFmt.name} is write-only (no reader)');
-        exitCode = 2;
-      } else {
-        _fromScore(score, outPath, outExt, stepsPerBeat: stepsPerBeat);
-      }
-    } else {
-      stderr.writeln('notaconv: unrecognized input '
-          '(not a module, .mid, .xml, .abc/.krn/.mei/.mscx)');
-      exitCode = 1;
     }
+    if (paths.length != 2) throw ArgumentError('expected input and output');
+    final result = convertNotation(
+      paths.first,
+      File(paths.first).readAsBytesSync(),
+      paths.last,
+      channel: channel,
+      multi: multi,
+      checkRhythm: checkRhythm,
+      stepsPerBeat: steps,
+    );
+    File(paths.last).writeAsBytesSync(result);
+    stdout.writeln('notaconv: ${paths.last} (${result.length} bytes)');
+  } on ArgumentError catch (e) {
+    stderr.writeln('notaconv: ${e.message}\n$_usage');
+    exitCode = 2;
   } catch (e) {
     stderr.writeln('notaconv: $e');
     exitCode = 1;
   }
 }
 
-// ── module → MIDI / MusicXML ──────────────────────────────────────────────────
-void _fromModule(
-  ModuleDoc doc,
-  String outPath,
-  String outExt, {
+/// Convert in memory so decoding and validation finish before opening output.
+Uint8List convertNotation(
+  String input,
+  Uint8List bytes,
+  String output, {
   int? channel,
-  required int stepsPerBeat,
-  required bool multi,
+  bool multi = false,
+  bool checkRhythm = false,
+  int stepsPerBeat = 4,
 }) {
-  if (doc.channelCount == 0) {
-    stderr.writeln('notaconv: the module has no channels');
-    exitCode = 1;
-    return;
+  if (stepsPerBeat < 1) throw ArgumentError('invalid steps per beat');
+  if (channel != null && multi) {
+    throw ArgumentError('choose either --channel or --multi');
   }
-  final tempo = doc.initialTempo.toDouble();
-  if (_isMidi(outExt)) {
-    if (multi) {
-      final mp = moduleToMultiPart(doc, stepsPerBeat: stepsPerBeat);
-      final smf = multiPartToMidi(mp.score, quarterBpm: tempo);
-      File(outPath).writeAsBytesSync(smf);
-      _ok(doc, outPath, '${mp.score.parts.length} tracks, ${smf.length} bytes');
-    } else {
+  final ext = output.split('.').last.toLowerCase();
+  final midi = ext == 'mid' || ext == 'midi';
+  final module = _modules[ext];
+  if (checkRhythm && (module != null || ext == 'brf')) {
+    throw ArgumentError('--check-rhythm requires a readable score output');
+  }
+  final MultiPartScore score;
+  List<String>? names;
+  double? tempo;
+  if (sniffModuleFormat(bytes) != null) {
+    if (module != null) throw ArgumentError('use modconv for module output');
+    final doc = parseAnyModule(bytes);
+    if (doc.channelCount == 0) throw const FormatException('no channels');
+    tempo = doc.initialTempo.toDouble();
+    if (channel != null || midi && !multi) {
       final ch = channel ?? busiestChannel(doc);
       if (ch < 0 || ch >= doc.channelCount) {
-        stderr.writeln('notaconv: channel $ch out of range '
-            '(0..${doc.channelCount - 1})');
-        exitCode = 2;
-        return;
+        throw ArgumentError(
+          'channel $ch out of range (0..${doc.channelCount - 1})',
+        );
       }
-      final score = moduleChannelToScore(doc, ch, stepsPerBeat: stepsPerBeat);
-      final smf = scoreToMidi(score, quarterBpm: tempo);
-      File(outPath).writeAsBytesSync(smf);
-      _ok(doc, outPath, 'channel $ch, ${smf.length} bytes');
+      score = MultiPartScore([
+        moduleChannelToScore(doc, ch, stepsPerBeat: stepsPerBeat),
+      ]);
+      names = ['Channel ${ch + 1}'];
+    } else {
+      final band = moduleToMultiPart(doc, stepsPerBeat: stepsPerBeat);
+      score = band.score;
+      names = band.partNames;
     }
-  } else if (_isXml(outExt)) {
-    final xml = moduleToMusicXml(doc, stepsPerBeat: stepsPerBeat);
-    File(outPath).writeAsStringSync(xml);
-    _ok(doc, outPath, '${xml.length} bytes MusicXML');
-  } else if (_extToText[outExt] != null) {
-    final fmt = _extToText[outExt]!;
-    final txt = moduleToTextNotation(
-      doc,
-      fmt,
-      channel: channel,
+  } else {
+    if (channel != null) throw ArgumentError('--channel needs module input');
+    score = decodeMusicFile(input, bytes);
+  }
+  if (score.parts.isEmpty) throw const FormatException('no parts to write');
+  if (module != null) {
+    final doc = multiPartToModuleDoc(
+      score,
       stepsPerBeat: stepsPerBeat,
+      format: module,
     );
-    File(outPath).writeAsStringSync(txt);
-    _ok(
-      doc,
-      outPath,
-      '${_voiceDetail(doc, channel, fmt)}, ${txt.length} bytes ${fmt.name}',
-    );
-  } else if (_isMscz(outExt)) {
-    final data =
-        moduleToMscz(doc, channel: channel, stepsPerBeat: stepsPerBeat);
-    File(outPath).writeAsBytesSync(data);
-    _ok(
-      doc,
-      outPath,
-      '${_voiceDetail(doc, channel, TextNotation.musescore)}, '
-      '${data.length} bytes mscz',
-    );
-  } else {
-    stderr.writeln('notaconv: module → .$outExt not supported (use .mid/.xml/'
-        '.abc/.krn/.mei/.mscx/.mscz/.ly; module→module = modconv)');
-    exitCode = 2;
+    return convertDocTo(doc, module);
   }
-}
+  Uint8List checked(Uint8List data) {
+    if (!checkRhythm) return data;
+    final reopened = decodeMusicFile(output, data);
+    if (reopened.parts.length != score.parts.length) {
+      throw FormatException(
+        'Part count changed from ${score.parts.length} to ${reopened.parts.length}',
+      );
+    }
+    for (final (i, part) in score.parts.indexed) {
+      final bar = WrittenRhythm(part).firstChangedBar(reopened.parts[i]);
+      if (bar != null) {
+        throw FormatException('Rhythm changed in part ${i + 1}, bar $bar');
+      }
+    }
+    return data;
+  }
 
-// ── a single Score (from MIDI) → module / MusicXML ───────────────────────────
-void _fromScore(
-  Score score,
-  String outPath,
-  String outExt, {
-  required int stepsPerBeat,
-}) {
-  final fmt = _extToFormat[outExt];
-  if (fmt != null) {
-    final doc =
-        scoreToModuleDoc(score, stepsPerBeat: stepsPerBeat, format: fmt);
-    File(outPath).writeAsBytesSync(convertDocTo(doc, fmt));
-    stdout.writeln('notaconv: notation → .$outExt ($outPath)');
-  } else if (_isXml(outExt)) {
-    File(outPath).writeAsStringSync(scoreToMusicXml(score));
-    stdout.writeln('notaconv: notation → MusicXML ($outPath)');
-  } else if (_isMidi(outExt)) {
-    File(outPath).writeAsBytesSync(scoreToMidi(score));
-    stdout.writeln('notaconv: notation → MIDI ($outPath)');
-  } else if (_extToText[outExt] != null) {
-    File(outPath)
-        .writeAsStringSync(scoreToTextNotation(score, _extToText[outExt]!));
-    stdout.writeln('notaconv: notation → .$outExt ($outPath)');
-  } else if (_isMscz(outExt)) {
-    File(outPath).writeAsBytesSync(scoreToMscz(score));
-    stdout.writeln('notaconv: notation → .mscz ($outPath)');
-  } else {
-    stderr.writeln('notaconv: notation → .$outExt not supported');
-    exitCode = 2;
+  if (midi) {
+    final data = score.parts.length == 1 && !multi
+        ? scoreToMidi(score.parts.single, quarterBpm: tempo)
+        : multiPartToMidi(score, quarterBpm: tempo);
+    return checked(data);
   }
-}
-
-// ── a MultiPartScore (from MusicXML) → module / MIDI ─────────────────────────
-void _fromMultiPart(
-  MultiPartScore mp,
-  String outPath, {
-  required String outExt,
-  required int stepsPerBeat,
-}) {
-  final parts = mp.parts.length;
-  final fmt = _extToFormat[outExt];
-  if (fmt != null) {
-    final doc =
-        multiPartToModuleDoc(mp, stepsPerBeat: stepsPerBeat, format: fmt);
-    File(outPath).writeAsBytesSync(convertDocTo(doc, fmt));
-    stdout.writeln('notaconv: notation → .$outExt '
-        '($parts parts → ${doc.channelCount} ch, $outPath)');
-  } else if (_isMidi(outExt)) {
-    File(outPath).writeAsBytesSync(multiPartToMidi(mp));
-    stdout.writeln('notaconv: notation → MIDI ($parts tracks, $outPath)');
-  } else if (_isXml(outExt)) {
-    File(outPath).writeAsStringSync(multiPartToMusicXml(mp));
-    stdout.writeln('notaconv: notation → MusicXML ($parts parts, $outPath)');
-  } else if (_extToText[outExt] == TextNotation.abc) {
-    File(outPath).writeAsStringSync(multiPartToAbc(mp));
-    stdout.writeln('notaconv: notation → ABC ($parts voices, $outPath)');
-  } else if (mp.parts.isEmpty) {
-    stderr.writeln('notaconv: nothing to write (no parts)');
-    exitCode = 1;
-  } else {
-    // Single-Score formats (MEI/kern/MuseScore/LilyPond/.mscz) can't carry N
-    // parts — write the first one.
-    stderr
-        .writeln('notaconv: .$outExt is single-part; writing part 1 of $parts');
-    _fromScore(mp.parts.first, outPath, outExt, stepsPerBeat: stepsPerBeat);
-  }
-}
-
-/// Describes how many voices a module→text export kept, for the status line.
-String _voiceDetail(ModuleDoc doc, int? channel, TextNotation fmt) {
-  if (channel != null) return 'channel $channel';
-  // ABC has unbounded V: voices → every sounding channel.
-  if (fmt == TextNotation.abc) {
-    return '${soundingChannelCount(doc)} voices (all channels)';
-  }
-  // MEI/kern writers are single-voice; MuseScore renders up to 4 overlays.
-  if (fmt == TextNotation.mei || fmt == TextNotation.kern) {
-    return 'voice 1 (single-voice format)';
-  }
-  final dropped = voicedDroppedChannels(doc);
-  return dropped > 0
-      ? 'up to 4 voices (+$dropped channels dropped)'
-      : 'up to 4 voices';
-}
-
-void _ok(ModuleDoc doc, String outPath, String detail) {
-  stdout.writeln('notaconv: ${doc.title.isEmpty ? '(untitled)' : doc.title} '
-      '→ $outPath  ($detail)');
+  final text = switch (ext) {
+    'xml' ||
+    'musicxml' ||
+    'mxl' =>
+      multiPartToMusicXml(score, partNames: names),
+    'abc' => multiPartToAbc(score, partNames: names),
+    'krn' || 'kern' => ensembleToKern(score, partNames: names),
+    'mei' => multiPartToMei(score, partNames: names),
+    'mscx' || 'mscz' => multiPartToMscx(score, partNames: names),
+    'ly' ||
+    'lily' ||
+    'lilypond' =>
+      multiPartToLilyPond(score, partNames: names),
+    'brf' => multiPartToBraille(score, partNames: names),
+    _ => throw ArgumentError('unsupported output .$ext'),
+  };
+  final data = switch (ext) {
+    'mxl' => writeMusicXmlToMxl(text),
+    'mscz' => writeMsczFromMscx(text),
+    _ => utf8.encode(text),
+  };
+  return checked(data);
 }

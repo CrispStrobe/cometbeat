@@ -31,7 +31,8 @@ extension _WorkshopInspector on _CompositionWorkshopScreenState {
         );
         return;
       }
-      _rebuild(() => _doc.loadScore(score));
+      if (!await _confirmVoices([score]) || !mounted) return;
+      _rebuild(() => _importScore(MultiPartScore([score])));
       messenger.showSnackBar(SnackBar(content: Text(l10n.importDone)));
     } catch (e) {
       if (mounted) _rebuild(() => _scanning = false);
@@ -74,7 +75,7 @@ extension _WorkshopInspector on _CompositionWorkshopScreenState {
       if (!mounted) return;
       _rebuild(() {
         _scanning = false;
-        _doc.loadScore(result.score);
+        _importScore(MultiPartScore([result.score]));
       });
       messenger.showSnackBar(SnackBar(content: Text(l10n.importDone)));
     } catch (e) {
@@ -137,7 +138,7 @@ extension _WorkshopInspector on _CompositionWorkshopScreenState {
             ),
           CheckedPopupMenuItem<(String, Object?)>(
             value: const ('tie', null),
-            checked: n?.tieToNext ?? false,
+            checked: n?.hasOutgoingTie ?? false,
             child: Text(l10n.workshopTie),
           ),
           const PopupMenuDivider(),
@@ -485,10 +486,18 @@ extension _WorkshopInspector on _CompositionWorkshopScreenState {
                   ),
                 FilterChip(
                   label: Text(l10n.workshopTie),
-                  selected: allHave((e) => e.tieToNext),
+                  selected: allHave((e) => e.hasOutgoingTie),
                   onSelected: (_) => _rebuild(() => _doc.toggleTieOfSelected()),
                 ),
               ],
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              key: const ValueKey<String>('workshop-edit-fingerings'),
+              icon: const Icon(Icons.edit_outlined),
+              label: Text(l10n.workshopEditFingerings),
+              onPressed: () =>
+                  unawaited(_reviewFingerings(_mpd.active, manual: true)),
             ),
             const SizedBox(height: 12),
             // SE-C4. Separate from the articulation chips above because a bow
@@ -505,18 +514,21 @@ extension _WorkshopInspector on _CompositionWorkshopScreenState {
                   key: const ValueKey<String>('workshop-bow-down'),
                   label: Text('\u2293  ${l10n.workshopBowDown}'),
                   selected: _bowLockedTo(Articulation.downBow),
-                  onSelected: (_) => _lockBow(Articulation.downBow),
+                  onSelected: (_) => _rebuild(
+                    () => _doc.setBowOfSelected(Articulation.downBow),
+                  ),
                 ),
                 FilterChip(
                   key: const ValueKey<String>('workshop-bow-up'),
                   label: Text('\u2228  ${l10n.workshopBowUp}'),
                   selected: _bowLockedTo(Articulation.upBow),
-                  onSelected: (_) => _lockBow(Articulation.upBow),
+                  onSelected: (_) =>
+                      _rebuild(() => _doc.setBowOfSelected(Articulation.upBow)),
                 ),
                 ActionChip(
                   key: const ValueKey<String>('workshop-bow-auto'),
                   label: Text(l10n.workshopBowAuto),
-                  onPressed: _clearBowLocks,
+                  onPressed: () => _rebuild(() => _doc.setBowOfSelected(null)),
                 ),
               ],
             ),
@@ -539,7 +551,8 @@ extension _WorkshopInspector on _CompositionWorkshopScreenState {
                           : l10n.workshopArco,
                     ),
                     selected: _playingStateAtSelection() == s,
-                    onSelected: (_) => _setPlayingState(s),
+                    onSelected: (_) =>
+                        _rebuild(() => _doc.setPlayingStateOfSelected(s)),
                   ),
               ],
             ),
@@ -772,14 +785,27 @@ extension _WorkshopInspector on _CompositionWorkshopScreenState {
   /// a dialog opened from the note's palette button — depth revealed on demand.
   Future<void> _showChangeHereDialog(String id) async {
     final l10n = AppLocalizations.of(context)!;
-    var clef = _doc.clefChanges[id];
-    var inlineClef = _doc.inlineClefs[id];
+    final initialClef = _doc.clefChanges[id];
+    final initialInlineClef = _doc.inlineClefs[id];
+    var clef = initialClef;
+    var inlineClef = initialInlineClef;
     var key = _doc.keyChanges[id];
     var time = _doc.timeChanges[id];
     var tempo = _doc.tempoChangeAt(id);
     var volta = _doc.voltaAt(id);
     var nav = _doc.navigationAt(id);
-    const clefOptions = [Clef.treble, Clef.bass, Clef.alto, Clef.tenor];
+    const clefOptions = [
+      Clef.treble,
+      Clef.bass,
+      Clef.alto,
+      Clef.tenor,
+      Clef.percussion,
+    ];
+    final barClefs = {...clefOptions, if (initialClef != null) initialClef};
+    final inlineClefs = {
+      ...clefOptions,
+      if (initialInlineClef != null) initialInlineClef,
+    };
     final tempoItems = _tempoItems(tempo);
 
     final apply = await showDialog<bool>(
@@ -794,7 +820,7 @@ extension _WorkshopInspector on _CompositionWorkshopScreenState {
                 label: l10n.workshopClef,
                 value: clef,
                 items: {
-                  for (final c in clefOptions)
+                  for (final c in barClefs)
                     c: '${_CompositionWorkshopScreenState._clefGlyph(c)}  ${c.name}',
                 },
                 noChange: l10n.workshopNoChange,
@@ -804,7 +830,7 @@ extension _WorkshopInspector on _CompositionWorkshopScreenState {
                 label: l10n.workshopClefMidBar,
                 value: inlineClef,
                 items: {
-                  for (final c in clefOptions)
+                  for (final c in inlineClefs)
                     c: '${_CompositionWorkshopScreenState._clefGlyph(c)}  ${c.name}',
                 },
                 noChange: l10n.workshopNoChange,
@@ -865,13 +891,15 @@ extension _WorkshopInspector on _CompositionWorkshopScreenState {
 
     if (apply != true) return;
     _rebuild(() {
-      _doc.setClefChangeAt(id, clef);
-      _doc.setInlineClefAt(id, inlineClef);
-      _doc.setKeyChangeAt(id, key);
-      _doc.setTimeChangeAt(id, time);
-      _doc.setTempoChangeAt(id, tempo);
-      _doc.setVoltaAt(id, volta);
-      _doc.setNavigationAt(id, nav);
+      _mpd.editTogether(() {
+        _doc.setClefChangeAt(id, clef);
+        _doc.setInlineClefAt(id, inlineClef);
+        _doc.setKeyChangeAt(id, key);
+        _doc.setTimeChangeAt(id, time);
+        _doc.setTempoChangeAt(id, tempo);
+        _doc.setVoltaAt(id, volta);
+        _doc.setNavigationAt(id, nav);
+      });
     });
   }
 

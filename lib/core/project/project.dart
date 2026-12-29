@@ -36,6 +36,7 @@
 
 import 'package:comet_beat/core/audio/daw_tempo_map.dart';
 import 'package:comet_beat/core/interop/app_mode.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 
 /// Where a track sits in the mix: everything that is about the track rather
 /// than about the music on it.
@@ -158,6 +159,7 @@ class ProjectTrack {
     required this.kind,
     this.name = '',
     this.document,
+    this.scoreCredits = const ScoreCredits.empty(),
     this.mix = const ProjectTrackMix(),
     this.unreadable,
     this.unknownKind,
@@ -179,6 +181,9 @@ class ProjectTrack {
   /// `GrooveSpec`, a `MultiPartScore`, a `TabDocument`. Null when the track
   /// came from a file this build could not decode; see [unreadable].
   final Object? document;
+
+  /// A bare notation score has no field for the source of each part.
+  final ScoreCredits scoreCredits;
 
   final ProjectTrackMix mix;
 
@@ -220,6 +225,7 @@ class ProjectTrack {
         kind: kind ?? this.kind,
         name: name ?? this.name,
         document: document ?? this.document,
+        scoreCredits: scoreCredits,
         mix: mix ?? this.mix,
         // Deliberately not carried: a track whose document has been replaced by
         // a live one is no longer the thing that could not be read.

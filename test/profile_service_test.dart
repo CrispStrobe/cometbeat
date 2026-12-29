@@ -8,6 +8,7 @@ import 'package:comet_beat/core/services/profile_service.dart';
 import 'package:comet_beat/core/services/progress_service.dart';
 import 'package:comet_beat/core/services/project_store.dart';
 import 'package:comet_beat/core/services/sri_service.dart';
+import 'package:comet_beat/core/storage/tutorial_history.dart';
 import 'package:comet_beat/features/games/songs/user_songs_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -39,6 +40,98 @@ void main() {
     setLearnerScope(kDefaultLearnerId);
   });
   tearDown(() => setLearnerScope(kDefaultLearnerId));
+
+  test('an immediate backup includes the last game', () async {
+    final app = _App();
+    await app.start();
+    app.progress.recordResult('quiz', score: 100, stars: 3);
+    final backup =
+        jsonDecode(await app.profiles.exportActive()) as Map<String, dynamic>;
+    expect(backup['data']['progress'], contains('quiz'));
+  });
+
+  test('switching learners cannot redirect a pending backup', () async {
+    final app = _App();
+    await app.start();
+    await app.profiles.rename(kDefaultLearnerId, 'First');
+    app.progress.recordResult('quiz', score: 100, stars: 3);
+    await _settle();
+    final pending = app.profiles.exportActive();
+    await app.profiles.add('Second');
+    final backup = jsonDecode(await pending) as Map<String, dynamic>;
+    expect(backup['name'], 'First');
+    expect(backup['data']['progress'], contains('quiz'));
+  });
+
+  test('a malformed game cannot hide valid progress on restore', () async {
+    final app = _App();
+    await app.start();
+    final backup =
+        jsonDecode(await app.profiles.exportActive()) as Map<String, dynamic>;
+    backup['data']['progress'] = {
+      'quiz': {'stars': 3},
+      'bad': {'stars': 'oops'},
+    };
+    await expectLater(
+      app.profiles.importAsNew(jsonEncode(backup)),
+      throwsFormatException,
+    );
+    expect(app.profiles.profiles, hasLength(1));
+  });
+
+  test(
+    'malformed nested song, review and project data leave no partial learner',
+    () async {
+      final app = _App();
+      await app.start();
+      final backup =
+          jsonDecode(await app.profiles.exportActive()) as Map<String, dynamic>;
+      final prefs = await SharedPreferences.getInstance();
+      final before = prefs.getKeys();
+      for (final bad in [
+        {
+          'songs': {
+            'songs': [42],
+          },
+        },
+        {
+          'sri': {
+            'quiz': {'id': 'quiz', 'next': 'never'},
+          },
+        },
+        {
+          'projects': [
+            {'name': 'A', 'p': 'broken'},
+          ],
+        },
+        {
+          'projects': [
+            {'name': 'A', 'p': '{}'},
+            {'name': 'A', 'p': '{}'},
+          ],
+        },
+        {
+          'practiceDays': [123],
+        },
+        {
+          'tutorialsSeen': ['quiz', null],
+        },
+      ]) {
+        final document = jsonEncode(
+          {
+            ...backup,
+            'data': {...backup['data'] as Map<String, dynamic>, ...bad},
+          },
+        );
+        await expectLater(
+          app.profiles.importAsNew(document),
+          throwsFormatException,
+        );
+        expect(app.profiles.profiles, hasLength(1));
+        expect(prefs.getKeys(), before);
+      }
+    },
+  );
 
   test('an install from before profiles is the default learner, as it was',
       () async {
@@ -134,14 +227,11 @@ void main() {
     expect(restored.name, 'Player 1');
     expect(other.progress.starsFor('note_value_quiz'), 3);
     expect(other.sri.totalTrackedItems, 1);
-    final otherPrefs = await SharedPreferences.getInstance();
-    expect(
-      otherPrefs.getBool(learnerKey('tutorial_seen_note_value_quiz')),
-      isTrue,
-    );
+    expect(await TutorialHistory.markSeen('note_value_quiz'), isFalse);
     // Nothing of the device's own default learner was touched.
     await other.profiles.switchTo(kDefaultLearnerId);
     expect(other.progress.starsFor('note_value_quiz'), 0);
+    expect(await TutorialHistory.markSeen('note_value_quiz'), isTrue);
   });
 
   test('imported songs belong to the learner, and travel in the backup',
@@ -183,17 +273,17 @@ void main() {
         {'name': 'Old song', 'at': 1, 'p': '{}'},
       ]),
     );
-    expect(store.list().single.name, 'Old song');
+    expect((await store.list()).single.name, 'Old song');
     final document = await profiles.exportActive();
 
     await profiles.add('Mia');
-    expect(store.list(), isEmpty, reason: 'a new learner starts empty');
+    expect(await store.list(), isEmpty, reason: 'a new learner starts empty');
 
     final restored = await profiles.importAsNew(document);
     expect(profiles.active.id, restored.id);
-    expect(store.list().single.name, 'Old song');
+    expect((await store.list()).single.name, 'Old song');
     await profiles.switchTo(kDefaultLearnerId);
-    expect(store.list().single.name, 'Old song');
+    expect((await store.list()).single.name, 'Old song');
   });
 
   test('a file that is not a backup is refused and writes nothing', () async {

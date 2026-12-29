@@ -56,12 +56,32 @@ class _AttributionScreenState extends State<AttributionScreen> {
     launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
   }
 
+  // Shared files can supply arbitrary strings. Only a web address with a
+  // real host can turn an imported credit into a tappable link.
+  Widget _songCredit(String title, String line, String? url) {
+    final uri = Uri.tryParse(url?.trim() ?? '');
+    final valid = uri != null &&
+        (uri.isScheme('https') || uri.isScheme('http')) &&
+        uri.host.isNotEmpty &&
+        uri.userInfo.isEmpty;
+    return Card(
+      child: ListTile(
+        leading: const Icon(Icons.music_note),
+        title: Text(line),
+        subtitle: Text(valid ? '$title · ${uri.host}' : title),
+        trailing: valid ? const Icon(Icons.open_in_new, size: 18) : null,
+        onTap: valid ? () => _open(uri.toString()) : null,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final service = context.watch<UserSongsService>();
-    final songCredits =
-        service.songs.where((s) => s.attribution != null).toList();
+    final songCredits = service.songs
+        .where((s) => s.attribution != null || s.credits.isNotEmpty)
+        .toList();
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.librarySourcesCredits)),
@@ -139,18 +159,15 @@ class _AttributionScreenState extends State<AttributionScreen> {
               if (songCredits.isNotEmpty) ...[
                 _sectionHeader(context, l10n.libraryCreditsSongs),
                 for (final song in songCredits)
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.music_note),
-                      title: Text(song.attribution!),
-                      trailing: song.sourceUrl == null
-                          ? null
-                          : const Icon(Icons.open_in_new, size: 18),
-                      onTap: song.sourceUrl == null
-                          ? null
-                          : () => _open(song.sourceUrl),
-                    ),
-                  ),
+                  if (song.credits.length <= 1 && song.attribution != null)
+                    _songCredit(
+                      song.title,
+                      song.attribution!,
+                      song.sourceUrl ?? song.credits.firstOrNull?.url,
+                    )
+                  else
+                    for (final work in song.credits)
+                      _songCredit(song.title, work.creditLine, work.url),
               ],
               if (sampleCredits.isNotEmpty) ...[
                 _sectionHeader(context, l10n.libraryCreditsSamples),

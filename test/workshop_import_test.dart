@@ -7,8 +7,10 @@ import 'dart:typed_data';
 
 import 'package:comet_beat/core/notation/multi_part_export.dart'
     show multiPartToMidi;
+import 'package:comet_beat/features/library/library_import.dart'
+    show bytesToMusicXml;
 import 'package:comet_beat/features/workshop/model/score_document.dart';
-import 'package:comet_beat/features/workshop/screens/composition_workshop_screen.dart';
+import 'package:comet_beat/features/workshop/model/score_import.dart';
 import 'package:crisp_notation/crisp_notation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -19,6 +21,27 @@ void main() {
     final xml = scoreToMusicXml(Score.simple(notes: 'c4:q d4 e4 f4'));
     final score = importScore('tune.musicxml', _bytes(xml));
     expect(score.measures, isNotEmpty);
+  });
+
+  test('both parts retain their pickups in plain and compressed MusicXML', () {
+    final doc = ScoreDocument()..setPickup(NoteDuration.eighth);
+    doc.insertNote(const Pitch(Step.c), NoteDuration.eighth);
+    doc.insertNote(const Pitch(Step.c), NoteDuration.whole);
+    final score = doc.buildScore();
+    final xml = multiPartToMusicXml(MultiPartScore([score, score]));
+    for (final (name, bytes) in [
+      ('duet.musicxml', _bytes(xml)),
+      ('duet.mxl', writeMusicXmlToMxl(xml)),
+    ]) {
+      final first = importScore(name, bytes);
+      expect(first.measures.first.actualDuration, Fraction(1, 8));
+      final parts = importMultiPart(name, bytes).parts;
+      expect(parts, hasLength(2));
+      for (final part in parts) {
+        expect(part.measures.first.actualDuration, Fraction(1, 8));
+        expect(part.measures.last.actualDuration, isNull);
+      }
+    }
   });
 
   test('reads ABC by its extension', () {
@@ -89,7 +112,33 @@ void main() {
     expect(mps.parts.length, 2, reason: 'one part per MIDI track');
   });
 
-  test('importMultiPart falls back through importScore for unknown types', () {
+  test('Workshop and library imports keep both instruments', () {
+    final duet = MultiPartScore([
+      Score.simple(notes: 'c4:q d4 e4 f4'),
+      Score.simple(notes: 'g3:q e3 c3 g2'),
+    ]);
+    final mscx = multiPartToMscx(duet);
+    for (final (format, bytes) in [
+      ('mscx', _bytes(mscx)),
+      ('mscz', writeMsczFromMscx(mscx)),
+      ('gp', writeGpFromGpif(multiPartToGpif(duet))),
+    ]) {
+      final opened = importMultiPart('duet.$format', bytes);
+      final stored = multiPartScoreFromMusicXml(bytesToMusicXml(format, bytes));
+      for (final score in [opened, stored]) {
+        expect(score.parts, hasLength(2), reason: format);
+        for (final part in score.parts) {
+          expect(
+            part.measures.first.elements.whereType<NoteElement>(),
+            isNotEmpty,
+            reason: format,
+          );
+        }
+      }
+    }
+  });
+
+  test('importMultiPart rejects unknown types', () {
     expect(
       () => importMultiPart('mystery.foo', Uint8List(0)),
       throwsA(isA<FormatException>()),

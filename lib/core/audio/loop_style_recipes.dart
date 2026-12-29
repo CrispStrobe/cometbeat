@@ -54,7 +54,7 @@ enum StyleGenre { popRock, groove, world, classic }
 /// The card's feel tag.
 enum StyleFeel { straight, driving, swung, shuffle, laidBack, gentle }
 
-/// One drum template: per voice a 16-step (2-bar) row. `x` = always hit,
+/// One drum template: per voice a two-bar row. `x` = always hit,
 /// `g` = always, quiet (ghost), `o` = optional (included by chance, at a
 /// slightly lower velocity), `.` = never. Generated rows are always a subset.
 class DrumTemplate {
@@ -67,6 +67,7 @@ class StyleRecipe {
   const StyleRecipe({
     required this.id,
     required this.genre,
+    this.meter = LoopMeter.fourFour,
     required this.feel,
     required this.tempos,
     this.swing = 0,
@@ -90,6 +91,7 @@ class StyleRecipe {
 
   final String id;
   final StyleGenre genre;
+  final LoopMeter meter;
   final StyleFeel feel;
 
   /// Candidate tempos (each a [kValidLoopTempos] entry).
@@ -119,7 +121,7 @@ class StyleRecipe {
   /// Chance a comping variant uses the first inversion (`012` → `123`).
   final double invertChance;
 
-  /// One-bar melody rhythms, 8 chars: `n` onset, `-` hold, `.` rest.
+  /// One-bar melody rhythms, one character per eighth: `n` onset, `-` hold, `.` rest.
   final List<String> melodyRhythms;
   final Instrument melodyInstrument;
 
@@ -232,8 +234,8 @@ class SeededRng {
 
 /// Parses chord-relative tokens: `TONES:STEPS` separated by spaces. TONES is
 /// one digit per chord tone (0 root, 1 third, 2 fifth, 3 octave root) or `.`
-/// for a rest. Steps must sum to one bar (8).
-ChordBar parseChordBar(String shape) {
+/// for a rest. Steps must sum to one bar.
+ChordBar parseChordBar(String shape, {LoopMeter meter = LoopMeter.fourFour}) {
   final cells = <({List<int>? tones, int steps})>[];
   var total = 0;
   for (final tok in shape.trim().split(RegExp(r'\s+'))) {
@@ -245,8 +247,10 @@ ChordBar parseChordBar(String shape) {
     cells.add((tones: tones, steps: steps));
     total += steps;
   }
-  if (total != LoopTiming.stepsPerBar) {
-    throw ArgumentError('bar "$shape" fills $total steps, not 8');
+  if (total != meter.stepsPerBar) {
+    throw ArgumentError(
+      'bar "$shape" fills $total steps, expected ${meter.stepsPerBar}',
+    );
   }
   return ChordBar(cells);
 }
@@ -310,9 +314,10 @@ List<LoopTrack> generateRecipeTracks(
       for (final id in kRecipeTrackIds)
         () {
           final pin = pins[id];
-          final r =
-              pin == null ? recipe : (styleRecipeById(pin.recipeId) ?? recipe);
-          final s = pin?.seed ?? deriveTrackSeed(recipe.id, seed, id);
+          final pinned = styleRecipeById(pin?.recipeId);
+          final usePin = pinned != null && pinned.meter == recipe.meter;
+          final r = usePin ? pinned : recipe;
+          final s = usePin ? pin!.seed : deriveTrackSeed(recipe.id, seed, id);
           return generateRecipeTrack(r, id, s);
         }(),
     ];
@@ -361,7 +366,10 @@ LoopTrack generateRecipeTrack(StyleRecipe recipe, String id, int trackSeed) {
         Instrument.musicBox,
         _sparkleBase,
         _sparkleFold,
-        [for (var v = 0; v < 3; v++) _pickBar(recipe.sparkleBars, v, rng)],
+        [
+          for (var v = 0; v < 3; v++)
+            _pickBar(recipe.sparkleBars, v, rng, recipe.meter),
+        ],
       );
   }
 }
@@ -396,9 +404,9 @@ LoopTrack _follower(
 
 /// Variant v takes a distinct entry from [pool] when it can (rotated from a
 /// seeded start), so A/B/C differ.
-ChordBar _pickBar(List<String> pool, int v, SeededRng rng) {
+ChordBar _pickBar(List<String> pool, int v, SeededRng rng, LoopMeter meter) {
   final start = rng.nextInt(pool.length);
-  return parseChordBar(pool[(start + v) % pool.length]);
+  return parseChordBar(pool[(start + v) % pool.length], meter: meter);
 }
 
 DrumRowsPattern _drumVariant(StyleRecipe r, int v, SeededRng rng) {
@@ -437,7 +445,7 @@ DrumRowsPattern _drumVariant(StyleRecipe r, int v, SeededRng rng) {
 }
 
 ChordBar _bassBar(StyleRecipe r, int v, SeededRng rng) {
-  final bar = _pickBar(r.bassBars, v, rng);
+  final bar = _pickBar(r.bassBars, v, rng, r.meter);
   // Off-beat colour: an off-beat root may jump to the octave (or back) —
   // never on a strong beat nor the bar's first note, so the root lock holds.
   final onsets = chordBarOnsets(bar);
@@ -450,7 +458,7 @@ ChordBar _bassBar(StyleRecipe r, int v, SeededRng rng) {
         if (t != null &&
             i != firstNote &&
             t.length == 1 &&
-            onsets[i].isOdd &&
+            onsets[i] % r.meter.stepsPerPulse != 0 &&
             (t[0] == 0 || t[0] == 3) &&
             rng.chance(0.3)) {
           return (tones: [t[0] == 0 ? 3 : 0], steps: c.steps);
@@ -461,7 +469,7 @@ ChordBar _bassBar(StyleRecipe r, int v, SeededRng rng) {
 }
 
 ChordBar _chordBar(StyleRecipe r, int v, SeededRng rng) {
-  final bar = _pickBar(r.chordBars, v, rng);
+  final bar = _pickBar(r.chordBars, v, rng, r.meter);
   if (!rng.chance(r.invertChance)) return bar;
   // First inversion: 0 1 2 → 1 2 3 (root moved up an octave), same chord.
   return ChordBar([
@@ -505,7 +513,7 @@ ChordBar _melodyBar(StyleRecipe r, int v, SeededRng rng) {
       cells.add((tones: [idx], steps: 1));
       // An off-beat may lean to a pentatonic neighbour; a beat never does.
       steps.add(
-        s.isOdd && rng.chance(r.neighbourChance)
+        s % r.meter.stepsPerPulse != 0 && rng.chance(r.neighbourChance)
             ? (rng.chance(0.5) ? 1 : -1)
             : 0,
       );
@@ -906,6 +914,62 @@ const List<StyleRecipe> kStyleRecipes = [
     melodyRhythms: ['n-n-n-n-', 'n-n-n---', 'nnn-n-n-', 'n-n-nnn-'],
     sparkleBars: ['.:8', '.:6 2:2', '.:4 3:1 .:3'],
     gains: {'drums': 0.42, 'melody': 0.44},
+  ),
+  // Three quarter-note pulses. The low downbeat leaves the other two
+  // pulses for short chords.
+  StyleRecipe(
+    id: 'waltz',
+    meter: LoopMeter.threeFour,
+    genre: StyleGenre.classic,
+    feel: StyleFeel.gentle,
+    tempos: [100, 120],
+    kits: ['clean', 'lofi'],
+    progressions: ['ballad', 'doowop'],
+    drums: [
+      DrumTemplate({
+        Drum.kick: 'x.....x.....',
+        Drum.snare: '..g.x...g.x.',
+        Drum.hat: 'x.x.x.x.x.xo',
+      }),
+      DrumTemplate({
+        Drum.kick: 'x....ox.....',
+        Drum.hat: '..x.x...x.x.',
+        Drum.snare: '....g.....x.',
+      }),
+    ],
+    bassBars: ['0:4 2:2', '0:6', '0:2 .:2 2:2'],
+    chordBars: ['.:2 012:2 012:2', '.:2 12:1 .:1 12:2', '0:2 12:2 12:2'],
+    melodyRhythms: ['n---n-', 'n-n-n-', '.nn-n-'],
+    melodyInstrument: Instrument.flute,
+    sparkleBars: ['.:4 2:2', '.:2 3:1 .:3', '.:6'],
+  ),
+  // Two dotted quarters. Keep both pulses straight and accent the
+  // second one with the snare.
+  StyleRecipe(
+    id: 'jig',
+    meter: LoopMeter.sixEight,
+    genre: StyleGenre.world,
+    feel: StyleFeel.driving,
+    tempos: [120, 150],
+    kits: ['clean', 'punchy'],
+    progressions: ['anthem', 'axis'],
+    drums: [
+      DrumTemplate({
+        Drum.kick: 'x....ox.....',
+        Drum.snare: '...x.....x..',
+        Drum.hat: 'xggxggxggxgg',
+      }),
+      DrumTemplate({
+        Drum.kick: 'x.ox..x.....',
+        Drum.snare: '...x.....x.o',
+        Drum.hat: 'x.gx.gx.gx.g',
+      }),
+    ],
+    bassBars: ['0:3 2:3', '0:3 3:2 2:1', '0:2 2:1 0:3'],
+    chordBars: ['012:3 12:3', '0:1 .:2 12:2 .:1', '02:3 12:2 .:1'],
+    melodyRhythms: ['n-nnnn', 'nnnn--', 'n-nn-n'],
+    melodyInstrument: Instrument.flute,
+    sparkleBars: ['.:3 2:3', '.:5 3:1', '3:1 .:5'],
   ),
 ];
 

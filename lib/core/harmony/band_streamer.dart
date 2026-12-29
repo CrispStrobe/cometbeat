@@ -12,6 +12,7 @@ import 'dart:isolate';
 
 import 'package:comet_beat/core/audio/synth.dart' show Instrument, kSampleRate;
 import 'package:comet_beat/core/harmony/band_playback.dart';
+import 'package:comet_beat/core/harmony/band_voice.dart';
 import 'package:comet_beat/core/harmony/chart.dart';
 import 'package:comet_beat/core/harmony/chart_render_cache.dart';
 import 'package:comet_beat/core/harmony/form_realizer.dart';
@@ -29,8 +30,10 @@ Future<BandStems> renderWindowInIsolate(
   PreparedBand band,
   int index, {
   WindowPart part = WindowPart.all,
-}) =>
-    Isolate.run(() => renderWindowStems(band, index, part: part));
+}) {
+  final job = band.forWindow(index);
+  return Isolate.run(() => renderWindowStems(job, index, part: part));
+}
 
 /// Plans and prepares [chart]'s band on a background isolate — the part of
 /// Play that has to finish before the first window can render. Null when
@@ -42,6 +45,8 @@ Future<PreparedBand?> prepareBandInIsolate(
   int sampleRate = kSampleRate,
   Instrument compInstrument = Instrument.piano,
   Instrument bassInstrument = Instrument.piano,
+  BandVoice? compVoice,
+  BandVoice? bassVoice,
   int barsPerWindow = 4,
   BandClick click = BandClick.off,
   bool clickCountIn = false,
@@ -64,6 +69,8 @@ Future<PreparedBand?> prepareBandInIsolate(
               sampleRate: sampleRate,
               compInstrument: compInstrument,
               bassInstrument: bassInstrument,
+              compVoice: compVoice,
+              bassVoice: bassVoice,
             );
     });
 

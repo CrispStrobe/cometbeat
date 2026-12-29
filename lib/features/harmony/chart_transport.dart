@@ -66,20 +66,69 @@ class ChartTransport {
   int? _loopTimes;
   int _loopPasses = 0;
   int? _pendingJump;
+  bool _returnToLoop = false;
+  bool _closed = false;
 
-  /// Everything queued so far, oldest first.
+  /// Retained bars, oldest first. Streaming drops played bars as it goes.
   List<QueuedBar> get queue => List.unmodifiable(_queue);
 
   BarLoop? get loop => _loop;
+
+  /// Keep the last bar even at underrun. Its end time and index anchor the
+  /// next enqueue, and the final bar determines when playback is finished.
+  void discardPlayed() {
+    var count = 0;
+    while (count + 1 < _queue.length &&
+        _queue[count].endMs <= transport.positionMs) {
+      count++;
+    }
+    if (count > 0) _queue.removeRange(0, count);
+  }
+
+  /// The player has signalled end-of-stream. Further jumps or loops would
+  /// leave the clock waiting for audio that can no longer be appended.
+  void closeQueue() {
+    _closed = true;
+    clearLoop();
+    _pendingJump = null;
+  }
+
+  bool get canLoopSection => !_closed && current?.span?.bar.sourceBar != null;
+
+  /// Include written repeats, excluding other choruses and generated bars.
+  BarLoop? get currentSection {
+    final bar = current?.span?.bar;
+    final source = bar?.sourceBar;
+    if (_closed || bar == null || source == null) return null;
+    bool matches(BandBarSpan span) =>
+        span.bar.chorusIndex == bar.chorusIndex &&
+        span.bar.sourceBar?.section == source.section;
+    final first = _bars.indexWhere(matches);
+    if (first < 0) return null;
+    return (first: first, last: _bars.lastIndexWhere(matches));
+  }
+
+  /// Repeat the section selected when the menu opened. The current pass
+  /// counts towards setLoop's total, but it isn't an additional repeat.
+  void repeatSection(BarLoop section, {int? repeats}) {
+    if (_closed || section.last >= _bars.length) return;
+    setLoop(
+      section.first,
+      section.last,
+      times: repeats == null ? null : repeats + 1,
+    );
+    // The next section may already be buffered. Let those bars play, then
+    // wrap at the next available bar line instead of missing the loop.
+    _returnToLoop = _queue.isNotEmpty && _queue.last.bar > section.last;
+  }
 
   /// Starts a run over [bars] (the plan's realised bars) from the top.
   void start(List<BandBarSpan> bars) {
     _bars = bars;
     _generation++;
     _queue.clear();
-    _loop = null;
-    _loopTimes = null;
-    _loopPasses = 0;
+    _closed = false;
+    clearLoop();
     _pendingJump = null;
     transport
       ..setLoopEnabled(false)
@@ -100,10 +149,11 @@ class ChartTransport {
   /// Loops bars [first]..[last]. [times] passes through it before playing on,
   /// or null to loop until [clearLoop].
   void setLoop(int first, int last, {int? times}) {
-    if (_bars.isEmpty) return;
+    if (_closed || _bars.isEmpty) return;
     final a = first.clamp(0, _bars.length - 1);
     final b = last.clamp(0, _bars.length - 1);
     _loop = (first: a < b ? a : b, last: a < b ? b : a);
+    _returnToLoop = false;
     _loopTimes = times;
     _loopPasses = 0;
   }
@@ -111,22 +161,26 @@ class ChartTransport {
   void clearLoop() {
     _loop = null;
     _loopTimes = null;
+    _loopPasses = 0;
+    _returnToLoop = false;
   }
 
   /// Plays [bar] next — on the next bar line.
   void jumpTo(int bar) {
-    if (_bars.isEmpty) return;
+    if (_closed || _bars.isEmpty) return;
+    _returnToLoop = false;
     _pendingJump = bar.clamp(0, _bars.length - 1);
   }
 
   /// The bar that would be queued next, or null at the end.
   int? peekNext() {
+    if (_closed) return null;
     final jump = _pendingJump;
     if (jump != null) return jump;
     final last = _queue.isEmpty ? null : _queue.last.bar;
     if (last == null) return _bars.isEmpty ? null : 0;
     final loop = _loop;
-    if (loop != null && last == loop.last) {
+    if (loop != null && (_returnToLoop || last == loop.last)) {
       final times = _loopTimes;
       if (times == null || _loopPasses + 1 < times) return loop.first;
     }
@@ -137,12 +191,16 @@ class ChartTransport {
   /// Queues the next bar and returns it, or null at the end.
   QueuedBar? enqueueNext() {
     final next = peekNext();
-    if (next == null) return null;
+    if (next == null) {
+      clearLoop();
+      return null;
+    }
     final last = _queue.isEmpty ? null : _queue.last;
     final loop = _loop;
     if (_pendingJump != null) {
       _pendingJump = null;
-    } else if (loop != null && last != null && last.bar == loop.last) {
+    } else if (loop != null && (_returnToLoop || last?.bar == loop.last)) {
+      _returnToLoop = false;
       if (next == loop.first) {
         _loopPasses++;
       } else {
@@ -189,7 +247,6 @@ class ChartTransport {
   void stop() {
     transport.stop();
     _queue.clear();
-    clearLoop();
-    _pendingJump = null;
+    closeQueue();
   }
 }

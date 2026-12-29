@@ -32,6 +32,7 @@ import 'package:comet_beat/core/audio/tracker_engine.dart'
     show TrackerInstrument;
 import 'package:comet_beat/core/interop/app_mode.dart';
 import 'package:comet_beat/core/interop/drag_payload.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 
 /// One thing on the clipboard.
 class TrayItem {
@@ -41,6 +42,7 @@ class TrayItem {
     required this.label,
     required this.addedAtMs,
     this.document,
+    this.credits,
     this.instrument,
     this.libraryName,
   });
@@ -60,6 +62,7 @@ class TrayItem {
 
   /// The document itself, for the symbolic kinds. Null for an instrument item.
   final Object? document;
+  final ScoreCredits? credits;
 
   /// An INSTRUMENT rather than a document — a voice to play a track with.
   ///
@@ -91,7 +94,12 @@ class TrayItem {
   /// would make an instrument land as a silent, empty clip.
   MusicDragPayload? get payload => isInstrument || document == null
       ? null
-      : MusicDragPayload(kind: kind, document: document!, label: label);
+      : MusicDragPayload(
+          kind: kind,
+          document: document!,
+          label: label,
+          credits: credits,
+        );
 }
 
 /// The clipboard. One instance, provided app-wide.
@@ -123,6 +131,7 @@ class TrayService {
     required AppMode kind,
     required String label,
     required Object document,
+    ScoreCredits? credits,
     String? libraryName,
     int? nowMs,
   }) =>
@@ -132,6 +141,7 @@ class TrayService {
           kind: kind,
           label: label,
           document: document,
+          credits: credits,
           libraryName: libraryName,
           addedAtMs: nowMs ?? DateTime.now().millisecondsSinceEpoch,
         ),

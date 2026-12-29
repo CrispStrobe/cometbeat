@@ -7,9 +7,8 @@
 // songs and saved projects — is stored under a per-profile key; what belongs to
 // the DEVICE (language, sound, instruments, the tray) is not.
 //
-// The first profile keeps the original, un-prefixed keys. That is the whole
-// migration: an install from before profiles existed simply IS the default
-// profile, and nothing has to be copied at upgrade.
+// The first profile keeps the original unprefixed keys. LearnerData migrates
+// each record from preferences on first read without changing its owner.
 
 /// The id of the profile that owns the legacy, un-prefixed keys.
 const kDefaultLearnerId = 'default';

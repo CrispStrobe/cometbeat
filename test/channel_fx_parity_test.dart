@@ -139,6 +139,34 @@ void main() {
       }
     });
 
+    test('output gain survives normalization, bypass and mixer changes', () {
+      final engine = engineWithNote();
+      const cut = FxSpec(type: FxType.gain, params: {'gainDb': -6});
+      final crunch = fxForChannelPreset(TrackerChannelEffect.crunch)!;
+      engine.setChannelFxChain(0, [crunch]);
+      final before = engine.renderLoopFloat();
+      final stereo = engine.renderLoopPcmStereo();
+      engine.setChannelFxChain(0, [
+        crunch,
+        cut,
+        cut,
+        defaultFx(FxType.delay).copyWith(enabled: false),
+      ]);
+      final after = engine.renderLoopFloat();
+      final scale = math.pow(10, -12 / 20);
+      var error = 0.0;
+      for (var i = 0; i < before.length; i++) {
+        error = math.max(error, (after[i] - before[i] * scale).abs());
+      }
+      expect(error, lessThan(1e-10));
+      expect(
+        engine.renderLoopPcmStereo().reduce(math.max),
+        lessThan(stereo.reduce(math.max)),
+      );
+      engine.setChannelFxChain(0, [crunch, cut.copyWith(enabled: false)]);
+      expect(engine.renderLoopFloat(), orderedEquals(before));
+    });
+
     test('the chain can say things the presets cannot', () {
       // A lowpass is not one of the seven presets at all.
       final engine = engineWithNote()

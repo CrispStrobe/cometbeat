@@ -119,9 +119,8 @@ must be learned three times.
 
 > **STATUS, audited against the code 2026-07-28** (`origin/main` @ `3a018344`).
 > The Loop D1–D4 arc and the Audio swiss-army arc closed **12 of the 39** tasks
-> since this was written and narrowed three more. **Markers re-checked against
-> HISTORY 2026-10-14:** only WS-W7 is still fully open; the 🔶 cards have a
-> shipped first slice and their remainder in PLAN.md. ✅ = shipped
+> since this was written and narrowed three more. The markers below include
+> subsequent changes recorded in [HISTORY.md](HISTORY.md). ✅ = shipped
 > and verified by symbol · 🔶 = narrowed, still open · ⬜ = open. The
 > canonical, per-task detail is the ladder in [PLAN.md](../PLAN.md); this file is
 > kept in step with it but is the *reasoning*, not the board.
@@ -142,30 +141,60 @@ ladders in §4–§6 get materially cheaper afterwards.
   serialization thinking is done. Acceptance: a project with one track of every
   kind round-trips; opening it in any mode shows that mode's tracks editable and
   the others read-only-but-audible.
-- 🔶 **WS-W2 — `TransportService`: one clock.** *(Partly shipped — see PLAN.md.)* Position, tempo map, loop range,
-  play/stop/record, count-in, metronome — a single `ChangeNotifier` every
-  surface listens to. Today three clocks exist and none can follow another.
-  Acceptance: pressing play in the Tracker moves the Loop Studio playhead.
-- 🔶 **WS-W3 — one transport bar widget.** *(Partly shipped — see PLAN.md.)* `shared/widgets/transport_bar.dart`,
-  driven by WS-W2, hosted identically by all three surfaces. Kills three
-  divergent implementations. Pure UI once WS-W2 lands.
+- 🔶 **WS-W2 — shared transport.** The foreground editor owns playback.
+  Opening another editor pauses the first one. Returning restores its cursor
+  and tempo without automatically restarting audio. The shared controls use
+  [EditorTransport](../lib/features/games/composition/editor_transport.dart)
+  to reach Audio Editor, Advanced Tracker and Loop Studio.
+  - Shared Play counts in before starting audio. The playhead holds its
+    position and a tempo change preserves the number of beats left. A 6/8
+    bar spans three quarter notes and has two count-in clicks. Local Play
+    starts immediately. Live recording keeps its editor-specific count-in.
+  - During playback each editor reports its absolute position. A shared
+    seek moves the playback clock and audio together. Pause holds the
+    cursor. Stop returns to the enabled loop start or zero. An enabled
+    shared range takes precedence over the Audio Editor's marked range.
+    A late frame carries excess time into the next pass.
+  - Tempo edits preserve elapsed milliseconds. Audio Editor accepts a tempo
+    map. Tracker and Loop Studio use their native integer BPM grids. Their
+    playback metronomes remain local.
+- 🔶 **WS-W3 — shared controls.** Audio Editor and the mixer console host
+  [TransportBar](../lib/shared/widgets/transport_bar.dart). Advanced Tracker
+  and Loop Studio also have their own playback controls.
 - ✅ **WS-W4 — one undo history.** *(Shipped — see HISTORY.)* Each service has its own stack
   (`daw_service.dart:2553 _Snapshot`, `LoopStack`, tracker `_clipboard`
   history). One `UndoService` with per-track scoping; the surfaces push
   labelled entries. Acceptance: an edit in Loop Studio is undoable from the
   Audio Editor's history list, and the label says what it was.
-- 🔶 **WS-W5 — the mixer console.** *(Partly shipped — see PLAN.md.)* One screen: a strip per project track (any
-  kind) with level · pan · mute · solo · inserts (the shared `FxRack`) · sends ·
-  meter. `daw_screen.dart` already has `_busMixerMatrix`, `_levelMeter` and the
-  bus editor — this is a generalization of shipped code, not new DSP.
-- 🔶 **WS-W6 — the browser.** *(Partly shipped — see PLAN.md.)* One left-side panel: projects · templates ·
-  instruments (the shared Sound Library) · samples · FX presets (chain strings)
-  · the licensed asset catalog. Drag from it onto any surface. This is where
-  the 157-tile registry and the asset catalog finally meet the authoring modes.
-- 🔶 **WS-W7 — session ⇄ arrangement.** *(Recording shipped 2026-10-15 — see HISTORY; a live, two-way view is the remainder.)* Loop Studio's scenes are already a real
-  session grid (`GrooveScene(enabled, variants)`), and the Audio Editor is
-  already a linear arrangement. Make them two views of the *same* project:
-  launch scenes live, record the launches into the arrangement.
+- ✅ **WS-W5 — project mixer and linked playback.** Play in Audio Editor,
+  Loop Studio, Advanced Tracker, Score or Tab to hear a linked track through
+  the [project mixer](../lib/core/project/project_render.dart). The editor
+  supplies its current performance, including unsaved edits and the selected
+  playback range. Project inserts precede level and pan. The track feeds its
+  post-fader sends in isolation, so a shared effect can sound different when
+  several tracks feed it during a full mix. Mute and solo leave the clock running.
+  The Audio Editor’s local meters show the signal entering the project strip.
+  Project strips do not yet have dedicated meters.
+
+  [Monitoring](../lib/core/project/project_monitor.dart) uses the console’s
+  mono input and stereo pan law. Loop Studio smooths the seam after mixing.
+  Score and Tab use the editor’s instrument and timing. A standalone project
+  render still skips Tab without an editor performance. Independent copies,
+  instrument auditions and editor file exports keep their own audio paths.
+- ✅ **WS-W6 — the browser.** Home’s **Your music** browser combines
+  projects, templates, instruments, samples, saved chains and the licensed
+  sound catalog. On wide screens, Advanced Tracker and the Audio Editor
+  provide a dock for dragging saved sounds or chains onto compatible targets.
+  Phones use the [shared picker](SOUND_LIBRARY_UI_CONTRACT.md). The
+  [Audio Editor](../test/daw_browser_drop_test.dart) and
+  [Tracker](../test/tracker_browser_drop_test.dart) tests cover drops,
+  undo, redo and phone access.
+- ✅ **WS-W7 — session ⇄ arrangement.** Record live passes to the Audio
+  Editor. In Loop Studio, open **Share & export → Arrangement loops** to
+  play any groove clip from the current timeline. Select **Replace with
+  current loop** and confirm to write a variation back to that clip. The
+  arrangement keeps its trims and mix. Each view has its own undo controls
+  in the [shared history](HISTORY.md).
 
 **Migration is additive, not a rewrite.** Every mode keeps its own screen and
 its own document. `Project` wraps them; a mode opened without a project behaves
@@ -198,9 +227,9 @@ and connective, not musical.
   a newcomer opening a tracker module.
 
 ### T-parity
-- ✅ **WS-T5 — per-channel FX rack.** `FxSpec` is mode-neutral; the tracker exposes
-  only per-cell hex commands. Surface the shared rack on a channel's output
-  (`AUDIO_EDITOR_SUITE.md` C7).
+- ✅ **WS-T5 — per-channel FX rack.** Tracker applies each channel’s rack
+  during pattern playback and tick replay. The [export checks](../test/tracker_replay_inserts_test.dart)
+  cover stereo panning, per-note instruments, tempo changes and pattern breaks.
 - ✅ **WS-T6 — pattern-level time signature / groove templates** *(Shipped — see HISTORY.)* beyond global
   speed/tempo.
 - ✅ **WS-T7 — record from the transport.** *(Shipped — see HISTORY.)* Live-record notes into a pattern from
@@ -216,8 +245,11 @@ model (auto-memory `cometbeat-audience-scratch-model`) the ceiling is the point.
 ### L-UX
 - ✅ **WS-L1 — a keyboard at all.** *(Shipped — see HISTORY.)* Zero shortcuts today. Space = play, arrows =
   navigate cells, digits = velocity, Cmd/Ctrl+D = duplicate. Inherits from WS-T3.
-- 🔶 **WS-L2 — zoom and a real timeline ruler.** *(Partly shipped — see PLAN.md.)* No zoom exists. A 4-bar loop and a
-  32-bar arrangement cannot both be legible at one scale.
+- ✅ **WS-L2 — section navigation and zoom.** The proportional strip in
+  Loop Studio shows repeats and play order. [Opening a section](LOOP_METER.md#opening-a-section-in-the-audio-editor)
+  selects the lane and marks the matching range on the Audio Editor’s zoomable
+  ruler. Keeping time edits there avoids maintaining two zoom controls and
+  two independent positions for the same song.
 - ✅ **WS-L3 — show the session grid.** Tracks × scenes as a matrix. *The data
   already exists* (each scene stores a per-track variant); it is rendered as a
   row of buttons. Pure UI, no model risk, exposes shipped power. **Cheapest
@@ -293,15 +325,24 @@ The conversion matrix is built and honest. What is missing is *liveness* and
   drag a loop track into the Tab editor; drag an instrument from the browser
   onto any track. One `DragTarget` protocol carrying `(kind, document)`, with
   the loss report shown on drop when the kinds differ.
-- ✅ **WS-X3 — the FX rack in every mode** *(shipped 2026-07-29; see HISTORY)* (`AUDIO_EDITOR_SUITE.md` C7). The model
-  is already mode-neutral; Tracker/Loop/Tab/Score simply do not expose it. The
-  chain string is the interchange format, so a chain travels with the track.
-- ✅ **WS-X4 — lane-level send** (C6). You can send a clip somewhere; not a lane.
-- 🔶 **WS-X5 — hardware and virtual controllers.** *(Partly shipped — see PLAN.md.)* No MIDI input exists
-  (`MidiDevice`: 0 hits). A MIDI-in seam feeding *any* surface's record path —
-  tracker pattern, loop track, score, timeline — plus a shared on-screen
-  keyboard/pad widget for platforms without one. Prerequisite for WS-T7 and for
-  real-time play (D-RT).
+- ✅ **WS-X3 — the FX rack in every mode** (C7). Saved chains travel between
+  Tracker channels, the Loop Studio master, Tab tracks, Score parts and Audio
+  Editor lanes. See the [transfer test](../test/fx_preset_transfer_test.dart).
+- ✅ **WS-X4 — lane-level send** (C6). The Audio Editor can send a lane to
+  a parallel bus or [open a stereo copy in Advanced Tracker](AUDIO_EDITOR_SUITE.md#c6-in-detail--a-lane-as-a-stereo-sample).
+  The track menu explains the timing and mix changes before rendering.
+- 🔶 **WS-X5 — hardware and virtual controllers.** Advanced Tracker's MIDI
+  input picker lists sources exposed by the host. Select one to enter notes
+  at the cursor or record into the playing pattern. The selected port can
+  reconnect by ID after unplugging. Covering or leaving Tracker releases
+  held controller notes. The on-screen pads use the same record path.
+  Score shares the picker and enters note-ons through its on-screen piano
+  path, using the active part, duration and chord settings. Its MIDI input
+  is suspended during playback and selection. Loop Studio's pitched pattern
+  editor lets the player choose an entry step. A note-on replaces that step's
+  onset with a one-step note and advances within the pattern. Native targets
+  use Flutter MIDI Command. The browser requests Web MIDI without SysEx.
+  See [PLAN.md](../PLAN.md) for verification and remaining editor routing.
 - ✅ **WS-X6 — one export sheet.** *(Shipped — see HISTORY.)* Every mode exports differently. One sheet:
   stems · master · symbolic (MusicXML/MIDI/module) · project archive · share
   token, with the codec matrix already in `AUDIO_CODEC_MATRIX.md`.

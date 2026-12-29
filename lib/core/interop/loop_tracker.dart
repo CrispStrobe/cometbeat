@@ -20,7 +20,7 @@
 // walk, and the only real work is the GRID RATIO.
 //
 // The grid ratio is the lossy part and it is worth being precise about: a loop
-// step is always an eighth ([LoopTiming.stepsPerBar] = 8 per 4/4 bar), while a
+// step is always an eighth (eight per whole note), while a
 // tracker row is 1/[TrackerTiming.stepsPerBeat] of a beat. At stepsPerBeat 2
 // they are the same grid and the trip is exact. At 4 or 8 the tracker is FINER,
 // so going to the loop halves or quarters the resolution — a 16th note has
@@ -32,8 +32,7 @@
 //
 // Pure Dart, no Flutter.
 
-import 'package:comet_beat/core/audio/loop_engine.dart'
-    show LoopTiming, PatternCell;
+import 'package:comet_beat/core/audio/loop_engine.dart' show PatternCell;
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 import 'package:comet_beat/core/interop/symbolic_annotation.dart';
 
@@ -68,7 +67,11 @@ TrackerToLoopCellsResult loopCellsFromTrackerChannel(
   final report = ConversionReport();
   final annotations = SymbolicAnnotations()
     ..docMeta[AnnotationKeys.sourceMode] = 'tracker'
-    ..docMeta['stepsPerBeat'] = timing.stepsPerBeat;
+    ..docMeta['stepsPerBeat'] = timing.stepsPerBeat
+    ..docMeta[AnnotationKeys.timeSignature] = [
+      timing.meter.numerator,
+      timing.meter.denominator,
+    ];
 
   // rows -> loop steps. >1 means the tracker is finer and we lose resolution.
   final ratio = timing.stepsPerBeat / kLoopStepsPerBeatGrid;
@@ -123,7 +126,7 @@ TrackerToLoopCellsResult loopCellsFromTrackerChannel(
   }
 
   final total = cells.fold<int>(0, (sum, c) => sum + c.steps);
-  if (total % LoopTiming.stepsPerBar != 0) {
+  if (total % timing.meter.stepsPerBar != 0) {
     report.addApproximated(
       'the pattern does not fill whole bars — the loop will not be a clean '
       'length',

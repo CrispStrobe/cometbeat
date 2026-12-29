@@ -13,6 +13,9 @@ enum DeliveryKind {
   /// Handed to the OS share sheet — AirDrop, Files, Messages, … (mobile).
   shared,
 
+  /// Opened the system document menu, which owns the remaining interaction.
+  presented,
+
   /// The user dismissed the save dialog — nothing was written.
   cancelled,
 }

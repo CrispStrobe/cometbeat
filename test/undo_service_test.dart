@@ -233,6 +233,29 @@ void main() {
       expect(loop.value, 7, reason: 'the closed surface edit was not run');
     });
 
+    test('disposing a surface removes edits before notifying survivors',
+        () async {
+      final undo = UndoService();
+      final loop = _Surface('loop', undo);
+      loop.edit(1, label: 'one');
+      loop.edit(2, label: 'two');
+      undo.undo();
+      var calls = 0;
+      undo.addListener(() => calls++);
+      undo.clearScope('loop', duringDispose: true);
+      expect(undo.canUndo, isFalse);
+      expect(undo.canRedo, isFalse);
+      expect(calls, 0);
+      await Future<void>.value();
+      expect(calls, 1);
+
+      loop.edit(3, label: 'three');
+      undo.clearScope('loop', duringDispose: true);
+      undo.dispose();
+      await Future<void>.value();
+      expect(calls, 2);
+    });
+
     test('clear forgets both directions', () {
       final undo = UndoService();
       final s = _Surface('a', undo);

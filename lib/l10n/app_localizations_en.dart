@@ -84,7 +84,36 @@ class AppLocalizationsEn extends AppLocalizations {
   String get workshopInstrumentBlank => 'Blank part';
 
   @override
-  String get workshopPartFingerings => 'Cello fingerings';
+  String get workshopEditFingerings => 'Edit fingerings';
+
+  @override
+  String get workshopReviewFingerings => 'Review fingerings';
+
+  @override
+  String get workshopCurrentFingering => 'Current';
+
+  @override
+  String get workshopFingeringHint =>
+      'Check the notes to change. Notes with existing fingerings start unchecked.';
+
+  @override
+  String get workshopStringNumbers => 'String numbers';
+
+  @override
+  String get workshopApplyFingerings => 'Apply';
+
+  @override
+  String get workshopClearFingerings => 'Clear';
+
+  @override
+  String get workshopNoFingerings => 'No suitable notes in this voice.';
+
+  @override
+  String get workshopFingeringsStale =>
+      'The score changed. Review the fingerings again.';
+
+  @override
+  String get workshopPartFingerings => 'Fingering suggestions';
 
   @override
   String get workshopFingeringsFirst => 'Add — first position';
@@ -455,6 +484,31 @@ class AppLocalizationsEn extends AppLocalizations {
   String get workshopMoveRight => 'Move right';
 
   @override
+  String get workshopTransferSelection => 'Move selection to part';
+
+  @override
+  String get workshopTransferApply => 'Move';
+
+  @override
+  String get workshopTransferContiguous =>
+      'Select consecutive notes or rests in one voice.';
+
+  @override
+  String get workshopTransferTransposition =>
+      'Choose a part with the same transposition.';
+
+  @override
+  String get workshopTransferFull => 'The destination voice is full.';
+
+  @override
+  String get workshopTransferLinked =>
+      'This move would break a tie, tuplet, slur or hairpin.';
+
+  @override
+  String get workshopTransferStructure =>
+      'This selection contains a clef, meter, tempo, key or barline change.';
+
+  @override
   String get workshopExtendLeft => 'Extend selection left';
 
   @override
@@ -564,6 +618,112 @@ class AppLocalizationsEn extends AppLocalizations {
   String get workshopBarNumbers => 'Bar numbers';
 
   @override
+  String get workshopBrowseScore => 'Browse score';
+
+  @override
+  String get workshopBrowsePart => 'Part';
+
+  @override
+  String workshopSpokenNoteValue(String base) {
+    String _temp0 = intl.Intl.selectLogic(
+      base,
+      {
+        'maxima': 'maxima note',
+        'long': 'longa note',
+        'breve': 'double whole note',
+        'whole': 'whole note',
+        'half': 'half note',
+        'quarter': 'quarter note',
+        'eighth': 'eighth note',
+        'sixteenth': 'sixteenth note',
+        'thirtySecond': 'thirty-second note',
+        'sixtyFourth': 'sixty-fourth note',
+        'oneHundredTwentyEighth': 'one hundred twenty-eighth note',
+        'twoHundredFiftySixth': 'two hundred fifty-sixth note',
+        'fiveHundredTwelfth': 'five hundred twelfth note',
+        'oneThousandTwentyFourth': 'one thousand twenty-fourth note',
+        'other': 'note',
+      },
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String workshopSpokenRestValue(String base) {
+    String _temp0 = intl.Intl.selectLogic(
+      base,
+      {
+        'maxima': 'maxima rest',
+        'long': 'longa rest',
+        'breve': 'double whole rest',
+        'whole': 'whole rest',
+        'half': 'half rest',
+        'quarter': 'quarter rest',
+        'eighth': 'eighth rest',
+        'sixteenth': 'sixteenth rest',
+        'thirtySecond': 'thirty-second rest',
+        'sixtyFourth': 'sixty-fourth rest',
+        'oneHundredTwentyEighth': 'one hundred twenty-eighth rest',
+        'twoHundredFiftySixth': 'two hundred fifty-sixth rest',
+        'fiveHundredTwelfth': 'five hundred twelfth rest',
+        'oneThousandTwentyFourth': 'one thousand twenty-fourth rest',
+        'other': 'rest',
+      },
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String workshopSpokenDots(int dots, String value) {
+    String _temp0 = intl.Intl.pluralLogic(
+      dots,
+      locale: localeName,
+      other: 'double-dotted $value',
+      one: 'dotted $value',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String workshopSpokenPitch(String step, String accidental, int octave) {
+    String _temp0 = intl.Intl.selectLogic(
+      accidental,
+      {
+        'doubleFlat': ' double flat',
+        'flat': ' flat',
+        'sharp': ' sharp',
+        'doubleSharp': ' double sharp',
+        'halfFlat': ' half flat',
+        'halfSharp': ' half sharp',
+        'sesquiFlat': ' sesquiflat',
+        'sesquiSharp': ' sesquisharp',
+        'other': '',
+      },
+    );
+    return '$step$_temp0 $octave';
+  }
+
+  @override
+  String workshopSpokenNote(String pitches, String duration) {
+    return '$pitches $duration';
+  }
+
+  @override
+  String workshopSpokenChord(String pitches, String duration) {
+    return '$pitches chord, $duration';
+  }
+
+  @override
+  String workshopBrowseBar(int number) {
+    return 'Bar $number';
+  }
+
+  @override
+  String workshopBrowseVoice(int number) {
+    return 'Voice $number';
+  }
+
+  @override
   String get workshopNoteNames => 'Note names';
 
   @override
@@ -620,6 +780,30 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get workshopPasteTokensHint =>
       'ABC (X:1 K:G GABc|d2B2|), note names (c4:q d4 e4:h), LilyPond or scanner tokens';
+
+  @override
+  String get workshopVoiceLimit =>
+      'Voices 3 and 4 stay in their original bars. You can edit voices 1 and 2. Project updates must preserve timing and read-only voices. Save a copy for rhythm changes.';
+
+  @override
+  String get workshopProjectTracks => 'Project tracks';
+
+  @override
+  String workshopProjectUpdate(String name) {
+    return 'Update “$name”';
+  }
+
+  @override
+  String get workshopProjectUpdated => 'Project track updated';
+
+  @override
+  String get workshopProjectBlocked =>
+      'The project track is unchanged. Check the timing and markings, or add a separate track to keep your edits.';
+
+  @override
+  String workshopRhythmChanged(String part, int bar) {
+    return 'In $part, the rhythm differs from the original starting at bar $bar. Check how voices 3 and 4 line up before exporting.';
+  }
 
   @override
   String get workshopPasteTokensLoad => 'Load';
@@ -821,6 +1005,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get voicePreview => 'Tap to hear · long-press to choose';
+
+  @override
+  String voiceChoose(String name) {
+    return 'Choose $name';
+  }
+
+  @override
+  String get voiceUnavailable =>
+      'Could not load this voice. Check that its samples are still installed.';
 
   @override
   String get voicePluck => 'Pluck';
@@ -1478,6 +1671,56 @@ class AppLocalizationsEn extends AppLocalizations {
   String get loopArrangementSend => 'Send arrangement to the Audio Editor';
 
   @override
+  String get loopArrangementLoops => 'Arrangement loops';
+
+  @override
+  String get loopArrangementHint =>
+      'Tap a loop to play its source in Loop Studio. Trims and mix effects stay in the Audio Editor.';
+
+  @override
+  String get loopArrangementEmpty =>
+      'Send a loop or a recorded arrangement to the Audio Editor to see its loops here.';
+
+  @override
+  String get loopArrangementReplace => 'Replace with current loop';
+
+  @override
+  String get loopArrangementConfirm =>
+      'Replace this clip’s music with your current loop? Its start time and mix settings will stay the same.';
+
+  @override
+  String get loopArrangementChanged => 'This clip changed. Select it again.';
+
+  @override
+  String get loopArrangementUndo => 'Undo Audio Editor edit';
+
+  @override
+  String get loopArrangementRedo => 'Redo Audio Editor edit';
+
+  @override
+  String get loopSectionHint =>
+      'Tap a section to open it in the Audio Editor. Hold and drag to reorder.';
+
+  @override
+  String loopSectionOpen(String section) {
+    return 'Open section $section in the Audio Editor';
+  }
+
+  @override
+  String get loopSectionAddTitle => 'Add the song as a new track?';
+
+  @override
+  String get loopSectionAddBody =>
+      'No track matches this section order, timing and mix. Add the entire song as loop clips and mark the selected section? Existing tracks will stay unchanged.';
+
+  @override
+  String get loopSectionAdd => 'Add track and open';
+
+  @override
+  String get loopSectionAudio =>
+      'Loop clips can’t carry audio layers. Export the arrangement as audio to keep those layers.';
+
+  @override
   String get loopArrangementTrack => 'Loop Studio arrangement';
 
   @override
@@ -1793,6 +2036,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String get loopStyleNameMarch => 'March';
 
   @override
+  String get loopStyleNameWaltz => 'Waltz';
+
+  @override
+  String get loopStyleNameJig => 'Jig';
+
+  @override
+  String loopStyleNewMeter(String meter) {
+    return 'Start a new groove in $meter?';
+  }
+
+  @override
+  String get loopStyleReplaceGrid =>
+      'This starts a new band and clears the sections. Undo brings back your previous groove and sections.';
+
+  @override
+  String get loopStyleStart => 'Start groove';
+
+  @override
   String get loopStyleNameKinderlied => 'Children\'s song';
 
   @override
@@ -1841,6 +2102,16 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get loopMixerSave => 'Save';
+
+  @override
+  String loopMixerAssignMeter(String meter) {
+    return 'This pattern has no time signature. It will play in $meter.';
+  }
+
+  @override
+  String loopMixerTrimSteps(int steps) {
+    return 'Only the first two bars fit. The ending will be trimmed by $steps steps.';
+  }
 
   @override
   String loopMixerSlotSaved(String name) {
@@ -1941,6 +2212,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get loopEditorClear => 'Clear part';
+
+  @override
+  String loopEditorMidiStep(String position) {
+    return 'MIDI step $position';
+  }
 
   @override
   String get loopEditorReset => 'Reset to preset';
@@ -2138,7 +2414,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get projectTemplateSlowBand => 'Whole band, slower';
 
   @override
+  String get projectCatalog => 'Catalog';
+
+  @override
   String get projectBrowserTitle => 'Your music';
+
+  @override
+  String get trayPutClip => 'Copy source music to clipboard';
 
   @override
   String get trayPutSample => 'Put sample on clipboard';
@@ -2692,6 +2974,26 @@ class AppLocalizationsEn extends AppLocalizations {
   String get dawAddTrack => 'Add track';
 
   @override
+  String get dawLaneToTracker => 'Open lane in Advanced Tracker…';
+
+  @override
+  String get dawLaneCopyTitle => 'Open a copy of this lane?';
+
+  @override
+  String get dawLaneCopyLosses =>
+      'Tracker will play one stereo sample from time zero. Gaps, trims and automation are baked in. Sends and master effects are rendered with this lane alone, without the mix limiter. Levels may change.\n\nClips, notes, routing and tempo changes won’t be editable. The grid uses the rounded starting tempo and may add silence at the end. The original lane stays here.';
+
+  @override
+  String get dawLaneOpenCopy => 'Open copy';
+
+  @override
+  String get dawLaneNewScore => 'New score clip…';
+
+  @override
+  String get dawLaneCopyFailed =>
+      'Couldn’t render this lane. Check for silence or shorten the lane.';
+
+  @override
   String get dawTrackTitle => 'Track';
 
   @override
@@ -3054,7 +3356,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get helpSongBookBody =>
-      '• Songs you save are listed here.\n• Open loads a song into an editor.\n• The ⋮ menu renames, duplicates or deletes.\n• Import adds a file; licences are shown before use.';
+      '• Tap a song to play it.\n• Choose Edit a copy beside a built-in piece or in a saved song’s ⋮ menu. Save creates a new entry.\n• Use the school icon to find teaching scores by title or melody.\n• Share MusicXML or MXL files to keep credits with the parts.';
 
   @override
   String get helpLibraryTitle => 'Library';
@@ -3089,7 +3391,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get helpTunerBody =>
-      '• Play a note; the needle shows how far off it is.\n• Set the reference pitch (A4) for the ensemble.\n• Pick an instrument preset for the string names.\n• Green means in tune.';
+      '• Set A4 and choose how many cents count as in tune.\n• Pick a string, then tap Play tone to hear it. Without a selected string you hear A4.\n• Listening pauses during the tone and resumes afterward.\n• The graph shows the last five seconds. The percentage counts detected pitches only.';
 
   @override
   String get helpSampleTitle => 'Sample Extractor';
@@ -4442,6 +4744,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get trackerMenuOpenLibrary => 'Open and Library';
 
   @override
+  String get trackerMenuEdit => 'Edit';
+
+  @override
+  String get trackerMenuPlayback => 'Playback';
+
+  @override
+  String get trackerMenuView => 'View';
+
+  @override
   String get trackerMenuSaveExport => 'Save and Export';
 
   @override
@@ -5022,15 +5333,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get trackerTutTransport =>
-      'The transport row plays and pauses, stops, and steps back/forward. \'Length\' sets how many rows a pattern has (no more 2–3 bars!), and \'Tempo\' sets the speed.';
+      'Use the top row to play, pause, stop or record notes. Swipe across the middle of the row to find Tempo and Length. Length sets the number of rows in a pattern.';
 
   @override
   String get trackerTutArrange =>
-      'Build several patterns, then chain them into a song: add each one to the order list and press \'Play song\'.';
+      'Open Pattern to create sections and add them to the song in order. Try A, B, A, then tap Play song.';
 
   @override
   String get trackerTutTracks =>
-      'Add as many tracks as you like, give each its own instrument, and mute (M) or solo (S) them while you work. You can even import a real .mod/.xm/.s3m/.it module and edit it.';
+      'Give each track an instrument. Tap M to mute it or S to hear it alone. On a phone, open More actions (⋮) and choose Edit to add a track or Open and Library to import a module.';
 
   @override
   String get myMelodyPrompt =>
@@ -5142,6 +5453,17 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get importScanFailed =>
       'Couldn\'t read the sheet music. Try a clearer, straight-on photo.';
+
+  @override
+  String get songEditCopy => 'Edit a copy';
+
+  @override
+  String songCopyTitle(String title) {
+    return 'Copy of $title';
+  }
+
+  @override
+  String get songTeachingCatalog => 'Browse teaching scores';
 
   @override
   String get songEdit => 'Edit in Workshop';
@@ -7003,6 +7325,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'That file is not a CometBeat progress backup';
 
   @override
+  String get learnerStorageFailed =>
+      'Could not access learner data. Check your storage and try again.';
+
+  @override
   String get learnerBackupSaved => 'Backup saved';
 
   @override
@@ -7512,6 +7838,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get soundfontLoad => 'Load SoundFont';
+
+  @override
+  String get soundfontWebHint =>
+      'General MIDI downloads need the installed app. On the web, choose a local .sf2 or .sf3 file.';
 
   @override
   String get soundfontOpenHint =>
@@ -8579,6 +8909,28 @@ class AppLocalizationsEn extends AppLocalizations {
   String get micStop => 'Stop';
 
   @override
+  String get micInput => 'Microphone';
+
+  @override
+  String get micInputHint =>
+      'Used by the tuner and Play Along until you close the app.';
+
+  @override
+  String get micInputDefaultOnly => 'Only the system default is available.';
+
+  @override
+  String get micInputListFailed =>
+      'Could not list microphones. Try again or use the system default.';
+
+  @override
+  String get micInputUnavailable =>
+      'The selected microphone is unavailable. Reconnect it or choose another input.';
+
+  @override
+  String get micInterrupted =>
+      'Microphone disconnected or interrupted. Check the input and start again.';
+
+  @override
   String get micPermissionDenied =>
       'Microphone permission denied. Enable it in system settings.';
 
@@ -8597,6 +8949,31 @@ class AppLocalizationsEn extends AppLocalizations {
   String tunerCents(String cents) {
     return '$cents cents';
   }
+
+  @override
+  String get tunerHistory => 'Pitch history · 5 s';
+
+  @override
+  String get tunerInTuneShare => 'In tune';
+
+  @override
+  String get tunerTone => 'Play tone';
+
+  @override
+  String get tunerOpenStrings => 'Open strings (remove capo)';
+
+  @override
+  String get tunerOutOfRange =>
+      'Disabled strings are outside the tuner\'s detection range.';
+
+  @override
+  String get tunerPlaybackFailed => 'Could not play the reference tone.';
+
+  @override
+  String get tunerTolerance => 'Tuning tolerance';
+
+  @override
+  String get tunerMandolin => 'Mandolin';
 
   @override
   String get tunerReference => 'Reference pitch';
@@ -8626,6 +9003,35 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get tunerStringInTune => 'In tune!';
+
+  @override
+  String get takeReport => 'Pitch report';
+
+  @override
+  String get takeCsv => 'Export CSV';
+
+  @override
+  String get takeUnmeasured => 'No target pitch detected';
+
+  @override
+  String get takeAbsolute => 'Mean error';
+
+  @override
+  String get takeMeasured => 'Measured';
+
+  @override
+  String get takeCurrent => 'This take';
+
+  @override
+  String get takePrevious => 'Previous';
+
+  @override
+  String get takeLegend =>
+      '+ means sharp and − means flat. Mean error ignores direction. Measured shows how often the pitch was close enough to identify the target.';
+
+  @override
+  String get takeRepeatHint =>
+      'Repeat at the same tempo and difficulty to compare notes.';
 
   @override
   String get playAlongScore => 'Score';
@@ -10542,6 +10948,26 @@ class AppLocalizationsEn extends AppLocalizations {
   String get trackerPads => 'Pads';
 
   @override
+  String get trackerMidiInput => 'MIDI input';
+
+  @override
+  String get trackerMidiUnavailable =>
+      'MIDI access is unavailable. Check your device or browser permissions.';
+
+  @override
+  String get trackerMidiEmpty => 'Connect a MIDI controller, then refresh.';
+
+  @override
+  String get trackerMidiWaiting =>
+      'Waiting for the selected controller to reconnect.';
+
+  @override
+  String get trackerMidiDisconnect => 'Disconnect';
+
+  @override
+  String get trackerMidiRefresh => 'Refresh';
+
+  @override
   String get trackerPadsHint =>
       'Play notes with your fingers. While live record is on they land at the playhead — a chord spreads across the next channels.';
 
@@ -10573,31 +10999,45 @@ class AppLocalizationsEn extends AppLocalizations {
   String get trackerDropAnyway => 'Drop anyway';
 
   @override
-  String get fxPresetsTitle => 'Gespeicherte Effekte';
+  String get fxPresetCopied => 'Effect chain copied';
+
+  @override
+  String get fxPresetInvalid => 'This chain could not be read.';
+
+  @override
+  String get browserChannelHint =>
+      'Drag a voice or chain to a channel header to replace its instrument or effects.';
+
+  @override
+  String get browserLaneHint =>
+      'Drag a chain to a track to replace its effects.';
+
+  @override
+  String get fxPresetsTitle => 'Saved effects';
 
   @override
   String get fxPresetsHint =>
-      'Von dir gespeicherte Ketten — von überall. Tippe eine an, um sie hier zu verwenden.';
+      'Tap a saved chain to replace the effects in this rack.';
 
   @override
   String get fxPresetsEmpty =>
-      'Noch nichts gespeichert. Baue eine Kette und sichere sie hier.';
+      'No saved chains yet. Save a chain from an effects rack to see it here.';
 
   @override
-  String get fxPresetSaveCurrent => 'Diese Kette sichern';
+  String get fxPresetSaveCurrent => 'Save this chain';
 
   @override
-  String get fxPresetSaveTitle => 'Name für diese Kette';
+  String get fxPresetSaveTitle => 'Name this chain';
 
   @override
-  String get fxPresetNameHint => 'z. B. Warme Begleitung';
+  String get fxPresetNameHint => 'Warm backing';
 
   @override
-  String get fxPresetSave => 'Sichern';
+  String get fxPresetSave => 'Save';
 
   @override
   String get fxPresetAutomationDropped =>
-      'Automation lässt sich nicht in einem Preset sichern — die Effekte bleiben, die bewegten Regler nicht.';
+      'Presets keep effect settings but omit automation.';
 
   @override
   String get trayPutSong => 'Put song on clipboard';
@@ -10723,6 +11163,23 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chartLoopSection => 'Loop this section';
+
+  @override
+  String get chartLoopStop => 'Stop repeating';
+
+  @override
+  String get chartLoopForever => 'Repeat until stopped';
+
+  @override
+  String chartLoopRepeats(int n) {
+    String _temp0 = intl.Intl.pluralLogic(
+      n,
+      locale: localeName,
+      other: 'times',
+      one: 'time',
+    );
+    return 'Repeat $n more $_temp0';
+  }
 
   @override
   String get chartCountIn => 'Count-in bars';

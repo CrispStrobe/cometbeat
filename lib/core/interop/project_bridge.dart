@@ -18,7 +18,10 @@
 //
 // Pure Dart, no Flutter — the "Open in…" menu (C4) sits on top.
 
-import 'package:comet_beat/core/audio/loop_engine.dart' show PatternCell;
+import 'package:comet_beat/core/audio/beat_to_tracker.dart'
+    show drumSongFromClip;
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show GrooveSpec, LoopEngine, LoopMeter, PatternCell;
 import 'package:comet_beat/core/audio/synth.dart' show Instrument;
 import 'package:comet_beat/core/audio/tracker_engine.dart'
     show AdditiveInstrument, TrackerChannel, TrackerTiming;
@@ -30,6 +33,10 @@ import 'package:comet_beat/core/interop/loop_tracker.dart';
 import 'package:comet_beat/core/interop/symbolic_annotation.dart';
 import 'package:comet_beat/core/interop/tab_tracker.dart';
 import 'package:comet_beat/core/interop/tracker_song_flatten.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
+import 'package:comet_beat/features/games/composition/groove_notation.dart'
+    show grooveParts;
+import 'package:comet_beat/features/games/composition/groove_to_tracker.dart';
 import 'package:comet_beat/features/games/composition/multipart_to_tracker.dart';
 import 'package:comet_beat/features/games/composition/tab_document.dart';
 import 'package:crisp_notation/crisp_notation.dart';
@@ -47,6 +54,7 @@ class ConversionResult {
     required this.report,
     SymbolicAnnotations? annotations,
     this.unsupportedReason,
+    this.credits = const ScoreCredits.empty(),
   }) : annotations = annotations ?? SymbolicAnnotations();
 
   /// The converted document, or null when [isUnsupported].
@@ -54,10 +62,18 @@ class ConversionResult {
   /// Its runtime type follows the TARGET mode: [TrackerSong], [TabDocument],
   /// [MultiPartScore], or `List<PatternCell>`.
   final Object? document;
+  final ScoreCredits credits;
 
   /// What the target model could not hold. Carry it along and hand it back to
   /// the reverse conversion for a round trip.
   final SymbolicAnnotations annotations;
+
+  /// A list of pattern cells has no signature of its own.
+  LoopMeter? get loopMeter => meterFromTimeSignature(
+        timeSignatureFromAnnotation(
+          annotations.docMeta[AnnotationKeys.timeSignature],
+        ),
+      );
 
   /// What was lost or approximated, in the user's terms.
   final ConversionReport report;
@@ -71,6 +87,21 @@ class ConversionResult {
 
 /// Routes a document from one mode to another.
 abstract final class ProjectBridge {
+  static ScoreCredits documentCredits(Object document) => switch (document) {
+        final TabDocument tab => tab.credits,
+        final TrackerSong song => song.scoreCredits,
+        final GrooveSpec spec => spec.credits,
+        _ => const ScoreCredits.empty(),
+      };
+
+  /// Both single-track bridges read the first staff of a score.
+  static ScoreCredits melodyCredits(Object document, ScoreCredits credits) {
+    if (document is MultiPartScore && document.parts.isNotEmpty) {
+      return ScoreCredits.shared(credits.forPart(0, document.parts.length));
+    }
+    return ScoreCredits.shared(credits.all);
+  }
+
   /// Whether a route exists from [from] to [to].
   ///
   /// [AppMode.audio] is deliberately one-way. Everything can BOUNCE into Audio
@@ -104,12 +135,18 @@ abstract final class ProjectBridge {
     required AppMode from,
     required AppMode to,
     required Object document,
+    ScoreCredits? credits,
     SymbolicAnnotations? annotations,
     Tuning? tuning,
     int capo = 0,
   }) {
+    final sources = credits ?? documentCredits(document);
     if (from == to) {
-      return ConversionResult(document: document, report: ConversionReport());
+      return ConversionResult(
+        document: document,
+        report: ConversionReport(),
+        credits: sources,
+      );
     }
     if (to == AppMode.audio) {
       return ConversionResult(
@@ -145,9 +182,22 @@ abstract final class ProjectBridge {
     // case the matrix test found — `MultiPartScore` requires at least one part,
     // so a song with no notes asserted instead of converting.
     try {
-      return _carryForward(
+      final result = _carryForward(
         annotations,
         _route(from, to, document, annotations, strings, capo),
+      );
+      final output = result.document;
+      if (output == null || sources.all.isEmpty) return result;
+      final carried = to == AppMode.tab || to == AppMode.loop
+          ? melodyCredits(document, sources)
+          : ScoreCredits.shared(sources.all);
+      if (output is TabDocument) output.credits = carried;
+      if (output is TrackerSong) output.scoreCredits = carried;
+      return ConversionResult(
+        document: output,
+        report: result.report,
+        annotations: result.annotations,
+        credits: carried,
       );
     } on Object catch (error) {
       return ConversionResult(
@@ -168,6 +218,53 @@ abstract final class ProjectBridge {
     Tuning strings,
     int capo,
   ) {
+    // The clipboard holds a whole groove. Keep its native timing and voices
+    // for Tracker, and use the same engraving as Loop Studio for notation.
+    if (from == AppMode.loop && document is GrooveSpec) {
+      final engine = LoopEngine()..applySpec(document);
+      final report = ConversionReport();
+      if (to == AppMode.tracker) {
+        final song = trackerSongFromGroove(engine);
+        if (song != null) {
+          if (engine.enabled.any((id) => engine.drumRowsFor(id) != null)) {
+            report.addLost('drum tracks are omitted from the pitched pattern');
+          }
+          report.addLost('the editable loop settings become a fixed pattern');
+          return ConversionResult(document: song, report: report);
+        }
+        for (final id in engine.enabled) {
+          final drums = engine.drumRowsFor(id);
+          if (drums == null) continue;
+          return ConversionResult(
+            document: drumSongFromClip(drums, engine.timing),
+            report: report..addLost('only the first drum grid is copied'),
+          );
+        }
+      } else {
+        final parts = grooveParts(engine, nameOf: (id) => id);
+        if (parts != null) {
+          final result = to == AppMode.score
+              ? ConversionResult(document: parts.score, report: report)
+              : _route(
+                  AppMode.score,
+                  to,
+                  parts.score,
+                  annotations,
+                  strings,
+                  capo,
+                );
+          result.report
+              .addLost('only pitched notes are engraved, without the loop mix');
+          return result;
+        }
+      }
+      return ConversionResult(
+        document: null,
+        report: report,
+        unsupportedReason:
+            'No playable part in this groove for ${appModeLabel(to)}.',
+      );
+    }
     return switch ((from, to)) {
       // ── Tab ───────────────────────────────────────────────────────────────
       (AppMode.tab, AppMode.tracker) => _fromTab(
@@ -224,6 +321,14 @@ abstract final class ProjectBridge {
               annotations: annotations,
               fallbackTuning: strings,
             );
+            if (out.doc.columns.isEmpty && out.report.lost.isNotEmpty) {
+              return ConversionResult(
+                document: null,
+                report: out.report,
+                unsupportedReason:
+                    'There are no pitched notes to place on the tab.',
+              );
+            }
             return ConversionResult(document: out.doc, report: out.report);
           },
         ),
@@ -337,6 +442,7 @@ abstract final class ProjectBridge {
             final loop = loopCellsFromTabDocument(doc, capo: capo);
             return ConversionResult(
               document: loop.cells,
+              annotations: loop.annotations,
               report: loop.report
                 ..addApproximated(
                   'notes snapped to the eighth-note loop grid',
@@ -374,6 +480,12 @@ abstract final class ProjectBridge {
             final timing = TrackerTiming(
               rows: rows,
               stepsPerBeat: kLoopStepsPerBeatGrid,
+              meter: meterFromTimeSignature(
+                    timeSignatureFromAnnotation(
+                      annotations?.docMeta[AnnotationKeys.timeSignature],
+                    ),
+                  ) ??
+                  LoopMeter.fourFour,
             );
             final channels = trackerChannelsFromLoopCells(
               cells,

@@ -21,6 +21,16 @@ LoopEngine _engine() {
 }
 
 void main() {
+  test('metered edit grids count pulses within six eighths', () {
+    expect(barBeatOf(3, meter: LoopMeter.sixEight), '1.2');
+    expect(barBeatOf(3, meter: LoopMeter.threeFour), '1.2+');
+    expect(barBeatOf(6, meter: LoopMeter.sixEight), '2.1');
+    expect(barBeatOf(11, meter: LoopMeter.sixEight), '2.2++');
+    final engine = LoopEngine()
+      ..applySpec(const GrooveSpec(meter: LoopMeter.threeFour));
+    expect(seedCellsFor(engine, 'bass').cells.single.steps, 12);
+  });
+
   group('seedCellsFor — the blank-grid bug', () {
     test('a stem in progression mode seeds a full bar-pair, not nothing', () {
       final e = _engine()..progression = kProgressions.first;

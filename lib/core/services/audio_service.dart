@@ -4,13 +4,12 @@
 // audioplayers. Playback failures are swallowed: audio is juice, never a
 // requirement — tests and platforms without audio must not break.
 
-import 'dart:convert';
-
 import 'package:audioplayers/audioplayers.dart';
 import 'package:comet_beat/core/audio/synth.dart';
 import 'package:comet_beat/core/audio/tracker_engine.dart'
     show TrackerInstrument;
 import 'package:comet_beat/core/audio/voice_render.dart';
+import 'package:comet_beat/core/services/wav_source.dart';
 import 'package:comet_beat/shared/music_io/audio_export.dart'
     show pcmFloatToWav;
 import 'package:flutter/foundation.dart';
@@ -115,14 +114,7 @@ class AudioService {
   Future<void> startPlayer(Uint8List wav) async {
     final player = _player ??= AudioPlayer();
     await player.stop();
-    if (kIsWeb) {
-      // BytesSource is not supported by the web implementation; a data
-      // URI plays fine in the browser's audio element.
-      await player
-          .play(UrlSource('data:audio/wav;base64,${base64Encode(wav)}'));
-    } else {
-      await player.play(BytesSource(wav, mimeType: 'audio/wav'));
-    }
+    await player.play(WavSource(wav));
   }
 
   /// [playbackRemaining] once a clip that is still starting has started (or
@@ -202,12 +194,14 @@ class AudioService {
   /// **empty pitch list renders as a rest** (silence), so a full score timeline
   /// — notes, chords and rests, each at its own tempo-scaled duration — plays as
   /// one gap-accurate WAV. Backs the Workshop's score playback.
-  Future<void> playTimedChords(List<(List<int>, int)> events) => _play(
-        _wav([
-          for (final (midis, ms) in events)
-            if (ms > 0) (freqs: midis.map(midiToFrequency).toList(), ms: ms),
-        ]),
-      );
+  Future<void> playTimedChords(List<(List<int>, int)> events) =>
+      _play(timedChordsWav(events));
+
+  /// Render the same performance for an editor monitoring a project strip.
+  Uint8List timedChordsWav(List<(List<int>, int)> events) => _wav([
+        for (final (midis, ms) in events)
+          if (ms > 0) (freqs: midis.map(midiToFrequency).toList(), ms: ms),
+      ]);
 
   /// Plays several parts **at once** (multi-part score playback). Each part is a
   /// timed-chord list like [playTimedChords]; every part starts together at t=0
@@ -248,7 +242,6 @@ class AudioService {
   /// silent. Split out from [playMixedTimedChords] so the mix — that a per-track
   /// gain scales its stem and a pan steers it — is unit-testable without touching
   /// the audio plugin.
-  @visibleForTesting
   Uint8List? mixedWavBytes(
     List<List<(List<int>, int)>> parts, {
     List<double>? gains,

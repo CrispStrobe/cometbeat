@@ -373,6 +373,38 @@ void main() {
       expect(s.licenseObligations().requiresShareAlike, isTrue);
     });
 
+    test('Workshop returns replace credits and undo restores the old ones', () {
+      const by = LicensedWork(title: 'A', license: 'CC BY 4.0');
+      const sa = LicensedWork(title: 'B', license: 'CC BY-SA 4.0');
+      final daw = DawService();
+      final source = ScoreSource(_oneNoteScore());
+      daw.addClip(source, provenance: by);
+      daw.replaceScoreClipSource(
+        source,
+        _oneNoteScore(),
+        credits: ScoreCredits.shared(const [sa]),
+      );
+      expect(daw.licenseObligations().works, [sa]);
+      daw.undo();
+      expect(daw.licenseObligations().works, [by]);
+    });
+
+    test('a combined score keeps every credit in the DAW project', () {
+      const by = LicensedWork(title: 'A', license: 'CC BY 4.0');
+      const sa = LicensedWork(title: 'B', license: 'CC BY-SA 4.0');
+      final daw = DawService();
+      daw.addClip(
+        clipWith().source,
+        credits: ScoreCredits.shared(const [by, sa, by]),
+      );
+      expect(daw.licenseObligations().requiresShareAlike, isTrue);
+      final loaded = projectFromJson(projectToJson(daw.timeline));
+      final clip = loaded.tracks.first.clips.single.copyWith(gain: 0.75);
+      expect(clip.credits, [by, sa]);
+      expect(clip.provenance, by);
+      expect(obligationsFor(clip.credits).requiresShareAlike, isTrue);
+    });
+
     test('provenance survives a project save/load round-trip', () {
       // An obligation that disappears on reload is worse than none — it looks
       // discharged.

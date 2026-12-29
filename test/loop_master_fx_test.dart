@@ -89,7 +89,9 @@ void main() {
     expect(find.byType(FxRack), findsOneWidget);
   });
 
-  testWidgets('adding an effect from the sheet reaches the engine', (t) async {
+  testWidgets(
+      'adding a gain stage and dragging its slider are separate undo steps',
+      (t) async {
     final s = await _open(t);
     await t.tap(find.byIcon(Icons.more_vert).last);
     await _settle(t);
@@ -106,5 +108,27 @@ void main() {
 
     expect(s.masterFxChain, hasLength(1));
     expect(s.masterFxChain.single.type, FxType.gain);
+    final original = s.masterFxChain.single.params['gainDb'];
+    final slider = find
+        .descendant(
+          of: find.byType(FxRack),
+          matching: find.byType(Slider),
+        )
+        .first;
+    final drag = await t.startGesture(t.getCenter(slider));
+    for (var i = 0; i < 4; i++) {
+      await drag.moveBy(const Offset(18, 0));
+      await t.pump();
+    }
+    await drag.up();
+    await _settle(t);
+    final changed = s.masterFxChain.single.params['gainDb'];
+    expect(changed, isNot(original));
+    Navigator.pop(t.element(find.byType(FxRack)));
+    await _settle(t);
+    s.undo();
+    expect(s.masterFxChain.single.params['gainDb'], original);
+    s.redo();
+    expect(s.masterFxChain.single.params['gainDb'], changed);
   });
 }

@@ -290,6 +290,10 @@ void main() {
     expect(game.hasBeatTrack, isTrue);
     expect(game.enabledTracks, contains(LoopEngine.beatTrackId));
 
+    final decoded = decodeGrooveToken(game.grooveToken)!;
+    expect(decoded.beatRows![Drum.kick], hasLength(16));
+    expect(decoded.beatRows![Drum.kick]!.skip(8), everyElement(isFalse));
+
     // Share it back out — round-trips through the bridge from the mixer.
     BeatBridge.instance.clear();
     game.shareBeat();
@@ -298,6 +302,45 @@ void main() {
     expect(shared!.source, 'loopmixer');
     expect(shared.rows[Drum.kick]!.take(5), [true, false, false, false, true]);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('beat import preserves a 6/8 ghost and refuses a different grid',
+      (tester) async {
+    const spec = GrooveSpec(meter: LoopMeter.sixEight);
+    await pumpGame(tester, const LoopMixerScreen(initialSpec: spec));
+    final game = _game(tester);
+    void publish(LoopMeter meter, int width) {
+      BeatBridge.instance.publish(
+        SharedBeat(
+          rows: {Drum.kick: List.filled(width, false)..[width - 1] = true},
+          velocities: {
+            Drum.kick: List<double>.filled(width, 1)..[width - 1] = 0.4,
+          },
+          meter: meter,
+          tempoBpm: 120,
+        ),
+      );
+    }
+
+    publish(LoopMeter.sixEight, 12);
+    expect(game.canLoadSharedBeat, isTrue);
+    game.loadSharedBeat();
+    await tester.pump();
+    final token = game.grooveToken;
+    expect(decodeGrooveToken(token)!.beatVels![Drum.kick]!.last, 0.4);
+    for (final (meter, steps) in [
+      (LoopMeter.threeFour, 12),
+      (LoopMeter.sixEight, 24),
+    ]) {
+      publish(meter, steps);
+      expect(game.canLoadSharedBeat, isFalse);
+      game.loadSharedBeat();
+      expect(game.grooveToken, token);
+    }
+    game.shareBeat();
+    final beat = BeatBridge.instance.current!;
+    expect(beat.meter, LoopMeter.sixEight);
+    expect(beat.velocities![Drum.kick]!.last, 0.4);
   });
 
   testWidgets('To Multitrack sends the groove as a DAW clip', (tester) async {
@@ -1497,6 +1540,46 @@ void main() {
     expect(g.steps, lessThanOrEqualTo(4), reason: 'still bounded, gap = rest');
     expect(after.fold<int>(0, (a, c) => a + c.steps), kPatternSteps);
   });
+
+  for (final meter in [LoopMeter.threeFour, LoopMeter.sixEight]) {
+    testWidgets('${meter.signature} tune exchange rejects a different pulse',
+        (tester) async {
+      await pumpGame(
+        tester,
+        LoopMixerScreen(initialSpec: GrooveSpec(meter: meter)),
+      );
+      final game = _game(tester);
+      game.setKey(5);
+      final before = game.grooveToken;
+      final other = meter == LoopMeter.threeFour
+          ? LoopMeter.sixEight
+          : LoopMeter.threeFour;
+      for (final source in [other, meter]) {
+        MelodyBridge.instance.publish(
+          SharedMelody(
+            meter: source,
+            tempoBpm: 137,
+            cells: const [
+              PatternCell(steps: 11),
+              PatternCell(midis: [64], steps: 1, velocity: 0.4),
+            ],
+          ),
+        );
+        expect(game.canLoadSharedTune, source == meter);
+        game.loadSharedTune();
+        await tester.pump();
+        if (source != meter) expect(game.grooveToken, before);
+      }
+      MelodyBridge.instance.clear();
+      game.shareTune();
+      final tune = MelodyBridge.instance.current!;
+      expect(tune.steps, 12);
+      expect(tune.meter, meter);
+      expect(tune.cells.last.velocity, 0.4);
+      expect(tune.toCells(destinationKey: 0).last.midis, [64]);
+      expect(decodeGrooveToken(game.grooveToken)!.meter, meter);
+    });
+  }
 
   testWidgets('MelodyBridge: share a tune, then load it back', (tester) async {
     await pumpGame(tester, const LoopMixerScreen());

@@ -7,7 +7,8 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/crisp_dsp/voice_fx.dart';
-import 'package:comet_beat/core/audio/loop_engine.dart' show PatternCell;
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show LoopMeter, PatternCell;
 import 'package:comet_beat/core/audio/mod/mod.dart';
 import 'package:comet_beat/core/audio/mod/module_convert.dart'
     show parseAnyModule;
@@ -91,6 +92,23 @@ void main() {
     expect(find.text('Sound Library'), findsOneWidget);
   });
 
+  testWidgets('a shared 6/8 beat cannot replace a 4/4 grid', (tester) async {
+    await pumpGame(tester, const TrackerScreen());
+    final game = _game(tester);
+    final before = game.noteCount;
+    BeatBridge.instance.publish(
+      SharedBeat(
+        rows: {Drum.kick: List.filled(12, false)..[11] = true},
+        meter: LoopMeter.sixEight,
+        tempoBpm: 120,
+      ),
+    );
+    expect(game.canLoadSharedBeat, isFalse);
+    game.loadSharedBeat();
+    await tester.pump();
+    expect(game.noteCount, before);
+  });
+
   testWidgets('shares the drum channel out and loads a shared beat in',
       (tester) async {
     await pumpGame(tester, const TrackerScreen());
@@ -106,6 +124,9 @@ void main() {
           Drum.hat: row([0, 2, 4, 6, 8, 10, 12, 14]),
           Drum.snare: row([4, 12]),
         },
+        velocities: {
+          Drum.kick: [0.35],
+        },
         tempoBpm: 120,
       ),
     );
@@ -117,12 +138,19 @@ void main() {
     await tester.pump();
     expect(game.noteCount, greaterThan(0));
 
+    game.selectChannel(game.channelIds.indexOf('drums'));
+    await tester.pump();
+    expect(game.isSoft(2, 0), isTrue);
+    expect(game.isSoft(1, 4), isFalse);
+
     // Share the drum channel back out — round-trips through the bridge.
     BeatBridge.instance.clear();
     game.shareBeat();
     final shared = BeatBridge.instance.current;
     expect(shared, isNotNull);
     expect(shared!.source, 'tracker');
+    expect(shared.velocityAt(Drum.kick, 0), 0.35);
+    expect(shared.velocityAt(Drum.snare, 4), 1.0);
     expect(shared.isEmpty, isFalse);
   });
 

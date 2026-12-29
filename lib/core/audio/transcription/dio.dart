@@ -194,9 +194,11 @@ Float64List _filteredSignal(
   for (var i = 0; i <= fftSize ~/ 2; ++i) {
     cr[i] = specR[i] * lr[i] - specI[i] * li[i];
     ci[i] = specR[i] * li[i] + specI[i] * lr[i];
-    if (i >= 1) {
+    // A real signal has conjugate symmetry. Copying the imaginary part
+    // unchanged folds time-reversed audio into the end of each window.
+    if (i > 0 && i < fftSize ~/ 2) {
       cr[fftSize - i] = cr[i];
-      ci[fftSize - i] = ci[i];
+      ci[fftSize - i] = -ci[i];
     }
   }
   final sig = _ifftReal(cr, ci, fftSize);

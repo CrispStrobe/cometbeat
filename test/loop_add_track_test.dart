@@ -190,6 +190,44 @@ void main() {
       expect(e.trackName(id)!.length, 40);
     });
 
+    test('Unicode labels stay intact when capped, duplicated and loaded', () {
+      final e = _engine();
+      const glyph = '👩🏽‍🚀';
+      e.setTrackName('bass', glyph * 41);
+      final second = e.duplicateTrack('bass')!;
+      final third = e.duplicateTrack('bass')!;
+      final restored = _engine()
+        ..applySpec(decodeGrooveToken(encodeGrooveToken(e.spec))!);
+      expect(restored.trackName('bass'), glyph * 40);
+      expect(restored.trackName(second), glyph * 38 + ' 2');
+      expect(restored.trackName(third), glyph * 38 + ' 3');
+    });
+
+    test('a deleted captured track cannot name the next performance', () {
+      final e = _engine();
+      const cells = [
+        PatternCell(midis: [72], steps: 16),
+      ];
+      e.setUserTrack(cells);
+      e.setTrackName('voice', 'Choir');
+      e.clearUserTrack();
+      e.setTrackName('voice', 'Stale');
+      e.setUserTrack(cells);
+      expect(e.trackName('voice'), isNull);
+
+      final beat = e.drumRowsFor('drums')!;
+      e.setUserBeatTrack(beat);
+      e.setTrackName('beat', 'Claps');
+      final copy = e.duplicateTrack('beat')!;
+      e.clearUserBeatTrack();
+      final restored = _engine()
+        ..applySpec(decodeGrooveToken(encodeGrooveToken(e.spec))!);
+      expect(restored.trackName(copy), 'Claps 2');
+      expect(restored.drumRowsFor(copy)?.rows, beat.rows);
+      e.setUserBeatTrack(beat);
+      expect(e.trackName('beat'), isNull);
+    });
+
     test('removing the track takes its name with it', () {
       final e = _engine();
       final id = e.addEmptyTrack();
@@ -291,9 +329,15 @@ void main() {
       e.applySpec(
         const GrooveSpec(
           enabled: {'drums', 'tuba-2', 'bass'},
-          extraTracks: {'tuba-2': 'tuba', 'bass': 'drums'},
+          extraTracks: {
+            'tuba-2': 'tuba',
+            'bass': 'drums',
+            'voice': 'bass',
+            'beat': 'bass',
+          },
         ),
       );
+      expect(e.extraTrackRoles, isEmpty);
       expect(e.tracks.map((t) => t.id), isNot(contains('tuba-2')));
       expect(
         e.tracks.where((t) => t.id == 'bass').length,

@@ -32,6 +32,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:comet_beat/core/interop/app_mode.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/core/project/project_codec.dart';
 import 'package:comet_beat/core/tray/tray.dart';
 import 'package:comet_beat/features/sound_lab/instrument_library_store.dart';
@@ -101,6 +102,7 @@ class TrayStore {
       'kind': item.kind.name,
       'label': item.label,
       'doc': json,
+      ...?item.credits?.toJson(),
       'at': item.addedAtMs,
     };
   }
@@ -174,7 +176,14 @@ class TrayStore {
     final decoded =
         projectDocumentCodecFor(kind)?.decode(doc.cast<String, dynamic>());
     if (decoded == null) return false;
-    tray.add(kind: kind, label: label, document: decoded, nowMs: addedAtMs);
+    final credits = ScoreCredits.fromJson(row);
+    tray.add(
+      kind: kind,
+      label: label,
+      document: decoded,
+      nowMs: addedAtMs,
+      credits: credits.all.isEmpty ? null : credits,
+    );
     return true;
   }
 

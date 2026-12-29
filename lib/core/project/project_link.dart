@@ -22,6 +22,7 @@
 
 import 'package:comet_beat/core/interop/project_bridge.dart';
 import 'package:comet_beat/core/interop/symbolic_annotation.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/core/services/project_service.dart';
 
 /// A document handed to a mode, and whether edits can travel back.
@@ -31,11 +32,13 @@ class ProjectLink {
     required this.trackId,
     required this.live,
     this.report,
+    this.scoreCredits = const ScoreCredits.empty(),
     this.unsupportedReason,
   });
 
   /// What the mode should open. Null when the pair has no route.
   final Object? document;
+  final ScoreCredits scoreCredits;
 
   /// The track this came from, or null when the open produced a copy that
   /// belongs to nothing.
@@ -95,10 +98,14 @@ class ProjectLinker {
       );
     }
 
+    final credits = track.kind == AppMode.score
+        ? track.scoreCredits
+        : ProjectBridge.documentCredits(track.document!);
     if (track.kind == mode) {
       // The whole point: no converter, no report, no copy.
       return ProjectLink(
         document: track.document,
+        scoreCredits: credits,
         trackId: trackId,
         live: true,
       );
@@ -108,10 +115,12 @@ class ProjectLinker {
       from: track.kind,
       to: mode,
       document: track.document!,
+      credits: credits,
       annotations: annotations,
     );
     return ProjectLink(
       document: converted.document,
+      scoreCredits: converted.credits,
       // A conversion produces a copy; it belongs to no track, and saying so is
       // what stops a caller writing a lossily-converted document back over the
       // original.
@@ -127,9 +136,17 @@ class ProjectLinker {
   /// Returns false when [link] was not live or the track has since gone —
   /// never throws, because this is called on the way out of a screen and a
   /// throw there would lose the edit AND crash the pop.
-  bool writeBack(ProjectLink link, Object? document) {
+  bool writeBack(
+    ProjectLink link,
+    Object? document, {
+    ScoreCredits? scoreCredits,
+  }) {
     if (!link.live || link.trackId == null) return false;
-    return projects.updateDocument(link.trackId!, document);
+    return projects.updateDocument(
+      link.trackId!,
+      document,
+      scoreCredits: scoreCredits,
+    );
   }
 
   /// Puts [document] into the project as a new track and returns its id.
@@ -140,6 +157,12 @@ class ProjectLinker {
     required AppMode kind,
     required Object? document,
     String? name,
+    ScoreCredits scoreCredits = const ScoreCredits.empty(),
   }) =>
-      projects.addTrack(kind: kind, document: document, name: name);
+      projects.addTrack(
+        kind: kind,
+        document: document,
+        name: name,
+        scoreCredits: scoreCredits,
+      );
 }

@@ -190,7 +190,8 @@ class _RollPainter extends CustomPainter {
     // it reads as a different piece of music.
     final grid = Paint()..color = gridColor;
     final bar = Paint()..color = barColor;
-    for (var row = 0; row <= rows; row += meter.rowsPerBeat) {
+    for (var row = 0; row <= rows; row++) {
+      if (!meter.isBeat(row)) continue;
       // Bar first: every bar row is also a beat row, so testing the beat first
       // would draw every bar as a beat and the meter would read as 4/4.
       final isBar = meter.isBar(row);

@@ -1098,6 +1098,16 @@ class Sf2Instrument implements TrackerInstrument {
     return _zones.isEmpty ? null : _zones.first;
   }
 
+  /// Keep just the samples needed to render [keys] at one velocity. Resolve
+  /// using the full bank first so overlapping layers and fallback keys still
+  /// select the same sample. Preserve the original zone priority.
+  Sf2Instrument forKeys(Iterable<int> keys, {int velocity = 127}) {
+    final selected = {
+      for (final key in keys.toSet()) _zoneFor(key, velocity),
+    };
+    return Sf2Instrument(id, _zones.where(selected.contains).toList());
+  }
+
   @override
   Float64List renderChannel(
     List<TrackerCell> cells,

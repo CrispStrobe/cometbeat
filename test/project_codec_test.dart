@@ -156,6 +156,31 @@ void main() {
       expect(cells[1][4].instrument, 2);
     });
 
+    test('metered loop documents keep the signature alongside the notes', () {
+      const spec = GrooveSpec(
+        meter: LoopMeter.sixEight,
+        userCells: [
+          PatternCell(steps: 11),
+          PatternCell(midis: [60], steps: 1),
+        ],
+      );
+      final project = Project(
+        name: 'Compound',
+        tempo: TempoMap.constant(120),
+        tracks: [
+          ProjectTrack(
+            id: 'a',
+            name: 'Loop',
+            kind: AppMode.loop,
+            document: spec,
+          ),
+        ],
+      );
+      expect(projectToJsonString(project), contains('"meteredGroove"'));
+      final back = _roundTrip(project).track('a')!.document as GrooveSpec;
+      expect(back.cacheKey, spec.cacheKey);
+    });
+
     test('the LOOP document comes back intact', () {
       final back = _roundTrip(_everyKind()).track('loop-1')!;
       final spec = back.document as GrooveSpec;

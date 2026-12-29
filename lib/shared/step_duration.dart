@@ -15,7 +15,7 @@
 // `stepsPerBeat * 4` steps: 2 = eighth-note steps (the Loop/Tracker grid),
 // 4 = sixteenths, 8 = thirty-seconds (the Tab grid).
 
-import 'package:crisp_notation/crisp_notation.dart';
+import 'package:crisp_notation_core/crisp_notation_core.dart';
 
 /// A [NoteDuration] as whole grid steps at [stepsPerBeat] resolution, in 4/4.
 ///

@@ -13,20 +13,8 @@
 //     four notes;
 //   • a TIE means the opposite: two noteheads, ONE attack.
 //
-// Until now the preview played all of these as a single plain note, so the page
-// and the sound disagreed — and a preview that disagrees with the page is worse
-// than no preview, because it teaches the wrong thing.
-//
-// This file answers only "which attacks, when, at what pitch"; gain, instrument
-// and mixing stay in the renderer. That makes the interesting part testable
-// without rendering any audio.
-//
-// ⚠ SLUR LEGATO IS NOT MODELLED, and cannot be honestly faked here. A slur means
-// the following notes are not re-articulated — on a real instrument the bow or
-// breath simply continues. Our renderer plays a one-shot sample per note, so
-// there is no attack to suppress; overlapping the samples would produce a
-// chorus, not a legato. That needs an instrument with a separate attack and
-// sustain, not a change to this function.
+// A slur leaves the pitches and durations intact. The cello synthesizer
+// connects adjacent bowed attacks. Sample instruments retain their own attack.
 //
 // ⚠ Ornament SPEED is a performance choice, not a rule, and this picks one
 // plainly rather than pretending otherwise: ornament notes run at thirty-second
@@ -127,7 +115,11 @@ List<Attack> attacksFor(
     // is 62.5 ms, which rounds to 63, and seven of those fit where eight
     // belong. Partitioning also guarantees the repeats fill the note exactly
     // instead of leaving a silent tail that drifts with the tempo.
-    final count = (durMs * (1 << beams) / quarterMs).round();
+    // Imported beam counts can be malformed. Every attack must occupy
+    // at least one millisecond, even at extreme practice speeds.
+    final count = (durMs * (1 << beams.clamp(1, 8)) / quarterMs.clamp(1, 60000))
+        .round()
+        .clamp(1, durMs);
     if (count >= 2) {
       int edge(int i) => (i * durMs / count).round();
       return [
@@ -185,8 +177,8 @@ List<Attack> attacksFor(
     // The final note of the figure holds whatever is left of the written
     // duration — that is what makes an ornament decorate a note rather than
     // replace it. A trill, which fills its note, leaves nothing over.
-    final length = last ? (durMs - t).clamp(1, durMs) : unit;
     if (t >= durMs) break;
+    final length = last ? durMs - t : unit.clamp(1, durMs - t);
     out.add((atMs: t, midi: figure[i], lengthMs: length));
     t += unit;
   }

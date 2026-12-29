@@ -200,10 +200,64 @@ abstract class AppLocalizations {
   /// **'Blank part'**
   String get workshopInstrumentBlank;
 
-  /// Score Editor part menu: write cello fingerings into this part
+  /// No description provided for @workshopEditFingerings.
   ///
   /// In en, this message translates to:
-  /// **'Cello fingerings'**
+  /// **'Edit fingerings'**
+  String get workshopEditFingerings;
+
+  /// No description provided for @workshopReviewFingerings.
+  ///
+  /// In en, this message translates to:
+  /// **'Review fingerings'**
+  String get workshopReviewFingerings;
+
+  /// No description provided for @workshopCurrentFingering.
+  ///
+  /// In en, this message translates to:
+  /// **'Current'**
+  String get workshopCurrentFingering;
+
+  /// No description provided for @workshopFingeringHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the notes to change. Notes with existing fingerings start unchecked.'**
+  String get workshopFingeringHint;
+
+  /// No description provided for @workshopStringNumbers.
+  ///
+  /// In en, this message translates to:
+  /// **'String numbers'**
+  String get workshopStringNumbers;
+
+  /// No description provided for @workshopApplyFingerings.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply'**
+  String get workshopApplyFingerings;
+
+  /// No description provided for @workshopClearFingerings.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get workshopClearFingerings;
+
+  /// No description provided for @workshopNoFingerings.
+  ///
+  /// In en, this message translates to:
+  /// **'No suitable notes in this voice.'**
+  String get workshopNoFingerings;
+
+  /// No description provided for @workshopFingeringsStale.
+  ///
+  /// In en, this message translates to:
+  /// **'The score changed. Review the fingerings again.'**
+  String get workshopFingeringsStale;
+
+  /// Score Editor part menu heading for bowed instruments and guitar
+  ///
+  /// In en, this message translates to:
+  /// **'Fingering suggestions'**
   String get workshopPartFingerings;
 
   /// Score Editor part menu: fingering skill level — the player the part is FOR, not a quality setting
@@ -860,6 +914,48 @@ abstract class AppLocalizations {
   /// **'Move right'**
   String get workshopMoveRight;
 
+  /// No description provided for @workshopTransferSelection.
+  ///
+  /// In en, this message translates to:
+  /// **'Move selection to part'**
+  String get workshopTransferSelection;
+
+  /// No description provided for @workshopTransferApply.
+  ///
+  /// In en, this message translates to:
+  /// **'Move'**
+  String get workshopTransferApply;
+
+  /// No description provided for @workshopTransferContiguous.
+  ///
+  /// In en, this message translates to:
+  /// **'Select consecutive notes or rests in one voice.'**
+  String get workshopTransferContiguous;
+
+  /// No description provided for @workshopTransferTransposition.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a part with the same transposition.'**
+  String get workshopTransferTransposition;
+
+  /// No description provided for @workshopTransferFull.
+  ///
+  /// In en, this message translates to:
+  /// **'The destination voice is full.'**
+  String get workshopTransferFull;
+
+  /// No description provided for @workshopTransferLinked.
+  ///
+  /// In en, this message translates to:
+  /// **'This move would break a tie, tuplet, slur or hairpin.'**
+  String get workshopTransferLinked;
+
+  /// No description provided for @workshopTransferStructure.
+  ///
+  /// In en, this message translates to:
+  /// **'This selection contains a clef, meter, tempo, key or barline change.'**
+  String get workshopTransferStructure;
+
   /// No description provided for @workshopExtendLeft.
   ///
   /// In en, this message translates to:
@@ -1058,6 +1154,66 @@ abstract class AppLocalizations {
   /// **'Bar numbers'**
   String get workshopBarNumbers;
 
+  /// No description provided for @workshopBrowseScore.
+  ///
+  /// In en, this message translates to:
+  /// **'Browse score'**
+  String get workshopBrowseScore;
+
+  /// No description provided for @workshopBrowsePart.
+  ///
+  /// In en, this message translates to:
+  /// **'Part'**
+  String get workshopBrowsePart;
+
+  /// No description provided for @workshopSpokenNoteValue.
+  ///
+  /// In en, this message translates to:
+  /// **'{base, select, maxima{maxima note} long{longa note} breve{double whole note} whole{whole note} half{half note} quarter{quarter note} eighth{eighth note} sixteenth{sixteenth note} thirtySecond{thirty-second note} sixtyFourth{sixty-fourth note} oneHundredTwentyEighth{one hundred twenty-eighth note} twoHundredFiftySixth{two hundred fifty-sixth note} fiveHundredTwelfth{five hundred twelfth note} oneThousandTwentyFourth{one thousand twenty-fourth note} other{note}}'**
+  String workshopSpokenNoteValue(String base);
+
+  /// No description provided for @workshopSpokenRestValue.
+  ///
+  /// In en, this message translates to:
+  /// **'{base, select, maxima{maxima rest} long{longa rest} breve{double whole rest} whole{whole rest} half{half rest} quarter{quarter rest} eighth{eighth rest} sixteenth{sixteenth rest} thirtySecond{thirty-second rest} sixtyFourth{sixty-fourth rest} oneHundredTwentyEighth{one hundred twenty-eighth rest} twoHundredFiftySixth{two hundred fifty-sixth rest} fiveHundredTwelfth{five hundred twelfth rest} oneThousandTwentyFourth{one thousand twenty-fourth rest} other{rest}}'**
+  String workshopSpokenRestValue(String base);
+
+  /// No description provided for @workshopSpokenDots.
+  ///
+  /// In en, this message translates to:
+  /// **'{dots, plural, =1{dotted {value}} other{double-dotted {value}}}'**
+  String workshopSpokenDots(int dots, String value);
+
+  /// No description provided for @workshopSpokenPitch.
+  ///
+  /// In en, this message translates to:
+  /// **'{step}{accidental, select, doubleFlat{ double flat} flat{ flat} sharp{ sharp} doubleSharp{ double sharp} halfFlat{ half flat} halfSharp{ half sharp} sesquiFlat{ sesquiflat} sesquiSharp{ sesquisharp} other{}} {octave}'**
+  String workshopSpokenPitch(String step, String accidental, int octave);
+
+  /// No description provided for @workshopSpokenNote.
+  ///
+  /// In en, this message translates to:
+  /// **'{pitches} {duration}'**
+  String workshopSpokenNote(String pitches, String duration);
+
+  /// No description provided for @workshopSpokenChord.
+  ///
+  /// In en, this message translates to:
+  /// **'{pitches} chord, {duration}'**
+  String workshopSpokenChord(String pitches, String duration);
+
+  /// No description provided for @workshopBrowseBar.
+  ///
+  /// In en, this message translates to:
+  /// **'Bar {number}'**
+  String workshopBrowseBar(int number);
+
+  /// No description provided for @workshopBrowseVoice.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice {number}'**
+  String workshopBrowseVoice(int number);
+
   /// No description provided for @workshopNoteNames.
   ///
   /// In en, this message translates to:
@@ -1165,6 +1321,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'ABC (X:1 K:G GABc|d2B2|), note names (c4:q d4 e4:h), LilyPond or scanner tokens'**
   String get workshopPasteTokensHint;
+
+  /// No description provided for @workshopVoiceLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Voices 3 and 4 stay in their original bars. You can edit voices 1 and 2. Project updates must preserve timing and read-only voices. Save a copy for rhythm changes.'**
+  String get workshopVoiceLimit;
+
+  /// No description provided for @workshopProjectTracks.
+  ///
+  /// In en, this message translates to:
+  /// **'Project tracks'**
+  String get workshopProjectTracks;
+
+  /// No description provided for @workshopProjectUpdate.
+  ///
+  /// In en, this message translates to:
+  /// **'Update “{name}”'**
+  String workshopProjectUpdate(String name);
+
+  /// No description provided for @workshopProjectUpdated.
+  ///
+  /// In en, this message translates to:
+  /// **'Project track updated'**
+  String get workshopProjectUpdated;
+
+  /// No description provided for @workshopProjectBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'The project track is unchanged. Check the timing and markings, or add a separate track to keep your edits.'**
+  String get workshopProjectBlocked;
+
+  /// No description provided for @workshopRhythmChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'In {part}, the rhythm differs from the original starting at bar {bar}. Check how voices 3 and 4 line up before exporting.'**
+  String workshopRhythmChanged(String part, int bar);
 
   /// No description provided for @workshopPasteTokensLoad.
   ///
@@ -1549,6 +1741,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Tap to hear · long-press to choose'**
   String get voicePreview;
+
+  /// No description provided for @voiceChoose.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose {name}'**
+  String voiceChoose(String name);
+
+  /// No description provided for @voiceUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load this voice. Check that its samples are still installed.'**
+  String get voiceUnavailable;
 
   /// No description provided for @voicePluck.
   ///
@@ -2738,6 +2942,90 @@ abstract class AppLocalizations {
   /// **'Send arrangement to the Audio Editor'**
   String get loopArrangementSend;
 
+  /// No description provided for @loopArrangementLoops.
+  ///
+  /// In en, this message translates to:
+  /// **'Arrangement loops'**
+  String get loopArrangementLoops;
+
+  /// No description provided for @loopArrangementHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap a loop to play its source in Loop Studio. Trims and mix effects stay in the Audio Editor.'**
+  String get loopArrangementHint;
+
+  /// No description provided for @loopArrangementEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Send a loop or a recorded arrangement to the Audio Editor to see its loops here.'**
+  String get loopArrangementEmpty;
+
+  /// No description provided for @loopArrangementReplace.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace with current loop'**
+  String get loopArrangementReplace;
+
+  /// No description provided for @loopArrangementConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace this clip’s music with your current loop? Its start time and mix settings will stay the same.'**
+  String get loopArrangementConfirm;
+
+  /// No description provided for @loopArrangementChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'This clip changed. Select it again.'**
+  String get loopArrangementChanged;
+
+  /// No description provided for @loopArrangementUndo.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo Audio Editor edit'**
+  String get loopArrangementUndo;
+
+  /// No description provided for @loopArrangementRedo.
+  ///
+  /// In en, this message translates to:
+  /// **'Redo Audio Editor edit'**
+  String get loopArrangementRedo;
+
+  /// No description provided for @loopSectionHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap a section to open it in the Audio Editor. Hold and drag to reorder.'**
+  String get loopSectionHint;
+
+  /// No description provided for @loopSectionOpen.
+  ///
+  /// In en, this message translates to:
+  /// **'Open section {section} in the Audio Editor'**
+  String loopSectionOpen(String section);
+
+  /// No description provided for @loopSectionAddTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Add the song as a new track?'**
+  String get loopSectionAddTitle;
+
+  /// No description provided for @loopSectionAddBody.
+  ///
+  /// In en, this message translates to:
+  /// **'No track matches this section order, timing and mix. Add the entire song as loop clips and mark the selected section? Existing tracks will stay unchanged.'**
+  String get loopSectionAddBody;
+
+  /// No description provided for @loopSectionAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add track and open'**
+  String get loopSectionAdd;
+
+  /// No description provided for @loopSectionAudio.
+  ///
+  /// In en, this message translates to:
+  /// **'Loop clips can’t carry audio layers. Export the arrangement as audio to keep those layers.'**
+  String get loopSectionAudio;
+
   /// No description provided for @loopArrangementTrack.
   ///
   /// In en, this message translates to:
@@ -3314,6 +3602,36 @@ abstract class AppLocalizations {
   /// **'March'**
   String get loopStyleNameMarch;
 
+  /// No description provided for @loopStyleNameWaltz.
+  ///
+  /// In en, this message translates to:
+  /// **'Waltz'**
+  String get loopStyleNameWaltz;
+
+  /// No description provided for @loopStyleNameJig.
+  ///
+  /// In en, this message translates to:
+  /// **'Jig'**
+  String get loopStyleNameJig;
+
+  /// No description provided for @loopStyleNewMeter.
+  ///
+  /// In en, this message translates to:
+  /// **'Start a new groove in {meter}?'**
+  String loopStyleNewMeter(String meter);
+
+  /// No description provided for @loopStyleReplaceGrid.
+  ///
+  /// In en, this message translates to:
+  /// **'This starts a new band and clears the sections. Undo brings back your previous groove and sections.'**
+  String get loopStyleReplaceGrid;
+
+  /// No description provided for @loopStyleStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Start groove'**
+  String get loopStyleStart;
+
   /// No description provided for @loopStyleNameKinderlied.
   ///
   /// In en, this message translates to:
@@ -3397,6 +3715,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Save'**
   String get loopMixerSave;
+
+  /// No description provided for @loopMixerAssignMeter.
+  ///
+  /// In en, this message translates to:
+  /// **'This pattern has no time signature. It will play in {meter}.'**
+  String loopMixerAssignMeter(String meter);
+
+  /// No description provided for @loopMixerTrimSteps.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the first two bars fit. The ending will be trimmed by {steps} steps.'**
+  String loopMixerTrimSteps(int steps);
 
   /// No description provided for @loopMixerSlotSaved.
   ///
@@ -3571,6 +3901,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Clear part'**
   String get loopEditorClear;
+
+  /// No description provided for @loopEditorMidiStep.
+  ///
+  /// In en, this message translates to:
+  /// **'MIDI step {position}'**
+  String loopEditorMidiStep(String position);
 
   /// Pattern editor: drop the edit and restore the track's preset pattern (Clear part empties it instead).
   ///
@@ -3944,11 +4280,23 @@ abstract class AppLocalizations {
   /// **'Whole band, slower'**
   String get projectTemplateSlowBand;
 
+  /// No description provided for @projectCatalog.
+  ///
+  /// In en, this message translates to:
+  /// **'Catalog'**
+  String get projectCatalog;
+
   /// No description provided for @projectBrowserTitle.
   ///
   /// In en, this message translates to:
   /// **'Your music'**
   String get projectBrowserTitle;
+
+  /// No description provided for @trayPutClip.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy source music to clipboard'**
+  String get trayPutClip;
 
   /// No description provided for @trayPutSample.
   ///
@@ -4952,6 +5300,42 @@ abstract class AppLocalizations {
   /// **'Add track'**
   String get dawAddTrack;
 
+  /// No description provided for @dawLaneToTracker.
+  ///
+  /// In en, this message translates to:
+  /// **'Open lane in Advanced Tracker…'**
+  String get dawLaneToTracker;
+
+  /// No description provided for @dawLaneCopyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Open a copy of this lane?'**
+  String get dawLaneCopyTitle;
+
+  /// No description provided for @dawLaneCopyLosses.
+  ///
+  /// In en, this message translates to:
+  /// **'Tracker will play one stereo sample from time zero. Gaps, trims and automation are baked in. Sends and master effects are rendered with this lane alone, without the mix limiter. Levels may change.\n\nClips, notes, routing and tempo changes won’t be editable. The grid uses the rounded starting tempo and may add silence at the end. The original lane stays here.'**
+  String get dawLaneCopyLosses;
+
+  /// No description provided for @dawLaneOpenCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Open copy'**
+  String get dawLaneOpenCopy;
+
+  /// No description provided for @dawLaneNewScore.
+  ///
+  /// In en, this message translates to:
+  /// **'New score clip…'**
+  String get dawLaneNewScore;
+
+  /// No description provided for @dawLaneCopyFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t render this lane. Check for silence or shorten the lane.'**
+  String get dawLaneCopyFailed;
+
   /// No description provided for @dawTrackTitle.
   ///
   /// In en, this message translates to:
@@ -5639,7 +6023,7 @@ abstract class AppLocalizations {
   /// No description provided for @helpSongBookBody.
   ///
   /// In en, this message translates to:
-  /// **'• Songs you save are listed here.\n• Open loads a song into an editor.\n• The ⋮ menu renames, duplicates or deletes.\n• Import adds a file; licences are shown before use.'**
+  /// **'• Tap a song to play it.\n• Choose Edit a copy beside a built-in piece or in a saved song’s ⋮ menu. Save creates a new entry.\n• Use the school icon to find teaching scores by title or melody.\n• Share MusicXML or MXL files to keep credits with the parts.'**
   String get helpSongBookBody;
 
   /// No description provided for @helpLibraryTitle.
@@ -5699,7 +6083,7 @@ abstract class AppLocalizations {
   /// No description provided for @helpTunerBody.
   ///
   /// In en, this message translates to:
-  /// **'• Play a note; the needle shows how far off it is.\n• Set the reference pitch (A4) for the ensemble.\n• Pick an instrument preset for the string names.\n• Green means in tune.'**
+  /// **'• Set A4 and choose how many cents count as in tune.\n• Pick a string, then tap Play tone to hear it. Without a selected string you hear A4.\n• Listening pauses during the tone and resumes afterward.\n• The graph shows the last five seconds. The percentage counts detected pitches only.'**
   String get helpTunerBody;
 
   /// No description provided for @helpSampleTitle.
@@ -8180,6 +8564,24 @@ abstract class AppLocalizations {
   /// **'Open and Library'**
   String get trackerMenuOpenLibrary;
 
+  /// No description provided for @trackerMenuEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get trackerMenuEdit;
+
+  /// No description provided for @trackerMenuPlayback.
+  ///
+  /// In en, this message translates to:
+  /// **'Playback'**
+  String get trackerMenuPlayback;
+
+  /// No description provided for @trackerMenuView.
+  ///
+  /// In en, this message translates to:
+  /// **'View'**
+  String get trackerMenuView;
+
   /// No description provided for @trackerMenuSaveExport.
   ///
   /// In en, this message translates to:
@@ -9317,19 +9719,19 @@ abstract class AppLocalizations {
   /// No description provided for @trackerTutTransport.
   ///
   /// In en, this message translates to:
-  /// **'The transport row plays and pauses, stops, and steps back/forward. \'Length\' sets how many rows a pattern has (no more 2–3 bars!), and \'Tempo\' sets the speed.'**
+  /// **'Use the top row to play, pause, stop or record notes. Swipe across the middle of the row to find Tempo and Length. Length sets the number of rows in a pattern.'**
   String get trackerTutTransport;
 
   /// No description provided for @trackerTutArrange.
   ///
   /// In en, this message translates to:
-  /// **'Build several patterns, then chain them into a song: add each one to the order list and press \'Play song\'.'**
+  /// **'Open Pattern to create sections and add them to the song in order. Try A, B, A, then tap Play song.'**
   String get trackerTutArrange;
 
   /// No description provided for @trackerTutTracks.
   ///
   /// In en, this message translates to:
-  /// **'Add as many tracks as you like, give each its own instrument, and mute (M) or solo (S) them while you work. You can even import a real .mod/.xm/.s3m/.it module and edit it.'**
+  /// **'Give each track an instrument. Tap M to mute it or S to hear it alone. On a phone, open More actions (⋮) and choose Edit to add a track or Open and Library to import a module.'**
   String get trackerTutTracks;
 
   /// No description provided for @myMelodyPrompt.
@@ -9541,6 +9943,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Couldn\'t read the sheet music. Try a clearer, straight-on photo.'**
   String get importScanFailed;
+
+  /// No description provided for @songEditCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit a copy'**
+  String get songEditCopy;
+
+  /// No description provided for @songCopyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy of {title}'**
+  String songCopyTitle(String title);
+
+  /// No description provided for @songTeachingCatalog.
+  ///
+  /// In en, this message translates to:
+  /// **'Browse teaching scores'**
+  String get songTeachingCatalog;
 
   /// No description provided for @songEdit.
   ///
@@ -12818,6 +13238,12 @@ abstract class AppLocalizations {
   /// **'That file is not a CometBeat progress backup'**
   String get learnerRestoreFailed;
 
+  /// No description provided for @learnerStorageFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not access learner data. Check your storage and try again.'**
+  String get learnerStorageFailed;
+
   /// No description provided for @learnerBackupSaved.
   ///
   /// In en, this message translates to:
@@ -13795,6 +14221,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Load SoundFont'**
   String get soundfontLoad;
+
+  /// No description provided for @soundfontWebHint.
+  ///
+  /// In en, this message translates to:
+  /// **'General MIDI downloads need the installed app. On the web, choose a local .sf2 or .sf3 file.'**
+  String get soundfontWebHint;
 
   /// No description provided for @soundfontOpenHint.
   ///
@@ -15536,6 +15968,42 @@ abstract class AppLocalizations {
   /// **'Stop'**
   String get micStop;
 
+  /// No description provided for @micInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone'**
+  String get micInput;
+
+  /// No description provided for @micInputHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Used by the tuner and Play Along until you close the app.'**
+  String get micInputHint;
+
+  /// No description provided for @micInputDefaultOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the system default is available.'**
+  String get micInputDefaultOnly;
+
+  /// No description provided for @micInputListFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not list microphones. Try again or use the system default.'**
+  String get micInputListFailed;
+
+  /// No description provided for @micInputUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The selected microphone is unavailable. Reconnect it or choose another input.'**
+  String get micInputUnavailable;
+
+  /// No description provided for @micInterrupted.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone disconnected or interrupted. Check the input and start again.'**
+  String get micInterrupted;
+
   /// No description provided for @micPermissionDenied.
   ///
   /// In en, this message translates to:
@@ -15565,6 +16033,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{cents} cents'**
   String tunerCents(String cents);
+
+  /// No description provided for @tunerHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Pitch history · 5 s'**
+  String get tunerHistory;
+
+  /// No description provided for @tunerInTuneShare.
+  ///
+  /// In en, this message translates to:
+  /// **'In tune'**
+  String get tunerInTuneShare;
+
+  /// No description provided for @tunerTone.
+  ///
+  /// In en, this message translates to:
+  /// **'Play tone'**
+  String get tunerTone;
+
+  /// No description provided for @tunerOpenStrings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open strings (remove capo)'**
+  String get tunerOpenStrings;
+
+  /// No description provided for @tunerOutOfRange.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabled strings are outside the tuner\'s detection range.'**
+  String get tunerOutOfRange;
+
+  /// No description provided for @tunerPlaybackFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not play the reference tone.'**
+  String get tunerPlaybackFailed;
+
+  /// No description provided for @tunerTolerance.
+  ///
+  /// In en, this message translates to:
+  /// **'Tuning tolerance'**
+  String get tunerTolerance;
+
+  /// No description provided for @tunerMandolin.
+  ///
+  /// In en, this message translates to:
+  /// **'Mandolin'**
+  String get tunerMandolin;
 
   /// No description provided for @tunerReference.
   ///
@@ -15619,6 +16135,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'In tune!'**
   String get tunerStringInTune;
+
+  /// No description provided for @takeReport.
+  ///
+  /// In en, this message translates to:
+  /// **'Pitch report'**
+  String get takeReport;
+
+  /// No description provided for @takeCsv.
+  ///
+  /// In en, this message translates to:
+  /// **'Export CSV'**
+  String get takeCsv;
+
+  /// No description provided for @takeUnmeasured.
+  ///
+  /// In en, this message translates to:
+  /// **'No target pitch detected'**
+  String get takeUnmeasured;
+
+  /// No description provided for @takeAbsolute.
+  ///
+  /// In en, this message translates to:
+  /// **'Mean error'**
+  String get takeAbsolute;
+
+  /// No description provided for @takeMeasured.
+  ///
+  /// In en, this message translates to:
+  /// **'Measured'**
+  String get takeMeasured;
+
+  /// No description provided for @takeCurrent.
+  ///
+  /// In en, this message translates to:
+  /// **'This take'**
+  String get takeCurrent;
+
+  /// No description provided for @takePrevious.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous'**
+  String get takePrevious;
+
+  /// No description provided for @takeLegend.
+  ///
+  /// In en, this message translates to:
+  /// **'+ means sharp and − means flat. Mean error ignores direction. Measured shows how often the pitch was close enough to identify the target.'**
+  String get takeLegend;
+
+  /// No description provided for @takeRepeatHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Repeat at the same tempo and difficulty to compare notes.'**
+  String get takeRepeatHint;
 
   /// No description provided for @playAlongScore.
   ///
@@ -19034,6 +19604,42 @@ abstract class AppLocalizations {
   /// **'Pads'**
   String get trackerPads;
 
+  /// No description provided for @trackerMidiInput.
+  ///
+  /// In en, this message translates to:
+  /// **'MIDI input'**
+  String get trackerMidiInput;
+
+  /// No description provided for @trackerMidiUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'MIDI access is unavailable. Check your device or browser permissions.'**
+  String get trackerMidiUnavailable;
+
+  /// No description provided for @trackerMidiEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect a MIDI controller, then refresh.'**
+  String get trackerMidiEmpty;
+
+  /// No description provided for @trackerMidiWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for the selected controller to reconnect.'**
+  String get trackerMidiWaiting;
+
+  /// No description provided for @trackerMidiDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get trackerMidiDisconnect;
+
+  /// No description provided for @trackerMidiRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh'**
+  String get trackerMidiRefresh;
+
   /// No description provided for @trackerPadsHint.
   ///
   /// In en, this message translates to:
@@ -19088,52 +19694,76 @@ abstract class AppLocalizations {
   /// **'Drop anyway'**
   String get trackerDropAnyway;
 
+  /// No description provided for @fxPresetCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Effect chain copied'**
+  String get fxPresetCopied;
+
+  /// No description provided for @fxPresetInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'This chain could not be read.'**
+  String get fxPresetInvalid;
+
+  /// No description provided for @browserChannelHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag a voice or chain to a channel header to replace its instrument or effects.'**
+  String get browserChannelHint;
+
+  /// No description provided for @browserLaneHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Drag a chain to a track to replace its effects.'**
+  String get browserLaneHint;
+
   /// No description provided for @fxPresetsTitle.
   ///
   /// In en, this message translates to:
-  /// **'Gespeicherte Effekte'**
+  /// **'Saved effects'**
   String get fxPresetsTitle;
 
   /// No description provided for @fxPresetsHint.
   ///
   /// In en, this message translates to:
-  /// **'Von dir gespeicherte Ketten — von überall. Tippe eine an, um sie hier zu verwenden.'**
+  /// **'Tap a saved chain to replace the effects in this rack.'**
   String get fxPresetsHint;
 
   /// No description provided for @fxPresetsEmpty.
   ///
   /// In en, this message translates to:
-  /// **'Noch nichts gespeichert. Baue eine Kette und sichere sie hier.'**
+  /// **'No saved chains yet. Save a chain from an effects rack to see it here.'**
   String get fxPresetsEmpty;
 
   /// No description provided for @fxPresetSaveCurrent.
   ///
   /// In en, this message translates to:
-  /// **'Diese Kette sichern'**
+  /// **'Save this chain'**
   String get fxPresetSaveCurrent;
 
   /// No description provided for @fxPresetSaveTitle.
   ///
   /// In en, this message translates to:
-  /// **'Name für diese Kette'**
+  /// **'Name this chain'**
   String get fxPresetSaveTitle;
 
   /// No description provided for @fxPresetNameHint.
   ///
   /// In en, this message translates to:
-  /// **'z. B. Warme Begleitung'**
+  /// **'Warm backing'**
   String get fxPresetNameHint;
 
   /// No description provided for @fxPresetSave.
   ///
   /// In en, this message translates to:
-  /// **'Sichern'**
+  /// **'Save'**
   String get fxPresetSave;
 
   /// No description provided for @fxPresetAutomationDropped.
   ///
   /// In en, this message translates to:
-  /// **'Automation lässt sich nicht in einem Preset sichern — die Effekte bleiben, die bewegten Regler nicht.'**
+  /// **'Presets keep effect settings but omit automation.'**
   String get fxPresetAutomationDropped;
 
   /// No description provided for @trayPutSong.
@@ -19339,6 +19969,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Loop this section'**
   String get chartLoopSection;
+
+  /// No description provided for @chartLoopStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop repeating'**
+  String get chartLoopStop;
+
+  /// No description provided for @chartLoopForever.
+  ///
+  /// In en, this message translates to:
+  /// **'Repeat until stopped'**
+  String get chartLoopForever;
+
+  /// No description provided for @chartLoopRepeats.
+  ///
+  /// In en, this message translates to:
+  /// **'Repeat {n} more {n, plural, =1{time} other{times}}'**
+  String chartLoopRepeats(int n);
 
   /// No description provided for @chartCountIn.
   ///

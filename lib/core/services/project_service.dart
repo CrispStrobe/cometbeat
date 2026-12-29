@@ -23,6 +23,7 @@
 // one-liner: capture the old project, restore it.
 
 import 'package:comet_beat/core/interop/app_mode.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/core/project/project.dart';
 import 'package:comet_beat/core/project/project_codec.dart';
 import 'package:flutter/foundation.dart';
@@ -63,6 +64,7 @@ class ProjectService extends ChangeNotifier {
   String addTrack({
     required AppMode kind,
     required Object? document,
+    ScoreCredits scoreCredits = const ScoreCredits.empty(),
     String? name,
     String? id,
   }) {
@@ -72,6 +74,7 @@ class ProjectService extends ChangeNotifier {
         id: trackId,
         kind: kind,
         name: name ?? trackId,
+        scoreCredits: scoreCredits,
         document: document,
       ),
     );
@@ -84,7 +87,11 @@ class ProjectService extends ChangeNotifier {
   /// back" is exactly this call, and it is why the mix lives on the track
   /// rather than inside the document — a returning edit must not silently reset
   /// the level and pan.
-  bool updateDocument(String id, Object? document) {
+  bool updateDocument(
+    String id,
+    Object? document, {
+    ScoreCredits? scoreCredits,
+  }) {
     final existing = _project.track(id);
     if (existing == null) return false;
     // Built directly rather than through `copyWith`, which resolves its
@@ -98,6 +105,9 @@ class ProjectService extends ChangeNotifier {
         kind: existing.kind,
         name: existing.name,
         document: document,
+        scoreCredits: document == null
+            ? const ScoreCredits.empty()
+            : scoreCredits ?? existing.scoreCredits,
         mix: existing.mix,
         unknownKind: existing.unknownKind,
         unreadable: existing.unreadable,

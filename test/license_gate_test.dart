@@ -11,6 +11,9 @@
 import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/music_io/license_gate.dart';
+import 'package:comet_beat/shared/music_io/music_export.dart';
+import 'package:crisp_notation_core/crisp_notation_core.dart'
+    show MultiPartScore, Score;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -50,6 +53,44 @@ void main() {
       ),
     );
   }
+
+  testWidgets('Song Book export checks only the selected parts',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await pumpGate(tester, const [], []);
+    final context = tester.element(find.byKey(const Key('trigger')));
+    final l10n = AppLocalizations.of(context)!;
+    final score = Score.simple(notes: 'c4:q');
+    final sheet = showMusicExportSheet(
+      context,
+      multiPart: MultiPartScore([score, score]),
+      partNames: const ['Violin', 'Cello'],
+      baseName: 'Duet',
+      credits: ScoreCredits.byPart(const [
+        [LicensedWork(title: 'First source', license: 'CC BY 4.0')],
+        [LicensedWork(title: 'Second source', license: 'CC BY-SA 4.0')],
+      ]),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('MusicXML'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('First source'), findsOneWidget);
+    expect(find.textContaining('Second source'), findsOneWidget);
+    await tester.tap(find.text(l10n.dawCancel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Violin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('MusicXML'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('First source'), findsOneWidget);
+    expect(find.textContaining('Second source'), findsNothing);
+    await tester.tap(find.text(l10n.dawCancel));
+    await tester.pumpAndSettle();
+    Navigator.of(context).pop();
+    await tester.pumpAndSettle();
+    await sheet;
+  });
 
   testWidgets('clear obligations return true with no dialog', (tester) async {
     final results = <bool?>[];

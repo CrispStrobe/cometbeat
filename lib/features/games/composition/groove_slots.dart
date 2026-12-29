@@ -1,7 +1,7 @@
 // lib/features/games/composition/groove_slots.dart
 //
 // Local, serverless "save slots" for the Loop Mixer: a named list of groove
-// share tokens (the same `KU1.` strings the share sheet copies) kept in
+// share tokens (the same `KU1.` or `KU2.` strings the share sheet copies) kept in
 // SharedPreferences, so a kid can keep and revisit their bands. Pure over an
 // injected SharedPreferences, so it unit-tests with setMockInitialValues.
 
@@ -9,7 +9,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// One saved groove: a display [name] and its `KU1.` share [token].
+/// One saved groove: a display [name] and its share [token].
 class GrooveSlot {
   const GrooveSlot(this.name, this.token);
 

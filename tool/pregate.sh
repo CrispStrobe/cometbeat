@@ -37,8 +37,8 @@ cd "$(dirname "$0")/.." || exit 1
 fail=0
 step() { printf '\n=== %s\n' "$1"; }
 
-step 'format (FIRST — it can introduce trailing-comma lints)'
-if ! dart format lib test tool >/dev/null; then
+step 'verify formatting'
+if ! dart format --output=none --set-exit-if-changed .; then
   echo 'FAILED: dart format'
   fail=1
 fi
@@ -49,13 +49,12 @@ step 'analyze (WHOLE project, test/ included — LAST of the static checks)'
 # five reds.
 # Run it ONCE and reuse the output; analyze is ~40s and calling it twice to
 # print and then to check doubled the whole gate's cost.
-analyze_out="$(flutter analyze 2>&1)"
-echo "$analyze_out" | tail -2
-if echo "$analyze_out" | grep -qE '^\s+(error|warning|info) •'; then
-  echo 'FAILED: analyze reported issues — INFO counts here, the CI gate is'
-  echo '        error-level, and `require_trailing_commas` arrives as info.'
-  echo "$analyze_out" | grep -E '^\s+(error|warning|info) •' | head -5
+if ! analyze_out="$(flutter analyze 2>&1)"; then
+  echo 'FAILED: flutter analyze exited unsuccessfully'
+  printf '%s\n' "$analyze_out" | tail -20
   fail=1
+else
+  printf '%s\n' "$analyze_out" | tail -2
 fi
 
 step 'inventory tests (the cross-cutting couplings, ~25s)'

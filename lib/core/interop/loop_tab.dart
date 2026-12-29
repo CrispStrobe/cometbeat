@@ -180,7 +180,14 @@ LoopToTabResult tabDocumentFromLoopCells(
   }
 
   return LoopToTabResult(
-    doc: TabDocument(tuning: tuning, columns: columns),
+    doc: TabDocument(
+      tuning: tuning,
+      columns: columns,
+      timeSignature: timeSignatureFromAnnotation(
+            notes.docMeta[AnnotationKeys.timeSignature],
+          ) ??
+          TimeSignature.fourFour,
+    ),
     annotations: out,
     report: report,
   );
@@ -206,6 +213,10 @@ TabToLoopResult loopCellsFromTabDocument(
   final out = SymbolicAnnotations()
     ..docMeta[AnnotationKeys.sourceMode] = 'tab'
     ..docMeta[AnnotationKeys.capo] = effectiveCapo
+    ..docMeta[AnnotationKeys.timeSignature] = [
+      doc.timeSignature.beats,
+      doc.timeSignature.beatUnit,
+    ]
     ..docMeta[AnnotationKeys.tuning] = tuningToAnnotation(doc.tuning);
 
   final cells = <PatternCell>[];
@@ -277,7 +288,9 @@ TabToLoopResult loopCellsFromTabDocument(
   }
 
   final total = cells.fold<int>(0, (sum, c) => sum + c.steps);
-  if (total % LoopTiming.stepsPerBar != 0) {
+  final width = meterFromTimeSignature(doc.timeSignature)?.stepsPerBar ??
+      LoopTiming.stepsPerBar;
+  if (total % width != 0) {
     report.addApproximated(
       'the tab does not fill whole bars — the loop will not be a clean length',
     );

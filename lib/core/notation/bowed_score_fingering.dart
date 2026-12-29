@@ -3,14 +3,8 @@
 // Score-level entry point for the bowed arranger: hand it a notated cello part,
 // get a fingering for every note.
 //
-// The result is a SIDE TABLE keyed by note-element id, not a rebuilt Score. Two
-// reasons: `NoteElement` has no `copyWith`, so reconstructing every note would
-// mean re-listing its dozen fields and silently dropping whichever one gets added
-// next; and crisp_notation already models per-note annotations this way
-// (`Score.slurs`, `Score.tabVoicings`, `Score.bends` are all id-keyed side lists).
-// Callers that want the digits engraved copy them into `NoteElement.fingerings`,
-// which the layout engine already draws above the notehead, or write them out as
-// MusicXML `<fingering>`, which the writer already emits.
+// The arranger returns marks keyed by note ID. A caller can use those
+// marks for a preview or write them into the notes for MusicXML export.
 //
 // ⚠ Notes without an `id` are skipped — there is nothing to key them by. Builders
 // that want fingerings must assign ids ('e0', 'e1', …), the same requirement
@@ -150,13 +144,7 @@ Score scoreWithBowedFingerings(
       ? bowingFor(score, locked: lockedBowing)
       : const <String, Articulation>{};
   final strings = markStrings
-      ? bowedStringMarks(
-          score,
-          skill: skill,
-          instrument: instrument,
-          cost: cost,
-          model: model,
-        )
+      ? stringMarksForFingerings(score, marks)
       : const <String, String>{};
   return score.copyWith(
     annotations: [
@@ -171,6 +159,11 @@ Score scoreWithBowedFingerings(
               if (element is NoteElement && marks[element.id] != null)
                 element.copyWith(
                   fingerings: [for (final f in marks[element.id]!) f.finger],
+                  fingeringPitchIndices: [
+                    if (element.pitches.length > 1 &&
+                        marks[element.id]!.length == element.pitches.length)
+                      for (var i = 0; i < element.pitches.length; i++) i,
+                  ],
                   // ⚠ REPLACE the bow mark, never add to it. A second pass
                   // over an already-bowed part would otherwise leave both
                   // downBow and upBow on the same note — which renders as
@@ -213,6 +206,14 @@ Map<String, String> bowedStringMarks(
     cost: cost,
     model: model,
   );
+  return stringMarksForFingerings(score, table);
+}
+
+/// Reuse the chosen positions when a caller also needs fingering digits.
+Map<String, String> stringMarksForFingerings(
+  Score score,
+  Map<String, List<BowedFingering>> table,
+) {
   if (table.isEmpty) return const {};
   final out = <String, String>{};
   int? previousString;

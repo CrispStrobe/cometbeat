@@ -2,6 +2,9 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/practice/sing_melody.dart';
+import 'package:comet_beat/core/audio/transcription/dio.dart';
+import 'package:comet_beat/core/audio/transcription/route.dart';
+import 'package:comet_beat/core/audio/transcription/separated_stem.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// A "sung" line: three half-second notes with a little vibrato.
@@ -44,5 +47,57 @@ void main() {
     expect(result.engine, SingF0Engine.dio);
     expect(result.notes.map((n) => n.midi).toList(), [60, 64, 67]);
     expect(turns, greaterThan(3), reason: 'the calling isolate kept running');
+  });
+
+  test('stereo windows keep sustained notes across joins and include the tail',
+      () async {
+    const sr = 16000;
+    final mono =
+        _line([60, 60, 60, 60, 60, 64, 64, 64, 64, 64, 64, 64, 67], sr);
+    final left = Float32List.fromList(mono);
+    final right = Float32List(mono.length + 37);
+    final stem = SeparatedStem('vocals', left, right, sr);
+    final result = await singStemMelody(stem, useCrepe: false);
+    expect(result.notes.map((note) => note.midi), [60, 64, 67]);
+    expect(result.notes[1].onMs, closeTo(2500, 60));
+    expect(result.notes[1].offMs, closeTo(6000, 60));
+    expect(result.notes.last.offMs, closeTo(6500, 60));
+    final full = await transcribeMonophonic(
+      stem.mono(),
+      sampleRate: sr,
+      f0: dioEstimator(),
+    );
+    expect(full, hasLength(result.notes.length));
+    for (final (i, note) in full.indexed) {
+      expect(result.notes[i].midi, note.midi);
+      expect(result.notes[i].onMs, closeTo(note.onMs, 10));
+      expect(result.notes[i].offMs, closeTo(note.offMs, 10));
+    }
+  });
+
+  test('cancellation stops requests before reading the next window', () async {
+    final samples = Float32List(16000 * 8);
+    final stem = SeparatedStem('vocals', samples, samples, 16000);
+    var requests = 0;
+    final result = await singStemMelody(
+      stem,
+      useCrepe: false,
+      cancelled: () => ++requests == 2,
+    );
+    expect(requests, 2);
+    expect(result.notes, isEmpty);
+  });
+
+  test('a failed source releases the waiting worker', () async {
+    final samples = Float32List(16000);
+    final stem = SeparatedStem('vocals', samples, samples, 16000);
+    await expectLater(
+      singStemMelody(
+        stem,
+        useCrepe: false,
+        cancelled: () => throw StateError('reader failed'),
+      ),
+      throwsStateError,
+    );
   });
 }

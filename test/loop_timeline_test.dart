@@ -8,15 +8,16 @@
 // silent no-op is the part worth pinning: it only happened on long loops, which
 // is exactly where nobody was looking.
 //
-// (b) is a picture of data that already existed — which sections there are, in
-// what order the chain plays them, and how many passes each gets. Read-only for
-// now, deliberately: the cheapest way to learn whether a song-level view is the
-// right idea before it becomes an editor.
+// (b) shows the section order and repeats. Swipe to scroll, hold and drag to
+// reorder, or tap to reveal a section on the Audio Editor timeline.
 //
 // And the section count is now a layout budget rather than a model limit, so
 // these tests count from `kLoopSectionSlots` rather than from a number.
 
-import 'package:comet_beat/core/audio/loop_engine.dart' show kPatternSteps;
+import 'dart:convert';
+
+import 'package:comet_beat/core/audio/loop_engine.dart';
+import 'package:comet_beat/core/audio/synth.dart' show Drum;
 import 'package:comet_beat/features/games/composition/loop_mixer_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -52,6 +53,62 @@ Future<void> _makePolymetric(WidgetTester tester, LoopMixerTester game) async {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+      'metered slots keep edits at steps 11 and 23 and reject damaged imports',
+      (tester) async {
+    final game = await _open(tester);
+    final original = game.grooveToken;
+    const spec = GrooveSpec(meter: LoopMeter.sixEight);
+    expect(game.loadGrooveToken(encodeGrooveToken(spec)), isTrue);
+    await tester.pump();
+    expect(game.loopSteps, 12);
+    game.undo();
+    expect(game.grooveToken, original);
+    game.redo();
+    game.debugSetBeatTarget('drums');
+    game.debugEditBeatCell(Drum.kick, 11);
+    game.debugCycleBeatVelocity(Drum.kick, 11);
+    game.debugSetTuneTarget('bass');
+    game.debugEditTuneCell(48, 11);
+    game.cycleAutomationStep('drums', 1);
+    final drawn = game.automationAt('drums', 1);
+    for (var i = 0; i < 8 && game.trackSteps('bass') != 8; i++) {
+      game.cycleTrackSteps('bass');
+    }
+    expect(game.loopSteps, 24);
+    final before = game.automationAt('drums', 23);
+    game.cycleAutomationStep('drums', 23);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const Key('loop-auto-drums-23')), findsOneWidget);
+    expect(game.automationAt('drums', 23), isNot(before));
+    expect(game.automationAt('drums', 13), drawn);
+    final saved = game.grooveToken;
+    final edited = decodeGrooveToken(saved)!;
+    expect(edited.drumOverrides!['drums']![Drum.kick]!.last, isTrue);
+    expect(edited.drumOverrideVels!['drums']![Drum.kick]!.last, lessThan(1));
+    expect(edited.trackOverrides!['bass']!.last.midis, [48]);
+    await tester.runAsync(() => game.debugSaveGroove('Compound'));
+    for (final data in [
+      {'meter': '5/4'},
+      {
+        'meter': '6/8',
+        'b': {'kick': 'x...'},
+      },
+    ]) {
+      final token = 'KU2.${base64UrlEncode(utf8.encode(jsonEncode(data)))}';
+      expect(game.loadGrooveToken(token), isFalse);
+      expect(game.grooveToken, saved);
+    }
+    expect(game.loadGrooveToken(original), isTrue);
+    expect(
+      await tester.runAsync(() => game.debugLoadGroove('Compound')),
+      isTrue,
+    );
+    await tester.pump();
+    expect(game.grooveToken, saved);
+    expect(game.automationAt('drums', 23), isNot(before));
+  });
 
   group('(a) the strip shows the loop that is actually playing', () {
     testWidgets('a 2-bar loop still draws exactly 16 cells', (tester) async {
@@ -294,10 +351,15 @@ void main() {
         await tester.pump(const Duration(milliseconds: 20));
       }
       expect(game.sceneIsEmpty(kLoopSectionSlots - 1), isFalse);
-      expect(
-        find.byKey(const Key('loop-arrange-${kLoopSectionSlots - 1}')),
-        findsOneWidget,
-      );
+      final last =
+          find.byKey(const Key('loop-arrange-${kLoopSectionSlots - 1}'));
+      final first = find.byKey(const Key('loop-arrange-0'));
+      await tester.ensureVisible(first);
+      await tester.pump();
+      await tester.drag(first, const Offset(-500, 0));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(last.hitTestable(), findsOneWidget);
+      expect(game.songOrder, List.generate(kLoopSectionSlots, (i) => i));
     });
 
     testWidgets('and nothing overflows now that the rows scroll',

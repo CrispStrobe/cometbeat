@@ -38,6 +38,7 @@
 // exists.
 
 import 'package:comet_beat/core/interop/app_mode.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/core/project/project_codec.dart';
 import 'package:comet_beat/features/games/composition/tab_document.dart';
 import 'package:crisp_notation/crisp_notation.dart';
@@ -91,6 +92,7 @@ const List<String> tabColumnFieldKeys = [
 /// [doc] as a JSON map.
 Map<String, dynamic> tabDocumentToJson(TabDocument doc) => {
       'v': kTabDocumentCodecVersion,
+      ...doc.credits.toJson(),
       'tuning': _tuningToJson(doc.tuning),
       if (doc.timeSignature != TimeSignature.fourFour)
         'time': _timeToJson(doc.timeSignature),
@@ -223,7 +225,7 @@ TabDocument? tabDocumentFromJson(Object? raw) {
       if (voice2 is List)
         for (final c in voice2) _columnFromJson(c),
     ],
-  );
+  )..credits = ScoreCredits.fromJson(raw);
 }
 
 /// Never null: a column that cannot be read becomes an EMPTY column rather than

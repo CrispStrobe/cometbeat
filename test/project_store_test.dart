@@ -44,7 +44,7 @@ void main() {
       final store = await _store();
       await store.save('My song', _project());
 
-      final back = store.open('My song')!;
+      final back = (await store.open('My song'))!;
       expect(back.name, 'Song');
       expect(back.tracks.single.id, 'loop-1');
       expect(back.tracks.single.name, 'Groove');
@@ -56,9 +56,9 @@ void main() {
 
     test('a fresh store is empty rather than broken', () async {
       final store = await _store();
-      expect(store.list(), isEmpty);
-      expect(store.open('nothing'), isNull);
-      expect(store.find('nothing'), isNull);
+      expect(await store.list(), isEmpty);
+      expect(await store.open('nothing'), isNull);
+      expect(await store.find('nothing'), isNull);
     });
 
     test('the list is newest first', () async {
@@ -66,7 +66,7 @@ void main() {
       await store.save('old', _project(), nowMs: 1000);
       await store.save('new', _project(), nowMs: 3000);
       await store.save('middle', _project(), nowMs: 2000);
-      expect(store.list().map((s) => s.name), ['new', 'middle', 'old']);
+      expect((await store.list()).map((s) => s.name), ['new', 'middle', 'old']);
     });
 
     test('saving the same name REPLACES rather than duplicating', () async {
@@ -75,21 +75,21 @@ void main() {
       final store = await _store();
       await store.save('Song', _project(name: 'first'), nowMs: 1000);
       await store.save('Song', _project(name: 'second'), nowMs: 2000);
-      expect(store.list(), hasLength(1));
-      expect(store.open('Song')!.name, 'second');
+      expect(await store.list(), hasLength(1));
+      expect((await store.open('Song'))!.name, 'second');
     });
 
     test('a blank name saves nothing', () async {
       final store = await _store();
       await store.save('   ', _project());
-      expect(store.list(), isEmpty);
+      expect(await store.list(), isEmpty);
     });
 
     test('names are trimmed, so "Song" and "Song " are one entry', () async {
       final store = await _store();
       await store.save('Song', _project(), nowMs: 1000);
       await store.save(' Song ', _project(), nowMs: 2000);
-      expect(store.list(), hasLength(1));
+      expect(await store.list(), hasLength(1));
     });
   });
 
@@ -99,18 +99,18 @@ void main() {
       await store.save('a', _project());
       await store.save('b', _project());
       await store.delete('a');
-      expect(store.list().map((s) => s.name), ['b']);
+      expect((await store.list()).map((s) => s.name), ['b']);
       await store.delete('nothing there');
-      expect(store.list(), hasLength(1));
+      expect(await store.list(), hasLength(1));
     });
 
     test('rename keeps the project and its saved-at time', () async {
       final store = await _store();
       await store.save('before', _project(), nowMs: 4242);
       expect(await store.rename('before', 'after'), isTrue);
-      expect(store.find('before'), isNull);
-      expect(store.find('after')!.savedAtMs, 4242);
-      expect(store.open('after')!.tracks.single.id, 'loop-1');
+      expect(await store.find('before'), isNull);
+      expect((await store.find('after'))!.savedAtMs, 4242);
+      expect((await store.open('after'))!.tracks.single.id, 'loop-1');
     });
 
     test('rename REFUSES to overwrite another save', () async {
@@ -120,8 +120,8 @@ void main() {
       await store.save('keep', _project(name: 'keep me'));
       await store.save('other', _project(name: 'other one'));
       expect(await store.rename('other', 'keep'), isFalse);
-      expect(store.open('keep')!.name, 'keep me');
-      expect(store.find('other'), isNotNull);
+      expect((await store.open('keep'))!.name, 'keep me');
+      expect(await store.find('other'), isNotNull);
     });
 
     test('rename refuses a blank, a no-op, or a missing source', () async {
@@ -130,7 +130,7 @@ void main() {
       expect(await store.rename('a', '   '), isFalse);
       expect(await store.rename('a', 'a'), isFalse);
       expect(await store.rename('missing', 'b'), isFalse);
-      expect(store.list().map((s) => s.name), ['a']);
+      expect((await store.list()).map((s) => s.name), ['a']);
     });
   });
 
@@ -141,10 +141,10 @@ void main() {
         'projects_v1': 'not json at all',
       });
       final store = await _store();
-      expect(store.list(), isEmpty);
+      expect(await store.list(), isEmpty);
       // And it is still writable — the bad value is simply replaced.
       await store.save('fresh', _project());
-      expect(store.list(), hasLength(1));
+      expect(await store.list(), hasLength(1));
     });
 
     test('one unreadable entry does not cost the others', () async {
@@ -155,7 +155,7 @@ void main() {
                 '"a string where an object should be"]',
       });
       final store = await _store();
-      expect(store.list().map((s) => s.name), ['good']);
+      expect((await store.list()).map((s) => s.name), ['good']);
     });
 
     test('an entry this build cannot decode lists but opens as null', () async {
@@ -165,9 +165,19 @@ void main() {
         'projects_v1': '[{"name":"future","at":1,"p":"{\\"v\\":999}"}]',
       });
       final store = await _store();
-      expect(store.list().single.name, 'future');
-      expect(store.open('future'), isNull);
+      expect((await store.list()).single.name, 'future');
+      expect(await store.open('future'), isNull);
     });
+  });
+
+  test('a clock correction cannot evict the project being saved', () async {
+    final store = await _store();
+    for (var i = 0; i < ProjectStore.maxProjects; i++) {
+      await store.save('old$i', _project(), nowMs: 1000 + i);
+    }
+    await store.save('new', _project(), nowMs: 1);
+    expect(await store.open('new'), isNotNull);
+    expect(await store.find('old0'), isNull);
   });
 
   test('the cap drops the OLDEST, never what was just saved', () async {
@@ -175,7 +185,7 @@ void main() {
     for (var i = 0; i < ProjectStore.maxProjects + 5; i++) {
       await store.save('p$i', _project(), nowMs: 1000 + i);
     }
-    final names = store.list().map((s) => s.name).toList();
+    final names = (await store.list()).map((s) => s.name).toList();
     expect(names, hasLength(ProjectStore.maxProjects));
     expect(
       names.first,

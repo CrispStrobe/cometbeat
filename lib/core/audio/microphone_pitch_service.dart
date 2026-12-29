@@ -18,6 +18,7 @@ import 'package:comet_beat/core/audio/aec_engine.dart';
 import 'package:comet_beat/core/audio/chroma_analysis.dart';
 import 'package:comet_beat/core/audio/pitch_analysis.dart';
 import 'package:comet_beat/core/audio/streaming_analyzer.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:record/record.dart';
 
 /// Why a capture session failed to start — surfaced to the UI so it can show
@@ -26,6 +27,8 @@ enum PitchCaptureError {
   permissionDenied,
   unsupported,
   alreadyRunning,
+  inputUnavailable,
+  interrupted,
   unknown
 }
 
@@ -41,11 +44,13 @@ class PitchCaptureException implements Exception {
 class MicrophonePitchService {
   MicrophonePitchService({
     PitchDetector? detector,
+    AudioRecorder? recorder,
     this.chordDetector,
     this.aec,
     this.sampleRate = 44100,
     double a4 = kDefaultA4,
-  }) : detector = detector ?? PitchDetector(sampleRate: sampleRate, a4: a4);
+  })  : _recorderOrNull = recorder,
+        detector = detector ?? PitchDetector(sampleRate: sampleRate, a4: a4);
 
   final PitchDetector detector;
 
@@ -74,7 +79,76 @@ class MicrophonePitchService {
   bool echoCancel = false;
 
   // Lazy so AEC mode (and its headless tests) never touch the `record` plugin.
-  late final AudioRecorder _recorder = AudioRecorder();
+  AudioRecorder? _recorderOrNull;
+  AudioRecorder get _recorder => _recorderOrNull ??= AudioRecorder();
+  InputDevice? _input;
+  bool _reportInterruptions = false;
+  Timer? _deviceCheck;
+
+  /// The tuner and Play Along handle stream interruptions as a stopped take.
+  /// Other consumers keep their existing stream and routing behavior.
+  void configurePracticeInput(InputDevice? device) {
+    if (_running) throw PitchCaptureException(PitchCaptureError.alreadyRunning);
+    _input = device;
+    _reportInterruptions = true;
+  }
+
+  /// Called only when the user explicitly opens the picker. In particular,
+  /// building a screen or sounding a reference never asks for permission.
+  Future<List<InputDevice>> listInputs() async {
+    if (usesAec) return const [];
+    if (!await hasPermission()) {
+      throw PitchCaptureException(PitchCaptureError.permissionDenied);
+    }
+    final devices = await _recorder.listInputDevices();
+    return {
+      for (final d in devices)
+        if (d.id.isNotEmpty && d.id != 'default') d.id: d,
+    }.values.toList();
+  }
+
+  Future<InputDevice?> _resolveInput() async {
+    final requested = _input;
+    if (requested == null) return null;
+    try {
+      final devices = await _recorder.listInputDevices();
+      for (final device in devices) {
+        if (device.id == requested.id) return device;
+      }
+    } catch (_) {
+      // We cannot confirm which microphone would open.
+    }
+    throw PitchCaptureException(PitchCaptureError.inputUnavailable);
+  }
+
+  // Some native platforms silently reroute a disconnected USB input. Web
+  // enumeration can request a fresh mic stream, so never poll it there.
+  void _watchInput(InputDevice device) {
+    if (kIsWeb) return;
+    var pending = false;
+    _deviceCheck = Timer.periodic(const Duration(seconds: 3), (timer) async {
+      if (pending) return;
+      pending = true;
+      try {
+        final devices = await _recorder.listInputDevices();
+        if (timer.isActive && !devices.any((d) => d.id == device.id)) {
+          _interrupted();
+        }
+      } catch (_) {
+        // A failed enumeration alone doesn't mean capture stopped.
+      } finally {
+        pending = false;
+      }
+    });
+  }
+
+  void _interrupted() {
+    _deviceCheck?.cancel();
+    if (_running && !_readings.isClosed) {
+      _readings.addError(PitchCaptureException(PitchCaptureError.interrupted));
+    }
+  }
+
   final StreamController<PitchReading> _readings =
       StreamController<PitchReading>.broadcast();
   final StreamController<ChordReading> _chords =
@@ -99,6 +173,9 @@ class MicrophonePitchService {
   Stream<ChordReading> get chords => _chords.stream;
 
   bool get isRunning => _running;
+
+  /// Samples between successive readings, even when a callback emits several.
+  int get readingHop => _analyzer.hop;
 
   /// Does the app have (or can it obtain) mic permission?
   Future<bool> hasPermission() => _recorder.hasPermission();
@@ -130,7 +207,9 @@ class MicrophonePitchService {
     // autoGain/noiseSuppress stay off (they reshape the waveform and skew
     // pitch/intonation). echoCancel is opt-in: only for audible-backing mode,
     // where cancelling the speaker is worth the DSP's accuracy cost.
+    final device = await _resolveInput();
     final config = RecordConfig(
+      device: device,
       encoder: AudioEncoder.pcm16bits,
       sampleRate: sampleRate,
       numChannels: 1,
@@ -148,9 +227,17 @@ class MicrophonePitchService {
     _running = true;
     _chunkSub = pcm.listen(
       _onChunk,
-      onError: _readings.addError,
+      onError: (Object error, StackTrace stack) {
+        if (_reportInterruptions) {
+          _interrupted();
+        } else {
+          _readings.addError(error, stack);
+        }
+      },
+      onDone: _reportInterruptions ? _interrupted : null,
       cancelOnError: false,
     );
+    if (device != null) _watchInput(device);
   }
 
   /// Start capture from the AEC engine's cleaned near-end stream. The cleaned
@@ -187,6 +274,8 @@ class MicrophonePitchService {
   /// Stop capturing. Safe to call when not running.
   Future<void> stop() async {
     _running = false;
+    _deviceCheck?.cancel();
+    _deviceCheck = null;
     await _chunkSub?.cancel();
     _chunkSub = null;
     _analyzer.clearBuffer();
@@ -195,7 +284,7 @@ class MicrophonePitchService {
       await engine.stop();
       return; // AEC mode never touches the (lazy) recorder
     }
-    if (await _recorder.isRecording()) {
+    if (_recorderOrNull != null && await _recorder.isRecording()) {
       await _recorder.stop();
     }
   }
@@ -203,7 +292,7 @@ class MicrophonePitchService {
   /// Release the recorder and close the stream. The service is unusable after.
   Future<void> dispose() async {
     await stop();
-    if (aec == null) await _recorder.dispose();
+    if (aec == null) await _recorderOrNull?.dispose();
     await _readings.close();
     await _chords.close();
   }

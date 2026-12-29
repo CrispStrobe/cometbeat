@@ -4,19 +4,10 @@
 
 import 'dart:io' show Platform;
 
+import 'package:comet_beat/core/audio/glint_library_io.dart';
 import 'package:comet_beat/core/audio/sf2/opus_glint_ffi.dart';
 
 export 'package:comet_beat/core/audio/sf2/encoded_audio.dart';
-
-List<String> _candidates() {
-  if (Platform.isMacOS) {
-    return const ['libglint.dylib', 'glint.framework/glint'];
-  }
-  if (Platform.isIOS) return const ['glint.framework/glint'];
-  if (Platform.isAndroid || Platform.isLinux) return const ['libglint.so'];
-  if (Platform.isWindows) return const ['glint.dll'];
-  return const [];
-}
 
 /// A glint-backed encoder, or null if glint isn't available here (then the
 /// export sheet just doesn't offer Opus/AAC — no crash, no half-written file).
@@ -33,7 +24,7 @@ EncodeAudio? loadGlintEncoder({String? libraryPath}) {
   } catch (_) {
     // Not compiled in (tests / plugin absent) → try a bundled library.
   }
-  for (final name in _candidates()) {
+  for (final name in glintLibraryCandidates()) {
     try {
       return GlintEncoder.open(name).encodeAudio;
     } catch (_) {
@@ -64,7 +55,7 @@ OpusFileDecode? loadOpusFileDecoder({String? libraryPath}) {
   } catch (_) {
     // Not compiled in → try a bundled library.
   }
-  for (final name in _candidates()) {
+  for (final name in glintLibraryCandidates()) {
     try {
       return GlintOpusFileDecoder.open(name).decodeOpusFile;
     } catch (_) {
@@ -94,7 +85,7 @@ AudioFileDecode? loadAudioDecoder({String? libraryPath}) {
   } catch (_) {
     // Not compiled in -> try a bundled library.
   }
-  for (final name in _candidates()) {
+  for (final name in glintLibraryCandidates()) {
     try {
       return GlintAudioDecoder.open(name).decodeAudioFile;
     } catch (_) {
@@ -134,7 +125,7 @@ AudioFileDecode? loadMp3Decoder({String? libraryPath}) {
   }
   final inProcess = gapless(GlintAudioDecoder.process);
   if (inProcess != null) return inProcess;
-  for (final name in _candidates()) {
+  for (final name in glintLibraryCandidates()) {
     final d = gapless(() => GlintAudioDecoder.open(name));
     if (d != null) return d;
   }

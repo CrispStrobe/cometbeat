@@ -13,6 +13,7 @@ import 'package:comet_beat/core/services/audio_service.dart';
 import 'package:comet_beat/core/services/learner_scope.dart';
 import 'package:comet_beat/core/services/settings_service.dart';
 import 'package:comet_beat/core/services/tts_service.dart';
+import 'package:comet_beat/core/storage/tutorial_history.dart';
 import 'package:comet_beat/features/games/widgets/playing_staff.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/score_theme.dart';
@@ -20,9 +21,6 @@ import 'package:comet_beat/shared/tts/narration_voice_picker.dart';
 import 'package:comet_beat/shared/tutorial/tutorial.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-
-const _seenPrefix = 'tutorial_seen_';
 
 /// Open [tutorial] as a modal sheet. Returns when the child dismisses it.
 Future<void> showTutorial(BuildContext context, Tutorial tutorial) {
@@ -42,20 +40,20 @@ Future<void> maybeShowTutorial(
   String gameId,
   Tutorial Function(AppLocalizations) build,
 ) async {
-  final prefs = await SharedPreferences.getInstance();
-  if (prefs.getBool(learnerKey('$_seenPrefix$gameId')) ?? false) return;
-  await prefs.setBool(learnerKey('$_seenPrefix$gameId'), true);
-  if (!context.mounted) return;
+  final scope = learnerKey('');
+  try {
+    if (!await TutorialHistory.markSeen(gameId)) return;
+  } catch (error) {
+    debugPrint('[Tutorial] Unable to save first visit: $error');
+  }
+  if (!context.mounted || scope != learnerKey('')) return;
   final l10n = AppLocalizations.of(context);
   if (l10n == null) return;
   await showTutorial(context, build(l10n));
 }
 
 /// Testing/reset hook: forget that [gameId]'s tutorial was seen.
-Future<void> resetTutorialSeen(String gameId) async {
-  final prefs = await SharedPreferences.getInstance();
-  await prefs.remove(learnerKey('$_seenPrefix$gameId'));
-}
+Future<void> resetTutorialSeen(String gameId) => TutorialHistory.reset(gameId);
 
 class _TutorialSheet extends StatefulWidget {
   const _TutorialSheet({required this.tutorial});

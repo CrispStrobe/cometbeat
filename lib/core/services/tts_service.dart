@@ -86,12 +86,20 @@ abstract interface class PlatformVoiceControl {
 /// The real backend, driving the `flutter_tts` plugin. Every call is guarded:
 /// on a platform/locale without a voice it degrades to silence, never a crash.
 class FlutterTtsBackend implements TtsBackend, PlatformVoiceControl {
-  FlutterTtsBackend() {
-    // A calm, child-friendly cadence. Rates are best-effort per platform.
-    _tts
-      ..setSpeechRate(0.45)
-      ..setVolume(1.0)
-      ..setPitch(1.0);
+  // Configure only when speaking. Each setting is optional, and even a
+  // missing platform channel can fail asynchronously.
+  late final Future<void> _configured = _configure();
+
+  Future<void> _configure() async {
+    try {
+      await Future.wait([
+        _tts.setSpeechRate(0.45),
+        _tts.setVolume(1.0),
+        _tts.setPitch(1.0),
+      ]);
+    } catch (_) {
+      // Use platform defaults if a setting is unsupported.
+    }
   }
 
   final FlutterTts _tts = FlutterTts();
@@ -133,6 +141,7 @@ class FlutterTtsBackend implements TtsBackend, PlatformVoiceControl {
   Future<void> speak(String text, {required String langCode}) async {
     if (text.trim().isEmpty) return;
     try {
+      await _configured;
       await _tts.stop();
       final voice = _voice;
       if (voice != null) {

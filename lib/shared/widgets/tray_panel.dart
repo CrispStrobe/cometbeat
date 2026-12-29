@@ -38,6 +38,48 @@ IconData trayIconFor(AppMode kind) => switch (kind) {
       AppMode.tab => Icons.linear_scale,
     };
 
+/// Include editor-specific losses (such as notes outside a pattern) even
+/// when the bridge itself would deliver an unchanged document.
+String musicDropSummary(
+  BuildContext context,
+  DropDecision decision,
+  List<String> warnings,
+) =>
+    warnings.isEmpty
+        ? dropSummary(decision)
+        : '${AppLocalizations.of(context)!.trackerDropLossyTitle} (${warnings.length})';
+
+Future<bool> confirmMusicDrop(
+  BuildContext context,
+  List<String> warnings, {
+  String? title,
+}) async {
+  final l10n = AppLocalizations.of(context)!;
+  return await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: Text(title ?? l10n.trackerDropLossyTitle),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [for (final line in warnings) Text(line)],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(MaterialLocalizations.of(ctx).cancelButtonLabel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(l10n.trackerDropAnyway),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
+
 /// The clipboard band.
 ///
 /// Rendered by a host when its clipboard button is on. Collapsed height is zero

@@ -7,9 +7,8 @@
 // swallowed: audio is juice, never a requirement — tests and platforms
 // without audio must not break.
 
-import 'dart:convert';
-
 import 'package:audioplayers/audioplayers.dart';
+import 'package:comet_beat/core/services/wav_source.dart';
 import 'package:flutter/foundation.dart';
 
 class LoopPlayerService {
@@ -27,12 +26,7 @@ class LoopPlayerService {
       final player = _player ??= AudioPlayer();
       await player.setReleaseMode(ReleaseMode.loop);
       await player.stop();
-      final source = kIsWeb
-          // BytesSource is not supported by the web implementation; a data
-          // URI plays fine in the browser's audio element.
-          ? UrlSource('data:audio/wav;base64,${base64Encode(wav)}')
-          : BytesSource(wav, mimeType: 'audio/wav');
-      await player.play(source, position: position);
+      await player.play(WavSource(wav), position: position);
     } catch (e) {
       if (kDebugMode) debugPrint('[LOOP] playback unavailable: $e');
     }

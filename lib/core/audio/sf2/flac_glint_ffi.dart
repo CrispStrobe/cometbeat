@@ -12,9 +12,9 @@
 //   void   glint_free(void* p);
 
 import 'dart:ffi';
-import 'dart:io' show Platform;
 import 'dart:typed_data';
 
+import 'package:comet_beat/core/audio/glint_library_io.dart';
 import 'package:ffi/ffi.dart';
 
 /// Decoded FLAC PCM: per-channel float samples (±1.0) plus the native rate.
@@ -118,23 +118,6 @@ class GlintFlac {
   }
 }
 
-/// Candidate glint library names to try, in order, per platform (same library
-/// as the Vorbis decoder — one native plugin compiles both).
-List<String> _candidates() {
-  if (Platform.isMacOS) {
-    return const [
-      'libglint_vorbis.dylib',
-      'glint_vorbis.framework/glint_vorbis',
-    ];
-  }
-  if (Platform.isIOS) return const ['glint_vorbis.framework/glint_vorbis'];
-  if (Platform.isAndroid || Platform.isLinux) {
-    return const ['libglint_vorbis.so'];
-  }
-  if (Platform.isWindows) return const ['glint_vorbis.dll'];
-  return const [];
-}
-
 /// A glint-backed [FlacDecode], or null if the glint decoder can't be loaded on
 /// this platform (then FLAC samples stay undecoded, no crash). Resolution: an
 /// explicit [libraryPath]; then the FFI plugin compiled into the app (symbols
@@ -152,7 +135,7 @@ FlacDecode? loadGlintFlac({String? libraryPath}) {
   } catch (_) {
     // Not compiled in (tests / plugin absent) → try a bundled library file.
   }
-  for (final name in _candidates()) {
+  for (final name in glintLibraryCandidates()) {
     try {
       return GlintFlac.open(name).flacDecode;
     } catch (_) {

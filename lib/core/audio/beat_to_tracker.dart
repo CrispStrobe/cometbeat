@@ -6,6 +6,8 @@
 //
 // Pure Dart → unit-tested in test/beat_to_tracker_test.dart.
 
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show DrumRowsPattern, LoopTiming;
 import 'package:comet_beat/core/audio/synth.dart' show Drum;
 import 'package:comet_beat/core/audio/tracker_engine.dart'
     show
@@ -24,7 +26,26 @@ import 'package:comet_beat/core/services/beat_bridge.dart' show SharedBeat;
 /// plays, each cell carrying that drum. [stepsPerBeat] defaults to 2 (the shared
 /// eighth grid). An empty beat still yields a valid single (kick) channel.
 TrackerSong drumSongFromBeat(SharedBeat beat, {int stepsPerBeat = 2}) {
-  final steps = beat.steps == 0 ? 16 : beat.steps;
+  final steps = beat.steps == 0 ? beat.meter.patternSteps : beat.steps;
+  return _drumSong(beat, steps, stepsPerBeat);
+}
+
+/// A clip can end in several bars of silence after its last stored hit.
+/// Its declared duration determines the row count.
+TrackerSong drumSongFromClip(DrumRowsPattern pattern, LoopTiming timing) =>
+    _drumSong(
+      SharedBeat(
+        rows: pattern.rows,
+        velocities: pattern.velocities,
+        meter: timing.meter,
+        tempoBpm: timing.tempoBpm,
+        swing: timing.swing,
+      ),
+      timing.totalSteps,
+      2,
+    );
+
+TrackerSong _drumSong(SharedBeat beat, int steps, int stepsPerBeat) {
   final fitted = beat.rowsFitted(steps);
   final active = [
     for (final d in Drum.values)
@@ -58,13 +79,19 @@ TrackerSong drumSongFromBeat(SharedBeat beat, {int stepsPerBeat = 2}) {
   // Channel-major cells: channel c (drum drums[c]) hits on its own steps. A
   // percussion channel encodes the drum in the note; a sample voice plays note
   // 60 (its natural pitch).
+  TrackerCell hit(Drum drum, int step) {
+    final gain = beat.velocityAt(drum, step);
+    return TrackerCell(
+      midi: voices[drum] != null ? 60 : drum.index,
+      volume: gain == 1.0 ? null : gain,
+    );
+  }
+
   final cells = <List<TrackerCell>>[
     for (final d in drums)
       [
         for (var s = 0; s < steps; s++)
-          fitted[d]![s]
-              ? TrackerCell(midi: voices[d] != null ? 60 : d.index, volume: 1)
-              : TrackerCell.empty,
+          fitted[d]![s] ? hit(d, s) : TrackerCell.empty,
       ],
   ];
 
@@ -72,6 +99,7 @@ TrackerSong drumSongFromBeat(SharedBeat beat, {int stepsPerBeat = 2}) {
     channels: channels,
     timing: TrackerTiming(
       rows: steps,
+      meter: beat.meter,
       stepsPerBeat: stepsPerBeat,
       tempoBpm: beat.tempoBpm.clamp(32, 255),
       // D2: the beat's swing used to be dropped here, so a shuffled beat

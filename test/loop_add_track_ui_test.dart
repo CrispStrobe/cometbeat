@@ -19,6 +19,7 @@
 import 'dart:typed_data';
 
 import 'package:comet_beat/features/games/composition/loop_mixer_screen.dart';
+import 'package:comet_beat/features/games/songs/user_songs_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -108,18 +109,114 @@ void main() {
   });
 
   group('renaming', () {
-    testWidgets('the rename row is hidden until a track is added',
+    testWidgets(
+        'rename a built-in track, undo, redo and reset to localized text',
         (tester) async {
       final game = await _open(tester);
-      expect(find.byKey(const Key('loop-rename-drums')), findsNothing);
-      await _tap(tester, const Key('loop-add-empty'));
-      final added = game.trackIds.last;
-      expect(find.byKey(Key('loop-rename-$added')), findsOneWidget);
-      expect(
-        find.byKey(const Key('loop-rename-drums')),
-        findsNothing,
-        reason: 'the base band is named by the app, in the player\'s language',
+      final defaultLabel = game.trackLabelOf('drums');
+      await _tap(tester, const Key('loop-rename-drums'));
+      await tester.enterText(
+        find.byKey(const Key('loop-rename-field')),
+        ' Kit A ',
       );
+      await tester.tap(find.byKey(const Key('loop-rename-ok')));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(game.trackLabelOf('drums'), 'Kit A');
+      game.undo();
+      expect(game.trackLabelOf('drums'), defaultLabel);
+      game.redo();
+      expect(game.trackLabelOf('drums'), 'Kit A');
+      game.renameTrack('drums', '  ');
+      expect(game.trackLabelOf('drums'), defaultLabel);
+    });
+
+    testWidgets(
+        'names survive sections, duplicate, delete, undo and slot reload',
+        (tester) async {
+      final game = await _open(tester);
+      game.renameTrack('bass', 'Low');
+      game.addRoleTrack('melody');
+      final id = game.trackIds.last;
+      game.renameTrack(id, 'Echo');
+      game.captureScene(0);
+      game.duplicateTrack(id);
+      final copy = game.trackIds.last;
+      game.captureScene(1);
+      game.launchScene(0);
+      expect(game.enabledTracks, isNot(contains(copy)));
+      expect(game.trackLabelOf(copy), 'Echo 2');
+      game.launchScene(1);
+      expect(game.enabledTracks, contains(copy));
+      expect(game.trackLabelOf(id), 'Echo');
+      await tester.runAsync(() => game.debugSaveGroove('Chorus'));
+
+      game.debugSetTuneTarget(copy);
+      game.removeCopy(copy);
+      expect(game.debugTuneTarget, isNot(copy));
+      expect(game.sceneHasTrack(1, copy), isFalse);
+      game.undo();
+      expect(game.sceneHasTrack(1, copy), isTrue);
+      expect(game.trackLabelOf(copy), 'Echo 2');
+      game.redo();
+      game.duplicateTrack(id);
+      expect(game.trackIds.last, copy);
+      expect(game.sceneHasTrack(1, copy), isFalse);
+
+      game.removeCopy(copy);
+      game.removeCopy(id);
+      game.renameTrack('bass', null);
+      expect(
+        await tester.runAsync(() => game.debugLoadGroove('Chorus')),
+        isTrue,
+      );
+      await tester.pump();
+      expect(game.trackLabelOf('bass'), 'Low');
+      expect(game.trackLabelOf(id), 'Echo');
+      expect(game.trackLabelOf(copy), 'Echo 2');
+      expect(game.enabledTracks, containsAll([id, copy]));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('renaming and undo keep session audio out of the share code',
+        (tester) async {
+      final game = await _open(tester);
+      final original = game.grooveToken;
+      final id = game.addAudioTrack(_silence(4410));
+      game.renameTrack(id, 'Rain');
+      expect(game.grooveToken, original);
+      game.undo();
+      expect(game.isAudioTrack(id), isTrue);
+      expect(game.trackLabelOf(id), isNot('Rain'));
+      game.redo();
+      expect(game.trackLabelOf(id), 'Rain');
+      game.renameTrack('bass', '深' * 40);
+      await tester.pump();
+      game.undo();
+      expect(game.isAudioTrack(id), isTrue);
+      expect(game.trackLabelOf(id), 'Rain');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'only an added lead enables notation and deleting drums resets the grid',
+        (tester) async {
+      final game = await _open(tester);
+      game.addRoleTrack('drums');
+      final kit = game.trackIds.last;
+      game.renameTrack(kit, 'Brushes');
+      game.debugSetBeatTarget(kit);
+      expect(game.hasPitchedTrack, isFalse);
+      game.addRoleTrack('melody');
+      final lead = game.trackIds.last;
+      game.renameTrack(lead, 'Top line');
+      expect(game.hasPitchedTrack, isTrue);
+      final xml = game.debugSaveToSongBook(UserSongsService());
+      expect(xml, contains('Top line'));
+      expect(xml, isNot(contains('Brushes')));
+      game.removeCopy(kit);
+      expect(game.debugBeatTarget, 'drums');
+      game.removeCopy(lead);
+      expect(game.hasPitchedTrack, isFalse);
     });
 
     testWidgets('a name replaces "Track 2" everywhere it is read',

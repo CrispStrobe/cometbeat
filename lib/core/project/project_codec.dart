@@ -10,16 +10,8 @@
 // codec. So each mode REGISTERS how its document is encoded, and this file
 // knows only that a registration exists.
 //
-// That choice pays for itself immediately, because two kinds have no codec to
-// register today:
-//
-//   * `tab` — `TabDocument` has NO serialization at all. Tab's only persistence
-//     is `saveToSongBook`, which goes through MusicXML and drops the tuning,
-//     the strings, the frets and every technique, i.e. everything that makes a
-//     tab a tab. A lossless codec is its own task (WS-L11).
-//   * `audio` — a `DawTimeline` is saveable (`daw_project.dart`) but only with
-//     a PCM render callback, which a pure container has no business holding.
-//     Its adapter registers from the DAW side, where that callback lives.
+// The app registers the native Tab and Audio codecs at startup. The other
+// three codecs are also available to headless readers and the clipboard.
 //
 // UNKNOWN AND UNREGISTERED ARE THE SAME CASE. A kind this build does not know
 // and a kind whose codec is not registered both mean "I cannot read this
@@ -35,17 +27,20 @@ import 'dart:convert';
 
 import 'package:comet_beat/core/audio/daw_tempo_map.dart';
 import 'package:comet_beat/core/audio/fx/fx_chain_codec.dart' show parseFxChain;
-import 'package:comet_beat/core/audio/loop_engine.dart' show GrooveSpec;
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show GrooveSpec, LoopMeter;
 import 'package:comet_beat/core/audio/tracker_song.dart' show TrackerSong;
 import 'package:comet_beat/core/audio/tracker_song_codec.dart'
     show trackerSongFromJson, trackerSongToJson;
 import 'package:comet_beat/core/interop/app_mode.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
+import 'package:comet_beat/core/notation/musicxml_import.dart';
 import 'package:comet_beat/core/project/project.dart';
 // The PURE core, not the Flutter `crisp_notation` barrel: MusicXML lives in
 // `crisp_notation_core`, so the score kind costs this file nothing in
 // dependencies.
 import 'package:crisp_notation_core/crisp_notation_core.dart'
-    show MultiPartScore, multiPartScoreFromMusicXml, multiPartToMusicXml;
+    show MultiPartScore, multiPartToMusicXml;
 
 /// The version WRITTEN.
 const int kProjectFormatVersion = 1;
@@ -71,7 +66,8 @@ class ProjectDocumentCodec {
   final Object? Function(Map<String, dynamic> json) decode;
 }
 
-final Map<AppMode, ProjectDocumentCodec> _codecs = {};
+// The clipboard can save or restore documents before the first project opens.
+final Map<AppMode, ProjectDocumentCodec> _codecs = Map.of(_builtIn);
 
 /// Registers [codec] for its kind, replacing any previous one.
 ///
@@ -113,11 +109,17 @@ final Map<AppMode, ProjectDocumentCodec> _builtIn = {
   ),
   AppMode.loop: ProjectDocumentCodec(
     kind: AppMode.loop,
-    encode: (doc) => doc is GrooveSpec ? {'groove': doc.toJson()} : null,
+    encode: (doc) {
+      if (doc is! GrooveSpec) return null;
+      final key = doc.meter == LoopMeter.fourFour ? 'groove' : 'meteredGroove';
+      return {key: doc.toJson()};
+    },
     decode: (json) {
-      final groove = json['groove'];
+      final metered = json.containsKey('meteredGroove');
+      if (metered && json.containsKey('groove')) return null;
+      final groove = json[metered ? 'meteredGroove' : 'groove'];
       if (groove is! Map) return null;
-      return GrooveSpec.fromJson(Map<String, dynamic>.from(groove));
+      return GrooveSpec.fromEnvelope(groove, metered: metered);
     },
   ),
   AppMode.score: ProjectDocumentCodec(
@@ -129,24 +131,15 @@ final Map<AppMode, ProjectDocumentCodec> _builtIn = {
     decode: (json) {
       final xml = json['musicxml'];
       if (xml is! String) return null;
-      return multiPartScoreFromMusicXml(xml);
+      return readMusicXmlParts(xml);
     },
   ),
 };
-
-bool _seeded = false;
-
-void _ensureSeeded() {
-  if (_seeded) return;
-  _seeded = true;
-  _codecs.addAll(_builtIn);
-}
 
 // --- Project → JSON ---------------------------------------------------------
 
 /// [project] as a JSON map.
 Map<String, dynamic> projectToJson(Project project) {
-  _ensureSeeded();
   return {
     'v': kProjectFormatVersion,
     if (project.name.isNotEmpty) 'name': project.name,
@@ -168,6 +161,7 @@ Map<String, dynamic> _trackToJson(ProjectTrack track) {
     // written back as itself, which is what lets an older build open a newer
     // file, save it, and hand it back intact.
     'kind': track.storedKindName,
+    ...track.scoreCredits.toJson(),
     if (track.name.isNotEmpty) 'name': track.name,
     if (!track.mix.isDefault) 'mix': _mixToJson(track.mix),
   };
@@ -247,7 +241,6 @@ String projectToJsonString(Project project) =>
 /// is skipped, an unknown kind is carried verbatim, an undecodable document is
 /// carried verbatim. A project should open.
 Project? projectFromJson(Object? raw) {
-  _ensureSeeded();
   if (raw is! Map) return null;
   final version = raw['v'];
   if (version is! num ||
@@ -332,6 +325,7 @@ ProjectTrack? _trackFromJson(Object? raw) {
     name: name is String ? name : '',
     mix: mix,
     document: document,
+    scoreCredits: ScoreCredits.fromJson(raw),
     unreadable: document == null ? stored : null,
   );
 }

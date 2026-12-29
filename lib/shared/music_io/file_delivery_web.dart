@@ -5,6 +5,7 @@
 
 import 'dart:js_interop';
 import 'dart:typed_data';
+import 'dart:ui' show Rect;
 
 import 'package:comet_beat/shared/music_io/file_delivery_types.dart';
 import 'package:web/web.dart' as web;
@@ -29,11 +30,10 @@ Future<DeliveryResult> deliverBytes({
   required String label,
   required String extension,
   required String mimeType,
+  Rect? sharePositionOrigin,
+  bool openInApps = false,
 }) async {
-  final blob = web.Blob(
-    [bytes.toJS].toJS,
-    web.BlobPropertyBag(type: mimeType),
-  );
+  final blob = web.Blob([bytes.toJS].toJS, web.BlobPropertyBag(type: mimeType));
   final url = web.URL.createObjectURL(blob);
   final anchor = web.HTMLAnchorElement()
     ..href = url

@@ -35,6 +35,10 @@ on:
         description: 'Build & sign only, do NOT upload'
         type: boolean
         default: true
+      upload_only:
+        description: 'Handle TestFlight distribution separately after upload'
+        type: boolean
+        default: false
       testflight_notes:
         description: 'TestFlight "What to Test" (empty = none)'
         type: string
@@ -47,11 +51,6 @@ env:
   # does not contain architectures arm64 x86_64": Xcode 27's lipo -verify_arch
   # rejects several archs at once, flutter/flutter#188346).
   FLUTTER_VERSION: '3.44.9'
-  # CrispEmbed main's pubspec says 0.17.14 but no v0.17.14 release (and so no
-  # prebuilt tarball) exists yet; the podspecs would 404. Fetch the published
-  # v0.17.12 libs instead. CometBeat only uses CrispEmbedOmr, whose C API is
-  # unchanged since 0.16. Drop once v0.17.14 is released.
-  CRISPEMBED_PREBUILT_VERSION: '0.17.12'
 
 jobs:
   build-upload:
@@ -76,6 +75,9 @@ jobs:
           set -euo pipefail
           XC=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
           sudo xcode-select -s "$XC/Contents/Developer"
+          uptime
+          memory_pressure -Q
+          df -h .
           xcodebuild -version
           SDK=$(xcrun --sdk macosx --show-sdk-version)
           echo "macosx SDK: $SDK"
@@ -83,29 +85,12 @@ jobs:
             echo "::error::macOS SDK $SDK < 27 (ITMS-90725)"; exit 1
           fi
 
-      - name: Checkout crisp_notation (sibling path dependency)
-        uses: actions/checkout@v4
-        with:
-          repository: CrispStrobe/crisp_notation
-          ref: main
-          path: crisp_notation
-
-      - name: Checkout CrispEmbed (sibling FFI path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          # Pinned for reproducible store builds: 0d3974ab (#132) carries the
-          # macOS dylib flatten fix (#128) and the CRISPEMBED_PREBUILT_VERSION
-          # override. Bump together with the env var below.
-          ref: 0d3974abe84508b994b068f66172a8d438fc7b9b
-          path: CrispEmbed
-
-      - name: Checkout onnx_runtime_dart (sibling dev path dependency)
-        uses: actions/checkout@v4
-        with:
-          repository: CrispStrobe/onnx_runtime_dart
-          ref: main
-          path: onnx_runtime_dart
+      - name: Checkout pinned sibling packages
+        working-directory: cometbeat
+        run: |
+          set -euo pipefail
+          nice -n 10 bash tool/bootstrap.sh --checkout-only
+          nice -n 10 bash tool/apple_native.sh macos
 
       - uses: subosito/flutter-action@v2
         with:
@@ -117,7 +102,7 @@ jobs:
         run: flutter config --no-enable-swift-package-manager
 
       - name: Resolve dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Import signing certificates into a temp keychain
         env:
@@ -140,13 +125,12 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign:,productbuild: \
             -s -k "$KC_PW" "$KC" >/dev/null
           echo "== codesigning identities =="
-          security find-identity -v -p codesigning "$KC"
-          echo "== all identities (the installer cert is NOT a codesigning one) =="
-          security find-identity -v "$KC"
-          # Fail LOUDLY here rather than at productbuild: the commonest setup
-          # mistake is reusing the iOS p12, which has no installer identity.
-          security find-identity -v "$KC" | grep -q "3rd Party Mac Developer Installer" \
-            || { echo "::error::MAC_DIST_P12_BASE64 has no '3rd Party Mac Developer Installer' identity — the App Store .pkg cannot be signed. Export a p12 containing BOTH identities."; exit 1; }
+          DIST_SHA=$(security find-identity -v -p codesigning "$KC" | awk '/Apple Distribution:/ {print $2}')
+          [[ "$DIST_SHA" =~ ^[0-9A-Fa-f]{40}$ ]]
+          echo "DIST_SHA=$DIST_SHA" >> "$GITHUB_ENV"
+          INSTALLER_SHA=$(security find-identity -v "$KC" | awk '/3rd Party Mac Developer Installer:/ {print $2}')
+          [[ "$INSTALLER_SHA" =~ ^[0-9A-Fa-f]{40}$ ]]
+          echo "INSTALLER_SHA=$INSTALLER_SHA" >> "$GITHUB_ENV"
 
       - name: Install provisioning profile
         env:
@@ -189,8 +173,8 @@ jobs:
             <key>method</key><string>app-store-connect</string>
             <key>teamID</key><string>${{ secrets.ASC_TEAM_ID }}</string>
             <key>signingStyle</key><string>manual</string>
-            <key>signingCertificate</key><string>Apple Distribution</string>
-            <key>installerSigningCertificate</key><string>3rd Party Mac Developer Installer</string>
+            <key>signingCertificate</key><string>$DIST_SHA</string>
+            <key>installerSigningCertificate</key><string>$INSTALLER_SHA</string>
             <key>provisioningProfiles</key>
             <dict><key>${{ env.BUNDLE_ID }}</key><string>${{ env.PROFILE_NAME }}</string></dict>
             <key>destination</key><string>export</string>
@@ -214,14 +198,16 @@ jobs:
           # macOS has no development-profile requirement for a generic macOS
           # destination, so manual Distribution signing works here and carries
           # the entitlements through.
-          PATH="/usr/bin:$PATH" flutter build macos --release --config-only
+          uptime
+          memory_pressure -Q
+          PATH="/usr/bin:$PATH" nice -n 10 flutter build macos --release --config-only
           PATH="/usr/bin:$PATH" env -u GEM_HOME -u GEM_PATH -u RUBYOPT \
             pod install --project-directory=macos
-          PATH="/usr/bin:$PATH" xcodebuild -workspace macos/Runner.xcworkspace -scheme Runner \
+          PATH="/usr/bin:$PATH" nice -n 10 xcodebuild -workspace macos/Runner.xcworkspace -scheme Runner \
             -configuration Release -destination 'generic/platform=macOS' \
             -archivePath build/macos/archive/Runner.xcarchive \
             CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="Apple Distribution" \
+            CODE_SIGN_IDENTITY="$DIST_SHA" \
             PROVISIONING_PROFILE_SPECIFIER="${{ env.PROFILE_NAME }}" \
             DEVELOPMENT_TEAM="${{ secrets.ASC_TEAM_ID }}" \
             clean archive
@@ -232,7 +218,7 @@ jobs:
             | plutil -convert xml1 -o - - | grep -q 'app-sandbox' \
             || { echo "::error::the archived .app has no app-sandbox entitlement; Apple will reject it (90296)"; exit 1; }
           echo "app-sandbox entitlement present in the archive"
-          PATH="/usr/bin:$PATH" xcodebuild -exportArchive \
+          PATH="/usr/bin:$PATH" nice -n 10 xcodebuild -exportArchive \
             -archivePath build/macos/archive/Runner.xcarchive \
             -exportPath build/macos/pkg \
             -exportOptionsPlist .appstoreconnect/ExportOptions.plist
@@ -241,12 +227,15 @@ jobs:
           echo "built: $PKG"
           pkgutil --check-signature "$PKG" | head -5
 
-      - name: Upload .pkg artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: cometbeat-pkg
-          path: cometbeat/build/macos/pkg/*.pkg
-          if-no-files-found: error
+      - name: Check signed libraries and launch on macOS
+        run: |
+          set -euo pipefail
+          APP=build/macos/archive/Runner.xcarchive/Products/Applications/CometBeat.app
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          for lib in ../CrispEmbed/flutter/crispembed/macos/Libs/*.dylib; do
+            codesign --verify --strict "$APP/Contents/Frameworks/$(basename "$lib")"
+          done
+          bash tool/apple_launch_check.sh macos "$APP"
 
       - name: Validate with App Store Connect
         run: |
@@ -256,7 +245,7 @@ jobs:
           echo "Validating $VER (build $BUILD)"
           # Validate ALWAYS, including on a dry run — it is the cheap check that
           # catches a bad signature or a duplicate build number before upload.
-          xcrun altool --validate-app -f "$PKG" --type macos \
+          xcrun altool --validate-app -f "$PKG" --type macos --apple-id "${{ secrets.ASC_APP_ID }}" \
             --apiKey "${{ secrets.ASC_KEY_ID }}" \
             --apiIssuer "${{ secrets.ASC_ISSUER_ID }}"
 
@@ -267,10 +256,6 @@ jobs:
           VER=$(grep '^version:' pubspec.yaml | sed 's/version:[[:space:]]*//; s/+.*//')
           BUILD=$(grep '^version:' pubspec.yaml | sed 's/.*+//')
           echo "Uploading $VER (build $BUILD)"
-          # ⚠️ camelCase --apiKey/--apiIssuer here, unlike the iOS job's
-          # --api-key/--api-issuer. altool accepts both spellings for
-          # --upload-package but only camelCase for --validate-app, so this job
-          # uses one spelling throughout.
           xcrun altool --upload-package "$PKG" --type macos \
             --apple-id "${{ secrets.ASC_APP_ID }}" \
             --bundle-id "${{ env.BUNDLE_ID }}" \
@@ -284,7 +269,7 @@ jobs:
       # same distributor iOS uses, pinned to MAC_OS so it cannot pick up the iOS
       # build that shares this version+build number.
       - name: Distribute on TestFlight (internal + external)
-        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+        if: ${{ github.event_name == 'push' || (!inputs.dry_run && !inputs.upload_only) }}
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -300,3 +285,12 @@ jobs:
             .venv-asc/bin/python tool/testflight_distribute.py \
               --version "$VER" --build "$BUILD" --platform MAC_OS \
               --notes "${NOTES:-}"
+
+      - name: Upload .pkg artifact
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cometbeat-pkg
+          path: cometbeat/build/macos/pkg/*.pkg
+          if-no-files-found: error
+          retention-days: 1

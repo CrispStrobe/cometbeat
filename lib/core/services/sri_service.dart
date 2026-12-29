@@ -13,9 +13,9 @@
 import 'dart:convert';
 
 import 'package:comet_beat/core/services/learner_scope.dart';
+import 'package:comet_beat/core/storage/learner_data.dart';
 import 'package:comet_beat/core/tuning.dart';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 /// SM-2 state for one tracked learning item.
 class SriItemData {
@@ -85,7 +85,6 @@ class SriService with ChangeNotifier {
   final DateTime Function() getNow;
 
   final Set<String> _alreadyReturnedThisSession = {};
-  Future<void> _lastSave = Future<void>.value();
   DateTime? _sessionStartTime;
 
   SriService({DateTime Function()? getNow}) : getNow = getNow ?? DateTime.now;
@@ -133,14 +132,21 @@ class SriService with ChangeNotifier {
     return total / count;
   }
 
+  // Never save an empty fallback over a learner whose data failed to load.
+  String? _loadedScope = learnerKey('');
+
   Future<void> loadSriData() async {
     _log('Loading SRI database from storage...');
+    final scope = learnerKey('');
+    _loadedScope = null;
+    _sriDatabase = {};
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final jsonString = prefs.getString(learnerKey(_sriStorageKey));
+      final jsonString = await LearnerData.ordered(
+        () => LearnerData.read('$scope$_sriStorageKey'),
+      );
+      if (scope != learnerKey('')) return;
       // A load also runs on a learner switch: start from empty, so a learner
       // with nothing stored does not inherit the previous one's items.
-      _sriDatabase = {};
       if (jsonString != null) {
         final jsonMap = json.decode(jsonString) as Map<String, dynamic>;
         _sriDatabase = jsonMap.map(
@@ -153,7 +159,9 @@ class SriService with ChangeNotifier {
       } else {
         _log('No SRI data found. Starting with a fresh database.');
       }
+      _loadedScope = scope;
     } catch (e) {
+      if (scope != learnerKey('')) return;
       _log('❌ Error loading SRI data: $e. Using an empty database.');
       _sriDatabase = {};
     }
@@ -163,6 +171,7 @@ class SriService with ChangeNotifier {
   }
 
   Future<void> saveSriData() async {
+    if (_loadedScope != learnerKey('')) return;
     try {
       // Snapshot key AND data before the first await: a learner switch landing
       // in that gap must not send one learner's items to the other's key.
@@ -170,16 +179,7 @@ class SriService with ChangeNotifier {
       final jsonString = json.encode(
         _sriDatabase.map((key, value) => MapEntry(key, value.toJson())),
       );
-      // Chained, so writes land in call order (see UserSongsService._save).
-      _lastSave = _lastSave.then((_) async {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(key, jsonString);
-      }).catchError((Object e) {
-        // Caught on the chain itself, so one failed write cannot stall every
-        // later one.
-        if (kDebugMode) debugPrint('[SRI] save failed: $e');
-      });
-      await _lastSave;
+      await LearnerData.save({key: jsonString});
     } catch (e) {
       _log('❌ Error saving SRI data: $e');
     }
@@ -228,8 +228,8 @@ class SriService with ChangeNotifier {
     _log('Updated "$itemId": EF=${data.easinessFactor.toStringAsFixed(2)}, '
         'Reps=${data.repetitions}');
 
-    notifyListeners();
     saveSriData();
+    notifyListeners();
   }
 
   /// IDs due for review, hardest (lowest easiness) first. Items already

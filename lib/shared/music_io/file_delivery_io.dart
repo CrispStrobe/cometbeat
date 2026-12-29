@@ -6,6 +6,7 @@
 import 'package:comet_beat/shared/music_io/file_delivery_types.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
 /// Whether this platform delivers via the OS share sheet rather than a save
@@ -47,14 +48,30 @@ Future<DeliveryResult> deliverBytes({
   required String label,
   required String extension,
   required String mimeType,
+  Rect? sharePositionOrigin,
+  bool openInApps = false,
 }) async {
   if (deliveryUsesShareSheet()) {
+    if (openInApps && defaultTargetPlatform == TargetPlatform.iOS) {
+      try {
+        final shown = await const MethodChannel(
+          'com.crispstrobe.cometbeat/document_export',
+        ).invokeMethod<bool>(
+          'present',
+          {'name': suggestedName, 'bytes': bytes},
+        );
+        if (shown == true) return const DeliveryResult(DeliveryKind.presented);
+      } on MissingPluginException {
+        // Older hosts can still offer the standard share sheet.
+      } on PlatformException catch (error) {
+        debugPrint('[Export] Document picker unavailable: ${error.code}');
+      }
+    }
     final result = await SharePlus.instance.share(
       ShareParams(
-        files: [
-          XFile.fromData(bytes, mimeType: mimeType, name: suggestedName),
-        ],
+        files: [XFile.fromData(bytes, mimeType: mimeType, name: suggestedName)],
         fileNameOverrides: [suggestedName],
+        sharePositionOrigin: sharePositionOrigin,
       ),
     );
     return result.status == ShareResultStatus.success
@@ -67,7 +84,10 @@ Future<DeliveryResult> deliverBytes({
     extension: extension,
   );
   if (path == null) return const DeliveryResult(DeliveryKind.cancelled);
-  await XFile.fromData(bytes, mimeType: mimeType, name: suggestedName)
-      .saveTo(path);
+  await XFile.fromData(
+    bytes,
+    mimeType: mimeType,
+    name: suggestedName,
+  ).saveTo(path);
   return DeliveryResult(DeliveryKind.saved, path: path);
 }

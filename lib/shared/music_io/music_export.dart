@@ -8,97 +8,28 @@
 // LilyPond/MIDI/module are multi-voice, Braille is written section-by-section
 // (each part labelled), and PDF engraves one system per line with all staves.
 
-import 'dart:async';
-import 'dart:convert';
-import 'dart:typed_data';
-
-import 'package:comet_beat/core/audio/mod/module_convert.dart'
-    show convertToMod;
-import 'package:comet_beat/core/audio/mod/module_notation.dart'
-    show multiPartToModuleDoc;
-import 'package:comet_beat/core/notation/multi_part_export.dart'
-    show multiPartToAbc, multiPartToMidi;
-import 'package:comet_beat/features/workshop/export/score_pdf.dart'
-    show exportMultiPartToPdf;
+import 'package:comet_beat/core/licensing/license_obligations.dart';
+import 'package:comet_beat/core/notation/musicxml_credits.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/music_io/file_delivery.dart';
+import 'package:comet_beat/shared/music_io/license_gate.dart';
+import 'package:comet_beat/shared/music_io/score_export.dart';
 import 'package:crisp_notation/crisp_notation.dart';
 import 'package:flutter/material.dart';
 
-/// MIME type by export extension — passed to [deliverBytes] so a share sheet's
-/// receiving app can pick a handler. Falls back to a generic binary type.
-String _mimeFor(String ext) => switch (ext) {
-      'musicxml' || 'xml' => 'application/vnd.recordare.musicxml+xml',
-      'mxl' => 'application/vnd.recordare.musicxml',
-      'mid' => 'audio/midi',
-      'pdf' => 'application/pdf',
-      'abc' || 'krn' || 'ly' || 'mei' || 'brf' => 'text/plain',
-      _ => 'application/octet-stream',
-    };
-
-/// One exportable format: a label, a file extension, and a builder that turns
-/// the score into the file's bytes (string writers are utf8-encoded here).
-class _ExportFormat {
-  const _ExportFormat(this.label, this.ext, this.build);
-  final String label;
-  final String ext;
-  final FutureOr<Uint8List> Function(MultiPartScore mp, List<String> names)
-      build;
-}
-
-Uint8List _utf8(String s) => Uint8List.fromList(utf8.encode(s));
-
-final List<_ExportFormat> _kFormats = [
-  // Multi-part (every voice survives).
-  _ExportFormat(
-    'MusicXML',
-    'musicxml',
-    (mp, names) => _utf8(multiPartToMusicXml(mp, partNames: names)),
-  ),
-  _ExportFormat(
-    'MusicXML (.mxl)',
-    'mxl',
-    (mp, names) =>
-        writeMusicXmlToMxl(multiPartToMusicXml(mp, partNames: names)),
-  ),
-  _ExportFormat(
-    'ABC',
-    'abc',
-    (mp, names) => _utf8(multiPartToAbc(mp, partNames: names)),
-  ),
-  _ExportFormat('MIDI', 'mid', (mp, names) => multiPartToMidi(mp)),
-  _ExportFormat(
-    'Module (.mod)',
-    'mod',
-    (mp, names) => convertToMod(multiPartToModuleDoc(mp, title: 'SONG')),
-  ),
-  // MEI keeps every part (one <staff> per part); the rest are single-Score.
-  _ExportFormat(
-    'MEI',
-    'mei',
-    (mp, names) => _utf8(multiPartToMei(mp, partNames: names)),
-  ),
-  _ExportFormat(
-    'Humdrum **kern',
-    'krn',
-    (mp, names) => _utf8(multiPartToKern(mp, partNames: names)),
-  ),
-  _ExportFormat(
-    'LilyPond',
-    'ly',
-    (mp, names) => _utf8(multiPartToLilyPond(mp, partNames: names)),
-  ),
-  _ExportFormat(
-    'Braille',
-    'brf',
-    (mp, names) => _utf8(multiPartToBraille(mp, partNames: names)),
-  ),
-  _ExportFormat(
-    'MuseScore',
-    'mscx',
-    (mp, names) => _utf8(multiPartToMscx(mp, partNames: names)),
-  ),
-  _ExportFormat('PDF', 'pdf', (mp, names) => exportMultiPartToPdf(mp)),
+const _kFormats = [
+  ExportFormat.musicxml,
+  ExportFormat.mxl,
+  ExportFormat.abc,
+  ExportFormat.mid,
+  ExportFormat.module,
+  ExportFormat.mei,
+  ExportFormat.krn,
+  ExportFormat.ly,
+  ExportFormat.brf,
+  ExportFormat.mscx,
+  ExportFormat.mscz,
+  ExportFormat.pdf,
 ];
 
 /// Shows the export picker; on pick, builds the bytes and prompts for a save
@@ -108,11 +39,19 @@ Future<void> showMusicExportSheet(
   required MultiPartScore multiPart,
   required List<String> partNames,
   required String baseName,
+  ScoreCredits credits = const ScoreCredits.empty(),
 }) async {
   final l10n = AppLocalizations.of(context)!;
   final messenger = ScaffoldMessenger.of(context);
   if (multiPart.parts.isEmpty) {
     messenger.showSnackBar(SnackBar(content: Text(l10n.musicExportEmpty)));
+    return;
+  }
+  final ScoreCredits sources;
+  try {
+    sources = credits.all.isEmpty ? musicXmlCredits(multiPart) : credits;
+  } on FormatException {
+    messenger.showSnackBar(SnackBar(content: Text(l10n.musicExportFailed)));
     return;
   }
   // Null exports the whole score; an index exports that instrument's part
@@ -168,8 +107,20 @@ Future<void> showMusicExportSheet(
                     ActionChip(
                       label: Text(f.label),
                       onPressed: () async {
-                        Navigator.of(ctx).pop();
                         final chosen = part;
+                        final works = chosen == null
+                            ? sources.all
+                            : sources.forPart(chosen, multiPart.parts.length);
+                        if (works.isNotEmpty) {
+                          final confirmed = await confirmLicenseObligations(
+                            ctx,
+                            obligationsFor(works),
+                          );
+                          if (!confirmed || !ctx.mounted || !context.mounted) {
+                            return;
+                          }
+                        }
+                        Navigator.of(ctx).pop();
                         await _exportAs(
                           context,
                           f,
@@ -182,6 +133,7 @@ Future<void> showMusicExportSheet(
                           chosen == null
                               ? baseName
                               : '$baseName - ${_partName(partNames, chosen)}',
+                          chosen == null ? sources : ScoreCredits.shared(works),
                         );
                       },
                     ),
@@ -208,15 +160,24 @@ MultiPartScore partForExport(MultiPartScore multiPart, int index) =>
 
 Future<void> _exportAs(
   BuildContext context,
-  _ExportFormat fmt,
+  ExportFormat fmt,
   MultiPartScore mp,
   List<String> names,
   String baseName,
+  ScoreCredits credits,
 ) async {
   final l10n = AppLocalizations.of(context)!;
   final messenger = ScaffoldMessenger.of(context);
   try {
-    final bytes = await fmt.build(mp, names);
+    final anchor = exportShareAnchor(context);
+    final bytes = await fmt.bytes(
+      ScoreExport(
+        score: mp.parts.first,
+        ensemble: mp,
+        names: names,
+        credits: credits,
+      ),
+    );
     // deliverBytes picks the right channel per platform: a Save dialog on
     // desktop, the OS share sheet on mobile, a browser download on web.
     final result = await deliverBytes(
@@ -224,12 +185,14 @@ Future<void> _exportAs(
       suggestedName: '$baseName.${fmt.ext}',
       label: fmt.label,
       extension: fmt.ext,
-      mimeType: _mimeFor(fmt.ext),
+      mimeType: fmt.mime,
+      sharePositionOrigin: anchor,
+      openInApps: true,
     );
     final message = switch (result.kind) {
       DeliveryKind.saved => l10n.workshopSavedTo(result.path ?? ''),
       DeliveryKind.shared || DeliveryKind.downloaded => l10n.musicExportShared,
-      DeliveryKind.cancelled => null,
+      DeliveryKind.presented || DeliveryKind.cancelled => null,
     };
     if (message != null) {
       messenger.showSnackBar(SnackBar(content: Text(message)));

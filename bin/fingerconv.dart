@@ -39,10 +39,10 @@
 // disagree on the position (literature: F1 .24–.31 across ten annotators). Treat the
 // output as a good first draft for a teacher to correct, never as ground truth.
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:comet_beat/core/notation/bowed_arranger.dart';
 import 'package:comet_beat/core/notation/bowed_score_fingering.dart';
+import 'package:comet_beat/core/notation/music_file.dart';
 import 'package:crisp_notation_core/crisp_notation_core.dart';
 
 void main(List<String> args) {
@@ -236,42 +236,16 @@ String _formatOf(String path) {
   return dot < 0 ? '' : path.substring(dot + 1).toLowerCase();
 }
 
-/// Loads [path] to a list of parts. Mirrors `tabconv.dart`'s dispatch so the two
-/// CLIs accept exactly the same inputs.
 List<Score> _loadParts(String path, String? from) {
   final file = File(path);
   if (!file.existsSync()) {
     stderr.writeln('no such file: $path');
     exit(1);
   }
-  final fmt = from ?? _formatOf(path);
-  Uint8List bytes() => file.readAsBytesSync();
-  String text() => file.readAsStringSync();
-  switch (fmt) {
-    case 'abc':
-      return multiPartScoreFromAbc(text()).parts;
-    case 'xml':
-    case 'musicxml':
-      return multiPartScoreFromMusicXml(text()).parts;
-    case 'mxl':
-      return multiPartScoreFromMusicXml(readMusicXmlFromMxl(bytes())).parts;
-    case 'mscx':
-      return multiPartScoreFromMscx(text()).parts;
-    case 'mscz':
-      return multiPartScoreFromMscx(readMscxFromMscz(bytes())).parts;
-    case 'mei':
-      return multiPartScoreFromMei(text()).parts;
-    case 'krn':
-    case 'kern':
-      return multiPartScoreFromKern(text()).parts;
-    case 'ly':
-    case 'lilypond':
-      return multiPartFromLilyPond(text()).parts;
-    case 'mid':
-    case 'midi':
-      return [scoreFromMidi(bytes())];
-    default:
-      stderr.writeln('unknown input format for $path (use --from)');
-      exit(64);
+  final fmt = (from ?? path.split('.').last).toLowerCase();
+  if (!musicFileExtensions.contains(fmt)) {
+    stderr.writeln('unknown input format for $path (use --from)');
+    exit(64);
   }
+  return decodeMusicFile('score.$fmt', file.readAsBytesSync()).parts;
 }

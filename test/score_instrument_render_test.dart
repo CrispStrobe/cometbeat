@@ -7,6 +7,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/score_instrument_render.dart';
+import 'package:comet_beat/core/audio/score_voice.dart';
+import 'package:comet_beat/core/audio/synth.dart';
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 import 'package:crisp_notation/crisp_notation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +30,69 @@ double _peak(Float64List x) {
 }
 
 void main() {
+  test('a short note releases at the written time even at 48 kHz', () {
+    const voice = PulseInstrument('pulse');
+    final pcm = renderScoreStems(
+      const [
+        [
+          ScoreStrike([], 37),
+          ScoreStrike([60], 57),
+        ],
+      ],
+      voice,
+      sampleRate: 48000,
+    );
+    expect(pcm.length, (37 + 57 + 140) * 48);
+    expect(pcm.take(37 * 48).every((s) => s == 0), isTrue);
+    expect(pcm[40 * 48].abs(), greaterThan(0.5));
+    expect(pcm[100 * 48].abs(), greaterThan(0.4));
+    expect(pcm[220 * 48].abs(), lessThan(0.02));
+    expect(pcm.last, 0);
+  });
+
+  test('a fixed window places every short note on its absolute sample', () {
+    final pcm = renderScoreStems(
+      [
+        [
+          for (var i = 0; i < 50; i++) ...[
+            const ScoreStrike([48], 17),
+            const ScoreStrike([], 16),
+          ],
+        ],
+      ],
+      const PulseInstrument('pulse'),
+      timelineSamples: 2 * kSampleRate,
+    );
+    expect(pcm.length, 2 * kSampleRate);
+    for (var i = 0; i < 50; i++) {
+      final onset = (i * 33 * kSampleRate / 1000).round();
+      expect(pcm[onset].abs(), closeTo(0.6, 1e-8));
+      expect(pcm[onset + 800], 0);
+    }
+    expect(pcm.skip(73000).every((s) => s == 0), isTrue);
+  });
+
+  test('the built-in cello follows marks without changing a sample voice', () {
+    const cello = AdditiveInstrument('cello', Instrument.cello);
+    final plain = Score.simple(notes: 'c3:q c3:q');
+    final notes = plain.measures.first.elements;
+    final marked = plain.copyWith(
+      annotations: [
+        Annotation(notes.first.id!, 'pizz.'),
+        Annotation(notes.last.id!, 'arco'),
+      ],
+    );
+    final bowed = renderScoreWithInstrument(plain, cello);
+    final changed = renderScoreWithInstrument(marked, cello);
+    expect(changed.length, kSampleRate);
+    expect(changed.take(1000), isNot(equals(bowed.take(1000))));
+    expect(changed.skip(kSampleRate ~/ 2), bowed.skip(kSampleRate ~/ 2));
+    expect(
+      renderScoreWithInstrument(plain, _voice()),
+      renderScoreWithInstrument(marked, _voice()),
+    );
+  });
+
   test('renders a score through the instrument, non-silent', () {
     final score = Score.simple(notes: 'c4:q d4 e4 f4');
     final pcm = renderScoreWithInstrument(score, _voice());
@@ -193,6 +258,43 @@ void main() {
         renderScoreWithInstrument(tied, _voice()),
         renderScoreWithInstrument(asHalf, _voice()),
       );
+    });
+
+    test('a partial tie renders like a held voice and two fresh attacks', () {
+      const bass = Pitch(Step.c);
+      const top = Pitch(Step.g);
+      final chord = NoteElement(
+        pitches: const [bass, top],
+        duration: NoteDuration.quarter,
+        tiedPitches: {bass},
+      );
+      final tied = Score(
+        clef: Clef.treble,
+        measures: [
+          Measure([chord, chord.copyWith(tiedPitches: const {})]),
+        ],
+      );
+      final comparison = Score(
+        clef: Clef.treble,
+        measures: [
+          Measure(
+            [
+              NoteElement.note(top, NoteDuration.quarter),
+              NoteElement.note(top, NoteDuration.quarter),
+            ],
+            voice2: [NoteElement.note(bass, NoteDuration.half)],
+          ),
+        ],
+      );
+      for (final voice in [
+        _voice(),
+        const AdditiveInstrument('cello', Instrument.cello),
+      ]) {
+        expect(
+          renderScoreWithInstrument(tied, voice, quarterMs: 80),
+          renderScoreWithInstrument(comparison, voice, quarterMs: 80),
+        );
+      }
     });
 
     test('a tremolo differs from the plain note but occupies the same time',

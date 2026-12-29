@@ -124,13 +124,20 @@ void main() {
   });
 
   group('gallery audition', () {
-    test('the preview render is a full loop of the style', () {
-      final wav = renderStylePreviewSync('lofi');
-      final data = readWavPcm16(wav);
-      final e = LoopEngine()..setRecipe('lofi', kStylePreviewSeed);
-      expect(data.samples.length ~/ data.channels, e.timing.totalSamples);
-      expect(data.samples.any((s) => s.abs() > 300), isTrue);
-    });
+    for (final id in ['lofi', 'waltz', 'jig']) {
+      test('the $id preview plays one full progression in its own meter', () {
+        final recipe = styleRecipeById(id)!;
+        final e = LoopEngine(meter: recipe.meter)
+          ..setRecipe(id, kStylePreviewSeed)
+          ..enabled.addAll(['drums', 'bass', 'chords', 'melody']);
+        final wav = renderStylePreviewSync(id);
+        final data = readWavPcm16(wav);
+        expect(e.timing.bars, 4);
+        expect(data.samples.length ~/ data.channels, e.timing.totalSamples);
+        expect(data.samples.any((s) => s.abs() > 300), isTrue);
+        expect(wav, e.renderLoop());
+      });
+    }
 
     testWidgets('play toggles an audition, pauses the host, stops on leave',
         (tester) async {

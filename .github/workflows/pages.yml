@@ -1,9 +1,9 @@
 name: Pages
 
 # Publishes the web build to GitHub Pages (https://crispstrobe.github.io/cometbeat/)
-# on EVERY commit to main — the sibling of deploy.yml, which ships the same build
+# on changes to web build inputs on main — the sibling of deploy.yml, which ships the same build
 # to Vercel (but only on version tags). Pages has no per-day deploy quota, so it
-# runs on every push; the `flutter build web` step self-gates a broken build (a
+# runs on web changes; the `flutter build web` step self-gates a broken build (a
 # failed build never deploys, so the last good site stays up), and
 # cancel-in-progress means rapid commits just redeploy the latest. Also runnable
 # by hand. It pushes the built site to the `gh-pages` branch (the Pages source).
@@ -13,12 +13,17 @@ name: Pages
 on:
   push:
     branches: [main]
-    # Same prose-only skip as ci.yml (2026-11-03, CI trim): nothing under docs/
-    # and no .md is bundled into the web build, so such a commit would publish
-    # byte-identical output. The site keeps the last code commit's build.
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
+    paths:
+      - 'lib/**'
+      - 'web/**'
+      - 'native/**'
+      - 'assets/**'
+      - 'pubspec.*'
+      - 'l10n.yaml'
+      - 'tool/narration_strings.json'
+      - 'tool/bootstrap.sh'
+      - 'tool/siblings.lock'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 concurrency:
@@ -40,30 +45,9 @@ jobs:
           ref: ${{ github.sha }}
 
       # crisp_notation + crisp_notation_core resolve via ../crisp_notation/... path deps.
-      - name: Checkout crisp_notation (sibling path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/crisp_notation
-          ref: main
-          path: crisp_notation
-
-      # crispembed is a native FFI path dep (../CrispEmbed/flutter/crispembed);
-      # pub get needs the sibling present even where the plugin isn't built.
-      - name: Checkout CrispEmbed (sibling FFI path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          ref: main
-          path: CrispEmbed
-
-      # onnx_runtime_dart is a dev_dependency (headless AECMOS eval in bin/); pub
-      # get resolves dev deps, so the sibling must be present even for a web build.
-      - name: Checkout onnx_runtime_dart (sibling dev path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/onnx_runtime_dart
-          ref: main
-          path: onnx_runtime_dart
+      - name: Checkout pinned sibling packages
+        working-directory: cometbeat
+        run: bash tool/bootstrap.sh --checkout-only
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -74,7 +58,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: cometbeat
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       # Neural narration for the web: RESTORE the pre-baked CC0-voice WAV assets
       # (runtime synthesis would freeze the single-threaded browser). The bake

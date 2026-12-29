@@ -84,7 +84,36 @@ class AppLocalizationsDe extends AppLocalizations {
   String get workshopInstrumentBlank => 'Leere Stimme';
 
   @override
-  String get workshopPartFingerings => 'Violoncello-Fingersatz';
+  String get workshopEditFingerings => 'Fingersatz bearbeiten';
+
+  @override
+  String get workshopReviewFingerings => 'Fingersatz prüfen';
+
+  @override
+  String get workshopCurrentFingering => 'Bisher';
+
+  @override
+  String get workshopFingeringHint =>
+      'Wähle die zu ändernden Noten aus. Noten mit Fingersatz sind zunächst abgewählt.';
+
+  @override
+  String get workshopStringNumbers => 'Saitennummern';
+
+  @override
+  String get workshopApplyFingerings => 'Übernehmen';
+
+  @override
+  String get workshopClearFingerings => 'Löschen';
+
+  @override
+  String get workshopNoFingerings => 'Keine passenden Noten in dieser Stimme.';
+
+  @override
+  String get workshopFingeringsStale =>
+      'Die Partitur wurde geändert. Prüfe den Fingersatz erneut.';
+
+  @override
+  String get workshopPartFingerings => 'Fingersatzvorschläge';
 
   @override
   String get workshopFingeringsFirst => 'Einfügen — 1. Lage';
@@ -455,6 +484,32 @@ class AppLocalizationsDe extends AppLocalizations {
   String get workshopMoveRight => 'Nach rechts';
 
   @override
+  String get workshopTransferSelection =>
+      'Auswahl in andere Stimme verschieben';
+
+  @override
+  String get workshopTransferApply => 'Verschieben';
+
+  @override
+  String get workshopTransferContiguous =>
+      'Wähle aufeinanderfolgende Noten oder Pausen in einer Stimme.';
+
+  @override
+  String get workshopTransferTransposition =>
+      'Wähle eine Instrumentalstimme mit derselben Transposition.';
+
+  @override
+  String get workshopTransferFull => 'In der Zielstimme ist kein Platz mehr.';
+
+  @override
+  String get workshopTransferLinked =>
+      'Dadurch würde ein Haltebogen, eine N-Tole, ein Legatobogen oder eine Dynamikgabel unterbrochen.';
+
+  @override
+  String get workshopTransferStructure =>
+      'Die Auswahl enthält einen Schlüssel-, Takt-, Tempo-, Tonart- oder Taktstrichwechsel.';
+
+  @override
   String get workshopExtendLeft => 'Auswahl nach links';
 
   @override
@@ -564,6 +619,112 @@ class AppLocalizationsDe extends AppLocalizations {
   String get workshopBarNumbers => 'Taktzahlen';
 
   @override
+  String get workshopBrowseScore => 'Partitur lesen';
+
+  @override
+  String get workshopBrowsePart => 'Stimme';
+
+  @override
+  String workshopSpokenNoteValue(String base) {
+    String _temp0 = intl.Intl.selectLogic(
+      base,
+      {
+        'maxima': 'Maxima Note',
+        'long': 'Longa Note',
+        'breve': 'Brevis Note',
+        'whole': 'ganze Note',
+        'half': 'halbe Note',
+        'quarter': 'Viertelnote',
+        'eighth': 'Achtelnote',
+        'sixteenth': 'Sechzehntelnote',
+        'thirtySecond': 'Zweiunddreißigstelnote',
+        'sixtyFourth': 'Vierundsechzigstelnote',
+        'oneHundredTwentyEighth': 'Hundertachtundzwanzigstelnote',
+        'twoHundredFiftySixth': 'Zweihundertsechsundfünfzigstelnote',
+        'fiveHundredTwelfth': 'Fünfhundertzwölftelnote',
+        'oneThousandTwentyFourth': 'Tausendvierundzwanzigstelnote',
+        'other': 'Note',
+      },
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String workshopSpokenRestValue(String base) {
+    String _temp0 = intl.Intl.selectLogic(
+      base,
+      {
+        'maxima': 'Maxima Pause',
+        'long': 'Longa Pause',
+        'breve': 'Brevis Pause',
+        'whole': 'ganze Pause',
+        'half': 'halbe Pause',
+        'quarter': 'Viertelpause',
+        'eighth': 'Achtelpause',
+        'sixteenth': 'Sechzehntelpause',
+        'thirtySecond': 'Zweiunddreißigstelpause',
+        'sixtyFourth': 'Vierundsechzigstelpause',
+        'oneHundredTwentyEighth': 'Hundertachtundzwanzigstelpause',
+        'twoHundredFiftySixth': 'Zweihundertsechsundfünfzigstelpause',
+        'fiveHundredTwelfth': 'Fünfhundertzwölftelpause',
+        'oneThousandTwentyFourth': 'Tausendvierundzwanzigstelpause',
+        'other': 'Pause',
+      },
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String workshopSpokenDots(int dots, String value) {
+    String _temp0 = intl.Intl.pluralLogic(
+      dots,
+      locale: localeName,
+      other: 'doppelt punktierte $value',
+      one: 'punktierte $value',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String workshopSpokenPitch(String step, String accidental, int octave) {
+    String _temp0 = intl.Intl.selectLogic(
+      accidental,
+      {
+        'doubleFlat': ' mit Doppel-Be',
+        'flat': ' mit Be',
+        'sharp': ' mit Kreuz',
+        'doubleSharp': ' mit Doppelkreuz',
+        'halfFlat': ' um einen Viertelton erniedrigt',
+        'halfSharp': ' um einen Viertelton erhöht',
+        'sesquiFlat': ' um drei Vierteltöne erniedrigt',
+        'sesquiSharp': ' um drei Vierteltöne erhöht',
+        'other': '',
+      },
+    );
+    return '$step$_temp0, Oktave $octave';
+  }
+
+  @override
+  String workshopSpokenNote(String pitches, String duration) {
+    return '$pitches, $duration';
+  }
+
+  @override
+  String workshopSpokenChord(String pitches, String duration) {
+    return 'Akkord $pitches, $duration';
+  }
+
+  @override
+  String workshopBrowseBar(int number) {
+    return 'Takt $number';
+  }
+
+  @override
+  String workshopBrowseVoice(int number) {
+    return 'Notenstimme $number';
+  }
+
+  @override
   String get workshopNoteNames => 'Notennamen';
 
   @override
@@ -621,6 +782,30 @@ class AppLocalizationsDe extends AppLocalizations {
   @override
   String get workshopPasteTokensHint =>
       'ABC (X:1 K:G GABc|d2B2|), Notennamen (c4:q d4 e4:h), LilyPond oder Scanner-Tokens';
+
+  @override
+  String get workshopVoiceLimit =>
+      'Stimmen 3 und 4 bleiben in ihren ursprünglichen Takten. Du kannst Stimmen 1 und 2 bearbeiten. Beim Aktualisieren der Projektspur müssen Rhythmus und geschützte Stimmen erhalten bleiben. Speichere Rhythmusänderungen in einer Kopie.';
+
+  @override
+  String get workshopProjectTracks => 'Projektspuren';
+
+  @override
+  String workshopProjectUpdate(String name) {
+    return '„$name“ aktualisieren';
+  }
+
+  @override
+  String get workshopProjectUpdated => 'Projektspur aktualisiert';
+
+  @override
+  String get workshopProjectBlocked =>
+      'Die Projektspur bleibt unverändert. Prüfe Rhythmus und Vortragszeichen oder füge deine Änderungen als neue Spur hinzu.';
+
+  @override
+  String workshopRhythmChanged(String part, int bar) {
+    return 'In $part weicht der Rhythmus ab Takt $bar vom Original ab. Prüfe vor dem Export das Zusammenspiel mit den Stimmen 3 und 4.';
+  }
 
   @override
   String get workshopPasteTokensLoad => 'Laden';
@@ -823,6 +1008,15 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get voicePreview => 'Tippen zum Hören · lang drücken zum Wählen';
+
+  @override
+  String voiceChoose(String name) {
+    return '$name auswählen';
+  }
+
+  @override
+  String get voiceUnavailable =>
+      'Klang konnte nicht geladen werden. Prüfe, ob die Samples noch installiert sind.';
 
   @override
   String get voicePluck => 'Zupfsaite';
@@ -1482,6 +1676,58 @@ class AppLocalizationsDe extends AppLocalizations {
   String get loopArrangementSend => 'Arrangement an den Audio-Editor senden';
 
   @override
+  String get loopArrangementLoops => 'Loops im Arrangement';
+
+  @override
+  String get loopArrangementHint =>
+      'Tippe auf einen Loop, um ihn in Loop Studio zu spielen. Zuschnitt und Mix-Effekte bleiben im Audio-Editor.';
+
+  @override
+  String get loopArrangementEmpty =>
+      'Sende einen Loop oder ein aufgenommenes Arrangement an den Audio-Editor. Die Loops erscheinen dann hier.';
+
+  @override
+  String get loopArrangementReplace => 'Durch aktuellen Loop ersetzen';
+
+  @override
+  String get loopArrangementConfirm =>
+      'Die Musik dieses Clips durch den aktuellen Loop ersetzen? Startzeit und Mix-Einstellungen bleiben erhalten.';
+
+  @override
+  String get loopArrangementChanged =>
+      'Dieser Clip wurde geändert. Wähle ihn erneut aus.';
+
+  @override
+  String get loopArrangementUndo =>
+      'Änderung im Audio-Editor rückgängig machen';
+
+  @override
+  String get loopArrangementRedo => 'Änderung im Audio-Editor wiederholen';
+
+  @override
+  String get loopSectionHint =>
+      'Abschnitt antippen, um ihn im Audio-Editor zu öffnen. Zum Sortieren gedrückt halten und ziehen.';
+
+  @override
+  String loopSectionOpen(String section) {
+    return 'Abschnitt $section im Audio-Editor öffnen';
+  }
+
+  @override
+  String get loopSectionAddTitle => 'Song als neue Spur hinzufügen?';
+
+  @override
+  String get loopSectionAddBody =>
+      'Keine Spur passt zu Reihenfolge, Timing und Mix der Abschnitte. Den ganzen Song als Loop-Clips hinzufügen und den gewählten Abschnitt markieren? Vorhandene Spuren bleiben unverändert.';
+
+  @override
+  String get loopSectionAdd => 'Spur hinzufügen und öffnen';
+
+  @override
+  String get loopSectionAudio =>
+      'Loop-Clips können keine Audiospuren übernehmen. Exportiere das Arrangement als Audio, um diese Spuren zu behalten.';
+
+  @override
   String get loopArrangementTrack => 'Loop-Studio-Arrangement';
 
   @override
@@ -1797,6 +2043,24 @@ class AppLocalizationsDe extends AppLocalizations {
   String get loopStyleNameMarch => 'Marsch';
 
   @override
+  String get loopStyleNameWaltz => 'Walzer';
+
+  @override
+  String get loopStyleNameJig => 'Jig';
+
+  @override
+  String loopStyleNewMeter(String meter) {
+    return 'Neuen Groove im $meter-Takt beginnen?';
+  }
+
+  @override
+  String get loopStyleReplaceGrid =>
+      'Du beginnst mit einer neuen Band ohne Abschnitte. Mit „Rückgängig“ holst du deinen Groove und seine Abschnitte zurück.';
+
+  @override
+  String get loopStyleStart => 'Groove starten';
+
+  @override
   String get loopStyleNameKinderlied => 'Kinderlied';
 
   @override
@@ -1845,6 +2109,16 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get loopMixerSave => 'Speichern';
+
+  @override
+  String loopMixerAssignMeter(String meter) {
+    return 'Dieses Pattern hat keine Taktart. Es wird im $meter-Takt abgespielt.';
+  }
+
+  @override
+  String loopMixerTrimSteps(int steps) {
+    return 'Nur die ersten zwei Takte passen. Am Ende entfallen $steps Schritte.';
+  }
 
   @override
   String loopMixerSlotSaved(String name) {
@@ -1945,6 +2219,11 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get loopEditorClear => 'Stimme leeren';
+
+  @override
+  String loopEditorMidiStep(String position) {
+    return 'MIDI-Schritt $position';
+  }
 
   @override
   String get loopEditorReset => 'Auf Vorlage zurücksetzen';
@@ -2145,7 +2424,13 @@ class AppLocalizationsDe extends AppLocalizations {
   String get projectTemplateSlowBand => 'Ganze Band, langsamer';
 
   @override
+  String get projectCatalog => 'Katalog';
+
+  @override
   String get projectBrowserTitle => 'Deine Musik';
+
+  @override
+  String get trayPutClip => 'Quellmusik auf die Ablage kopieren';
 
   @override
   String get trayPutSample => 'Sample in die Zwischenablage';
@@ -2704,6 +2989,26 @@ class AppLocalizationsDe extends AppLocalizations {
   String get dawAddTrack => 'Spur hinzufügen';
 
   @override
+  String get dawLaneToTracker => 'Spur im erweiterten Tracker öffnen…';
+
+  @override
+  String get dawLaneCopyTitle => 'Kopie dieser Spur öffnen?';
+
+  @override
+  String get dawLaneCopyLosses =>
+      'Der Tracker spielt ein Stereo-Sample ab Zeitnull. Pausen, Zuschnitte und Automation sind eingerechnet. Sends und Master-Effekte werden nur für diese Spur und ohne Summenlimiter berechnet. Der Pegel kann sich ändern.\n\nClips, Noten, Routing und Tempowechsel lassen sich nicht mehr einzeln bearbeiten. Das Raster nutzt das gerundete Anfangstempo. Am Ende kann Stille dazukommen. Die Originalspur bleibt hier.';
+
+  @override
+  String get dawLaneOpenCopy => 'Kopie öffnen';
+
+  @override
+  String get dawLaneNewScore => 'Neuer Notenclip…';
+
+  @override
+  String get dawLaneCopyFailed =>
+      'Spur konnte nicht gerendert werden. Prüfe, ob sie hörbar ist, oder kürze sie.';
+
+  @override
   String get dawTrackTitle => 'Spur';
 
   @override
@@ -3066,7 +3371,7 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get helpSongBookBody =>
-      '• Gespeicherte Songs stehen hier.\n• Öffnen lädt einen Song in einen Editor.\n• Das ⋮-Menü benennt um, dupliziert oder löscht.\n• Import fügt eine Datei hinzu; Lizenzen werden vorher angezeigt.';
+      '• Tippe auf ein Lied, um es abzuspielen.\n• Wähle Kopie bearbeiten neben einem mitgelieferten Stück oder im ⋮-Menü eines gespeicherten Lieds. Speichern legt einen neuen Eintrag an.\n• Über den Schulhut findest du Unterrichtsstücke nach Titel oder Melodie.\n• Teile MusicXML- oder MXL-Dateien, damit die Quellenangaben bei den Stimmen bleiben.';
 
   @override
   String get helpLibraryTitle => 'Bibliothek';
@@ -3101,7 +3406,7 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get helpTunerBody =>
-      '• Spiele einen Ton; die Nadel zeigt die Abweichung.\n• Referenzton (A4) für das Ensemble setzen.\n• Ein Instrumenten-Preset zeigt die Saitennamen.\n• Grün bedeutet gestimmt.';
+      '• Stelle den Kammerton und die Toleranz in Cent ein.\n• Wähle eine Saite und tippe auf „Ton spielen“. Ohne Auswahl hörst du A4.\n• Das Mikrofon pausiert während des Tons und schaltet sich danach wieder ein, wenn es vorher aktiv war.\n• Die Kurve zeigt die letzten fünf Sekunden. Für den Prozentwert zählen nur erkannte Töne.';
 
   @override
   String get helpSampleTitle => 'Sample-Extraktor';
@@ -4458,6 +4763,15 @@ class AppLocalizationsDe extends AppLocalizations {
   String get trackerMenuOpenLibrary => 'Öffnen und Bibliothek';
 
   @override
+  String get trackerMenuEdit => 'Bearbeiten';
+
+  @override
+  String get trackerMenuPlayback => 'Wiedergabe';
+
+  @override
+  String get trackerMenuView => 'Ansicht';
+
+  @override
   String get trackerMenuSaveExport => 'Speichern und Exportieren';
 
   @override
@@ -5042,15 +5356,15 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get trackerTutTransport =>
-      'Die Transportleiste spielt und pausiert, stoppt und springt vor/zurück. „Länge“ legt fest, wie viele Zeilen ein Pattern hat (keine 2–3 Takte mehr!), und „Tempo“ die Geschwindigkeit.';
+      'In der oberen Leiste kannst du abspielen, pausieren, stoppen und Noten aufnehmen. Wische in der Mitte der Leiste zur Seite, um Tempo und Länge zu finden. Die Länge bestimmt die Zeilenzahl pro Muster.';
 
   @override
   String get trackerTutArrange =>
-      'Baue mehrere Patterns und reihe sie zu einem Song: Füge jedes zur Reihenfolge hinzu und drücke „Song abspielen“.';
+      'Öffne „Muster“, erstelle Abschnitte und füge sie der Reihe nach zum Song hinzu. Probiere A, B, A und tippe dann auf „Song spielen“.';
 
   @override
   String get trackerTutTracks =>
-      'Füge beliebig viele Spuren hinzu, gib jeder ein eigenes Instrument und schalte sie stumm (M) oder solo (S). Du kannst sogar ein echtes .mod/.xm/.s3m/.it-Modul importieren und bearbeiten.';
+      'Gib jeder Spur ein Instrument. Tippe auf M, um sie stummzuschalten, oder auf S, um sie allein zu hören. Öffne am Handy „Weitere Aktionen“ (⋮). Unter „Bearbeiten“ kannst du Spuren hinzufügen und unter „Öffnen und Bibliothek“ ein Modul importieren.';
 
   @override
   String get myMelodyPrompt =>
@@ -5161,6 +5475,17 @@ class AppLocalizationsDe extends AppLocalizations {
   @override
   String get importScanFailed =>
       'Die Noten konnten nicht gelesen werden. Bitte ein schärferes, gerades Foto versuchen.';
+
+  @override
+  String get songEditCopy => 'Kopie bearbeiten';
+
+  @override
+  String songCopyTitle(String title) {
+    return 'Kopie von $title';
+  }
+
+  @override
+  String get songTeachingCatalog => 'Unterrichtsstücke durchsuchen';
 
   @override
   String get songEdit => 'In der Werkstatt bearbeiten';
@@ -7034,6 +7359,10 @@ class AppLocalizationsDe extends AppLocalizations {
       'Diese Datei ist keine CometBeat-Fortschrittssicherung';
 
   @override
+  String get learnerStorageFailed =>
+      'Kein Zugriff auf die Lerndaten. Prüfe den Speicher und versuche es erneut.';
+
+  @override
   String get learnerBackupSaved => 'Sicherung gespeichert';
 
   @override
@@ -7551,6 +7880,10 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get soundfontLoad => 'SoundFont laden';
+
+  @override
+  String get soundfontWebHint =>
+      'Zum Herunterladen von General-MIDI-SoundFonts brauchst du die installierte App. Wähle im Browser eine lokale .sf2- oder .sf3-Datei.';
 
   @override
   String get soundfontOpenHint =>
@@ -8625,6 +8958,28 @@ class AppLocalizationsDe extends AppLocalizations {
   String get micStop => 'Stopp';
 
   @override
+  String get micInput => 'Mikrofon';
+
+  @override
+  String get micInputHint =>
+      'Gilt für Stimmgerät und Mitspielen, bis du die App schließt.';
+
+  @override
+  String get micInputDefaultOnly => 'Nur der Systemstandard ist verfügbar.';
+
+  @override
+  String get micInputListFailed =>
+      'Mikrofone konnten nicht aufgelistet werden. Versuche es erneut oder wähle den Systemstandard.';
+
+  @override
+  String get micInputUnavailable =>
+      'Das gewählte Mikrofon ist nicht verfügbar. Schließe es wieder an oder wähle einen anderen Eingang.';
+
+  @override
+  String get micInterrupted =>
+      'Die Mikrofonverbindung wurde unterbrochen. Prüfe den Eingang und starte erneut.';
+
+  @override
   String get micPermissionDenied =>
       'Mikrofonzugriff verweigert. Aktiviere ihn in den Systemeinstellungen.';
 
@@ -8644,6 +8999,32 @@ class AppLocalizationsDe extends AppLocalizations {
   String tunerCents(String cents) {
     return '$cents Cent';
   }
+
+  @override
+  String get tunerHistory => 'Tonhöhenverlauf · 5 s';
+
+  @override
+  String get tunerInTuneShare => 'Sauber';
+
+  @override
+  String get tunerTone => 'Ton spielen';
+
+  @override
+  String get tunerOpenStrings => 'Leersaiten (Kapodaster abnehmen)';
+
+  @override
+  String get tunerOutOfRange =>
+      'Deaktivierte Saiten liegen außerhalb des Messbereichs.';
+
+  @override
+  String get tunerPlaybackFailed =>
+      'Der Referenzton konnte nicht abgespielt werden.';
+
+  @override
+  String get tunerTolerance => 'Stimmtoleranz';
+
+  @override
+  String get tunerMandolin => 'Mandoline';
 
   @override
   String get tunerReference => 'Referenzton';
@@ -8673,6 +9054,35 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get tunerStringInTune => 'Sauber gestimmt!';
+
+  @override
+  String get takeReport => 'Tonhöhenbericht';
+
+  @override
+  String get takeCsv => 'CSV exportieren';
+
+  @override
+  String get takeUnmeasured => 'Zielton nicht erkannt';
+
+  @override
+  String get takeAbsolute => 'Mittlerer Fehler';
+
+  @override
+  String get takeMeasured => 'Erfasst';
+
+  @override
+  String get takeCurrent => 'Jetzt';
+
+  @override
+  String get takePrevious => 'Zuvor';
+
+  @override
+  String get takeLegend =>
+      '+ bedeutet zu hoch, − zu tief. Der mittlere Fehler zählt beide Richtungen gleich. Erfasst zeigt, wie oft die Tonhöhe dem Zielton zugeordnet werden konnte.';
+
+  @override
+  String get takeRepeatHint =>
+      'Spiele mit demselben Tempo und Schwierigkeitsgrad erneut, um die Töne zu vergleichen.';
 
   @override
   String get playAlongScore => 'Punkte';
@@ -10605,6 +11015,26 @@ class AppLocalizationsDe extends AppLocalizations {
   String get trackerPads => 'Pads';
 
   @override
+  String get trackerMidiInput => 'MIDI-Eingang';
+
+  @override
+  String get trackerMidiUnavailable =>
+      'Kein MIDI-Zugriff. Prüfe dein Gerät oder die Browserberechtigungen.';
+
+  @override
+  String get trackerMidiEmpty =>
+      'Schließe einen MIDI-Controller an und aktualisiere die Liste.';
+
+  @override
+  String get trackerMidiWaiting => 'Warte auf den ausgewählten Controller.';
+
+  @override
+  String get trackerMidiDisconnect => 'Trennen';
+
+  @override
+  String get trackerMidiRefresh => 'Aktualisieren';
+
+  @override
   String get trackerPadsHint =>
       'Spiele Noten mit den Fingern. Bei eingeschalteter Live-Aufnahme landen sie am Abspielkopf — ein Akkord verteilt sich auf die nächsten Kanäle.';
 
@@ -10634,6 +11064,20 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get trackerDropAnyway => 'Trotzdem ablegen';
+
+  @override
+  String get fxPresetCopied => 'Effektkette kopiert';
+
+  @override
+  String get fxPresetInvalid => 'Diese Kette konnte nicht gelesen werden.';
+
+  @override
+  String get browserChannelHint =>
+      'Ziehe einen Klang oder eine Kette auf einen Kanalkopf, um das Instrument oder die Effekte zu ersetzen.';
+
+  @override
+  String get browserLaneHint =>
+      'Ziehe eine Kette auf eine Spur, um ihre Effekte zu ersetzen.';
 
   @override
   String get fxPresetsTitle => 'Gespeicherte Effekte';
@@ -10786,6 +11230,17 @@ class AppLocalizationsDe extends AppLocalizations {
 
   @override
   String get chartLoopSection => 'Diesen Teil wiederholen';
+
+  @override
+  String get chartLoopStop => 'Wiederholung beenden';
+
+  @override
+  String get chartLoopForever => 'Endlos wiederholen';
+
+  @override
+  String chartLoopRepeats(int n) {
+    return 'Noch $n Mal wiederholen';
+  }
 
   @override
   String get chartCountIn => 'Einzähltakte';

@@ -18,6 +18,7 @@ import 'dart:async';
 import 'package:comet_beat/core/audio/loop_engine.dart' show GrooveSpec;
 import 'package:comet_beat/core/audio/synth.dart' show Instrument;
 import 'package:comet_beat/core/harmony/band_playback.dart';
+import 'package:comet_beat/core/harmony/band_voice.dart';
 import 'package:comet_beat/core/harmony/chart.dart';
 import 'package:comet_beat/core/harmony/chart_analysis.dart';
 import 'package:comet_beat/core/harmony/chart_import.dart';
@@ -37,11 +38,13 @@ import 'package:comet_beat/features/games/composition/score_analysis_view.dart'
 import 'package:comet_beat/features/harmony/chart_analysis_panel.dart';
 import 'package:comet_beat/features/harmony/chart_grid_view.dart';
 import 'package:comet_beat/features/harmony/chart_library_sheet.dart';
+import 'package:comet_beat/features/harmony/chart_loop_button.dart';
 import 'package:comet_beat/features/harmony/chord_keypad.dart';
 import 'package:comet_beat/features/harmony/practice_modes.dart';
 import 'package:comet_beat/features/harmony/setlist_screen.dart';
 import 'package:comet_beat/features/harmony/streamed_band.dart';
 import 'package:comet_beat/features/harmony/transpose_sheet.dart';
+import 'package:comet_beat/features/settings/screens/voice_picker_sheet.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/tutorial/app_guides.dart';
 import 'package:comet_beat/shared/tutorial/tutorial_button.dart';
@@ -130,8 +133,8 @@ class _ChartScreenState extends State<ChartScreen> {
       );
 
   /// BB-T2 band settings: voices, count-in length and sound, the click.
-  Instrument _compVoice = Instrument.piano;
-  Instrument _bassVoice = Instrument.piano;
+  BandVoice _compVoice = const BandVoice.additive(Instrument.piano);
+  BandVoice _bassVoice = const BandVoice.additive(Instrument.piano);
   int _countInBars = 1;
   bool _clickCountIn = false;
   BandClick _click = BandClick.off;
@@ -139,8 +142,8 @@ class _ChartScreenState extends State<ChartScreen> {
   BandSettings get _bandSettings => BandSettings(
         style: _bandStyle,
         form: _bandForm,
-        compInstrument: _compVoice,
-        bassInstrument: _bassVoice,
+        compVoice: _compVoice,
+        bassVoice: _bassVoice,
         click: _click,
         clickCountIn: _clickCountIn,
       );
@@ -247,8 +250,8 @@ class _ChartScreenState extends State<ChartScreen> {
       sounding,
       style: style,
       form: form,
-      compInstrument: _compVoice,
-      bassInstrument: _bassVoice,
+      compVoice: _compVoice,
+      bassVoice: _bassVoice,
     );
 
     if (band != null) {
@@ -296,6 +299,13 @@ class _ChartScreenState extends State<ChartScreen> {
     return true;
   }
 
+  // The queue may finish a loop without changing the highlighted bar.
+  (bool, bool) get _loopState => (
+        _streamed.transport.canLoopSection,
+        _streamed.transport.loop != null,
+      );
+  var _shownLoopState = (false, false);
+
   void _tick() {
     if (_streaming) {
       _streamed.sync();
@@ -308,10 +318,13 @@ class _ChartScreenState extends State<ChartScreen> {
       final source = _streamed.current?.span?.bar.sourceBar;
       final ref =
           source == null ? null : ChartBarRef(source.section, source.bar);
-      if (ref != _playingBar || _streamed.pass != _shownPass) {
+      if (ref != _playingBar ||
+          _streamed.pass != _shownPass ||
+          _shownLoopState != _loopState) {
         setState(() {
           _playingBar = ref;
           _shownPass = _streamed.pass;
+          _shownLoopState = _loopState;
         });
       }
       return;
@@ -407,31 +420,6 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   List<BandBarSpan> get _streamedBars => _streamed.barsInPlay;
-
-  /// BB-T2: loop (or stop looping) the section that is playing, in this
-  /// chorus.
-  void _toggleSectionLoop() {
-    final t = _streamed.transport;
-    if (t.loop != null) {
-      setState(t.clearLoop);
-      return;
-    }
-    final now = _streamed.current?.span?.bar;
-    final source = now?.sourceBar;
-    if (now == null || source == null) return;
-    final bars = _streamedBars;
-    int? first;
-    int? last;
-    for (var i = 0; i < bars.length; i++) {
-      final b = bars[i].bar;
-      if (b.chorusIndex == now.chorusIndex &&
-          b.sourceBar?.section == source.section) {
-        first ??= i;
-        last = i;
-      }
-    }
-    if (first != null && last != null) setState(() => t.setLoop(first!, last!));
-  }
 
   Future<void> _editBar(ChartBarRef ref) async {
     if (_streaming) {
@@ -884,31 +872,34 @@ class _ChartScreenState extends State<ChartScreen> {
             _streamed.applyRoles();
           }
 
-          String voice(Instrument i) => switch (i) {
-                Instrument.piano => l10n.instrumentPiano,
-                Instrument.cello => l10n.instrumentCello,
-                Instrument.flute => l10n.instrumentFlute,
-                Instrument.musicBox => l10n.instrumentMusicBox,
-              };
           Widget voicePicker(BandRole role) {
             final current = role == BandRole.comp ? _compVoice : _bassVoice;
-            return DropdownButton<Instrument>(
+            return TextButton.icon(
               key: ValueKey('band-voice-${role.name}'),
-              value: current,
-              items: [
-                for (final i in Instrument.values)
-                  DropdownMenuItem(value: i, child: Text(voice(i))),
-              ],
-              onChanged: (i) {
-                if (i == null) return;
-                setSheet(() {});
+              icon: const Icon(Icons.arrow_drop_down),
+              label: Text(
+                voiceLabel(l10n, current.id),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              onPressed: () async {
+                final choice = await showVoicePicker(
+                  context,
+                  currentId: current.id,
+                  includeInstalledSfz: true,
+                );
+                if (choice == null || !mounted || !context.mounted) return;
+                final selected = choice.resolved == null
+                    ? BandVoice.builtIn(choice.id)
+                    : BandVoice.library(choice.id, choice.resolved!);
                 setState(() {
                   if (role == BandRole.comp) {
-                    _compVoice = i;
+                    _compVoice = selected;
                   } else {
-                    _bassVoice = i;
+                    _bassVoice = selected;
                   }
                 });
+                setSheet(() {});
                 _replanLive();
               },
             );
@@ -1268,13 +1259,11 @@ class _ChartScreenState extends State<ChartScreen> {
                     ),
                   // Practice owns the loop (the whole tune, round and round).
                   if (_streaming && !_practiceOn)
-                    IconButton(
+                    ChartLoopButton(
                       key: const Key('chartLoopSectionButton'),
-                      tooltip: l10n.chartLoopSection,
-                      isSelected: _streamed.transport.loop != null,
-                      icon: const Icon(Icons.repeat),
-                      selectedIcon: const Icon(Icons.repeat_on),
-                      onPressed: _toggleSectionLoop,
+                      transport: _streamed.transport,
+                      onChanged: () =>
+                          setState(() => _shownLoopState = _loopState),
                     ),
                   IconButton(
                     key: const Key('chartPracticeButton'),

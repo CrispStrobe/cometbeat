@@ -5,9 +5,10 @@ import 'dart:typed_data';
 import 'package:comet_beat/core/audio/daw_sources.dart' show ScoreSource;
 import 'package:comet_beat/core/audio/fx/fx_spec.dart';
 import 'package:comet_beat/core/audio/loop_engine.dart'
-    show LoopTiming, PatternCell, kPatternSteps;
+    show LoopMeter, LoopTiming, PatternCell;
 import 'package:comet_beat/core/audio/microphone_pitch_service.dart';
 import 'package:comet_beat/core/audio/pitch_analysis.dart';
+import 'package:comet_beat/core/audio/score_fx.dart';
 import 'package:comet_beat/core/audio/synth.dart' show wavBytes;
 import 'package:comet_beat/core/audio/tracker_engine.dart'
     show TrackerInstrument;
@@ -16,19 +17,25 @@ import 'package:comet_beat/core/audio/transcription/engine_config.dart'
     show Backend, TranscriptionStep;
 import 'package:comet_beat/core/audio/wav_io.dart'
     show readWavPcm16, wavToMonoFloat;
+import 'package:comet_beat/core/interop/annotation_codecs.dart'
+    show meterFromTimeSignature;
 import 'package:comet_beat/core/interop/drag_payload.dart';
 import 'package:comet_beat/core/interop/project_bridge.dart';
 import 'package:comet_beat/core/interop/score_to_loop.dart'
     show melodyQueryFromScore;
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/core/notation/guitar_score_fingering.dart'
     show barresFor, fingerFrettings;
+import 'package:comet_beat/core/notation/musicxml_import.dart';
 import 'package:comet_beat/core/project/project_link.dart';
+import 'package:comet_beat/core/project/project_monitor.dart';
 import 'package:comet_beat/core/services/audio_service.dart';
 import 'package:comet_beat/core/services/melody_bridge.dart';
 import 'package:comet_beat/core/services/project_service.dart';
 import 'package:comet_beat/core/services/settings_service.dart';
 import 'package:comet_beat/core/services/transcription_config_service.dart';
 import 'package:comet_beat/core/tray/tray.dart';
+import 'package:comet_beat/features/games/cello/tuner_screen.dart';
 import 'package:comet_beat/features/games/composition/advanced_tracker_screen.dart';
 import 'package:comet_beat/features/games/composition/chord_db.dart';
 import 'package:comet_beat/features/games/composition/music_inspect.dart';
@@ -36,6 +43,7 @@ import 'package:comet_beat/features/games/composition/tab_arranger.dart';
 import 'package:comet_beat/features/games/composition/tab_chord_builder.dart';
 import 'package:comet_beat/features/games/composition/tab_chords.dart';
 import 'package:comet_beat/features/games/composition/tab_document.dart';
+import 'package:comet_beat/features/games/composition/tab_editor.dart';
 import 'package:comet_beat/features/games/composition/tab_fx.dart';
 import 'package:comet_beat/features/games/composition/tab_labeler.dart';
 import 'package:comet_beat/features/games/composition/tab_mic_capture.dart';
@@ -55,6 +63,7 @@ import 'package:comet_beat/shared/daw/send_to_daw.dart';
 import 'package:comet_beat/shared/music/music_picker.dart'
     show showMelodicSearch;
 import 'package:comet_beat/shared/music_io/deliver_export.dart';
+import 'package:comet_beat/shared/music_io/license_gate.dart';
 import 'package:comet_beat/shared/tutorial/app_guides.dart';
 import 'package:comet_beat/shared/tutorial/tutorial_button.dart';
 import 'package:comet_beat/shared/widgets/fx_preset_sheet.dart';
@@ -125,8 +134,8 @@ Score parseTabFile(String fileName, Uint8List bytes) {
   return switch (ext) {
     'gp' => scoreFromGpif(readGpifFromGp(bytes)),
     'gpx' => scoreFromGpif(readGpifFromGpx(bytes)),
-    'musicxml' || 'xml' => scoreFromMusicXml(text()),
-    'mxl' => scoreFromMusicXml(readMusicXmlFromMxl(bytes)),
+    'musicxml' || 'xml' => readMusicXmlScore(text()),
+    'mxl' => readMusicXmlScore(readMusicXmlFromMxl(bytes)),
     'mid' || 'midi' => scoreFromMidi(bytes),
     'abc' => scoreFromAbc(text()),
     'ly' => scoreFromLilyPond(text()),
@@ -271,7 +280,11 @@ abstract class TabWorkshopTester {
   void loadSharedMelody();
 
   /// Loads a Song-Book song (by MusicXML) into the active track as editable tab.
-  void openSongMusicXml(String title, String musicXml);
+  void openSongMusicXml(
+    String title,
+    String musicXml, {
+    ScoreCredits credits = const ScoreCredits.empty(),
+  });
 
   /// Replaces the active track with tab parsed from ASCII-tab [text].
   void pasteAsciiTab(String text);
@@ -340,7 +353,12 @@ class TabWorkshopScreen extends StatefulWidget {
   /// When set (opened to edit an Audio Editor music clip), "Send to Audio Editor"
   /// calls this with the edited band score and pops back — an IN-PLACE round-trip
   /// that updates the source clip instead of adding a new one.
-  final void Function(MultiPartScore edited)? onReturnToDaw;
+  final void Function(MultiPartScore edited, ScoreCredits credits)?
+      onReturnToDaw;
+  final ScoreCredits initialCredits;
+
+  /// The editor owns this microphone and opens it only for note entry.
+  final MicrophonePitchService Function()? createMicrophone;
 
   /// Test seam: overrides the audio→tab transcription (default
   /// [audioToTabDocument], which downloads + runs the TabCNN model). Tests inject
@@ -355,8 +373,10 @@ class TabWorkshopScreen extends StatefulWidget {
     super.key,
     this.initialScore,
     this.initialParts,
+    this.initialCredits = const ScoreCredits.empty(),
     this.initialNames,
     this.onReturnToDaw,
+    this.createMicrophone,
     this.debugAudioToTab,
   });
 
@@ -370,10 +390,10 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   late List<TabTrack> _tracks;
   int _active = 0;
 
-  /// Undo/redo history: `(trackIndex, deep-copied columns)` snapshots, newest
+  /// Undo/redo history of track, columns and credits, newest
   /// last, capped so they never grow without bound.
-  final List<(int, List<TabColumn>)> _undoStack = [];
-  final List<(int, List<TabColumn>)> _redoStack = [];
+  final List<(int, List<TabColumn>, ScoreCredits)> _undoStack = [];
+  final List<(int, List<TabColumn>, ScoreCredits)> _redoStack = [];
   static const _maxUndo = 50;
 
   /// ⚠️ PERF: a SHALLOW list copy, not a deep one.
@@ -386,7 +406,8 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   /// snapshot needs the list to stop changing, not the columns. Structural
   /// sharing, and it is only sound because of that immutability — if a column
   /// ever gains an in-place mutator this has to go back to a deep copy.
-  (int, List<TabColumn>) _captureState() => (_active, List.of(_doc.columns));
+  (int, List<TabColumn>, ScoreCredits) _captureState() =>
+      (_active, List.of(_doc.columns), _doc.credits);
 
   /// Snapshot the active track before a mutation so [undo] can restore it. A
   /// fresh edit invalidates the redo history.
@@ -439,13 +460,14 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
     _redoStack.clear();
   }
 
-  void _restore((int, List<TabColumn>) snap) {
-    final (track, cols) = snap;
+  void _restore((int, List<TabColumn>, ScoreCredits) snap) {
+    final (track, cols, credits) = snap;
     _active = track.clamp(0, _tracks.length - 1);
     // Through the document, so `revision` moves and the engraved score is
     // re-derived: an undo that only fixed the GRID left the notation and tab
     // panes showing the edit it had just taken back.
-    _tracks[_active].doc.replaceColumns(cols);
+    _doc.replaceColumns(cols);
+    _doc.credits = credits;
     _selCol = _selCol.clamp(0, _doc.columns.length - 1);
   }
 
@@ -488,6 +510,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
 
   /// The project track this screen is editing live, if any.
   ProjectLink? _projectLink;
+  final _monitor = ProjectMonitor();
   ProjectService? _projects;
 
   ProjectLinker? get _linker {
@@ -516,7 +539,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
     _tray.add(
       kind: AppMode.tab,
       label: _sourceName ?? AppLocalizations.of(context)!.tabWorkshopTitle,
-      document: _doc,
+      document: _doc.snapshot(),
     );
     setState(() => _trayOpen = true);
   }
@@ -550,9 +573,11 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
     final link = linker.open(trackId, AppMode.tab);
     final doc = link.document;
     if (doc is! TabDocument) return false;
+    if (_playing || _countingIn) unawaited(_stopPlayback());
     setState(() {
       _tracks[_active].doc = doc;
       _projectLink = link;
+      _clearHistory();
     });
     return true;
   }
@@ -574,6 +599,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   NoteDuration _dur = NoteDuration.quarter;
   int _selCol = 0;
   int _selString = 0;
+  TabEditor get _editor => TabEditor(_doc, _selCol, _selString);
   int _bpm = 120;
   bool _inspect = false; // 🔍 Looking Glass: tap a cell to see its note + chord
   InspectInfo? _hoverInfo; // 🔍 desktop hover: the cell under the mouse's card
@@ -581,10 +607,11 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   final _focus = FocusNode();
 
   // Mic capture: play a note, it lands on the fretboard at the cursor.
-  final MicrophonePitchService _mic = MicrophonePitchService();
+  MicrophonePitchService? _mic;
   StreamSubscription<PitchReading>? _micSub;
   TabMicCapture? _capture;
   bool _listening = false;
+  bool _micBusy = false;
 
   // Playback highlight: a Ticker lights the sounding column's note id in time.
   late final Ticker _ticker;
@@ -606,16 +633,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   /// existed in the renderer and the screen was throwing it away.
   final _highlighted = ValueNotifier<Set<String>>(const {});
 
-  /// Where the last tick found the playhead in [_schedule].
-  ///
-  /// ⚠️ PERF: the tick used to scan the whole schedule EVERY frame to find the
-  /// sounding column. The schedule is sorted and time only moves forward within
-  /// a pass, so a cursor makes it O(1) amortised — the same fix the note-highway
-  /// card describes for its per-frame grader scan. Reset whenever playback
-  /// restarts, including on a loop wrap.
-  int _scheduleCursor = 0;
-  List<({int col, int start, int end, bool note})> _schedule = const [];
-  int _totalMs = 0;
+  final _playhead = TabPlayhead();
   // Practice tools (D4): loop the piece, and a speed trainer that ramps the
   // tempo one step per loop up to the authored [_bpm].
   bool _loop = false;
@@ -640,13 +658,22 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
                 ? names[i]
                 : 'Track ${i + 1}',
             TabDocument.fromScore(parts[i], Tuning.standardGuitar),
+            fxChain: scoreFxChain(parts[i].metadata),
           ),
       ];
     } else {
       final score = widget.initialScore ?? asciiTabToScore(_demoTab);
       _tracks = [
-        TabTrack('Guitar', TabDocument.fromScore(score, Tuning.standardGuitar)),
+        TabTrack(
+          'Guitar',
+          TabDocument.fromScore(score, Tuning.standardGuitar),
+          fxChain: scoreFxChain(score.metadata),
+        ),
       ];
+    }
+    for (var i = 0; i < _tracks.length; i++) {
+      _tracks[i].doc.credits =
+          ScoreCredits.shared(widget.initialCredits.forPart(i, _tracks.length));
     }
     _ticker = createTicker(_onTick);
     // Smart-fingering opt-in (Settings, on by default): load the symbolic labeler
@@ -670,8 +697,9 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
 
   @override
   void dispose() {
+    _monitor.stop();
     _micSub?.cancel();
-    _mic.dispose();
+    _mic?.dispose();
     _ticker.dispose();
     _focus.dispose();
     _highlighted.dispose();
@@ -741,23 +769,21 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   void enterFret(int fret) {
     _snapshot();
     setState(() {
-      _doc.setDuration(_selCol, _dur);
-      _doc.setFret(_selCol, _selString, fret);
+      _editor.enter(fret, _dur);
     });
   }
 
   @override
   void deleteCell() {
     _snapshot();
-    setState(() => _doc.clearCell(_selCol, _selString));
+    setState(() => _editor.clear());
   }
 
   @override
   void addColumn() {
     _snapshot();
     setState(() {
-      _doc.insertColumn(_selCol + 1);
-      _selCol = (_selCol + 1).clamp(0, _doc.columns.length - 1);
+      _selCol = _editor.addColumn();
     });
   }
 
@@ -765,8 +791,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   void removeColumnAtCursor() {
     _snapshot();
     setState(() {
-      _doc.removeColumn(_selCol);
-      _selCol = _selCol.clamp(0, _doc.columns.length - 1);
+      _selCol = _editor.removeColumn();
     });
   }
 
@@ -875,7 +900,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   bool debugDrop(MusicDragPayload payload) {
     final plan = _dropPlan(payload);
     if (plan == null) return false;
-    _commitDrop(plan.columns);
+    _commitDrop(plan.columns, payload.melodyCredits);
     return true;
   }
 
@@ -949,9 +974,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
     if (cols.isEmpty) return 0;
     _snapshot();
     setState(() {
-      final at = _selCol + 1;
-      _doc.insertColumnsAt(at, cols);
-      _selCol = (at + cols.length - 1).clamp(0, _doc.columns.length - 1);
+      _selCol = _editor.insert(cols);
     });
     return cols.length;
   }
@@ -965,18 +988,23 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   // TabDocument.fromScore.
 
   @override
-  bool get canShareMelody => _doc.columns.any((c) => c.frets.isNotEmpty);
+  bool get canShareMelody =>
+      _tuneMeter != null && _doc.columns.any((c) => c.frets.isNotEmpty);
 
   @override
   void shareMelody() {
+    final meter = _tuneMeter;
+    if (meter == null) return;
     final cells = <PatternCell>[];
     var filled = 0;
     for (final col in _doc.columns) {
-      if (filled >= kPatternSteps) break;
+      if (filled >= meter.patternSteps) break;
       final (num, den) = col.duration.fraction;
       var steps = (num * LoopTiming.stepsPerBar / den).round();
       if (steps < 1) steps = 1;
-      if (filled + steps > kPatternSteps) steps = kPatternSteps - filled;
+      if (filled + steps > meter.patternSteps) {
+        steps = meter.patternSteps - filled;
+      }
       // The melody note is the highest sounding pitch in the column (top voice).
       int? midi;
       col.frets.forEach((string, fret) {
@@ -987,12 +1015,18 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
           .add(PatternCell(midis: midi == null ? null : [midi!], steps: steps));
       filled += steps;
     }
-    if (filled < kPatternSteps) {
-      cells.add(PatternCell(steps: kPatternSteps - filled));
+    if (filled < meter.patternSteps) {
+      cells.add(PatternCell(steps: meter.patternSteps - filled));
     }
     if (cells.every((c) => c.midis == null)) return; // nothing but rests
     MelodyBridge.instance.publish(
-      SharedMelody(cells: cells, tempoBpm: _bpm, source: 'tab'),
+      SharedMelody(
+        cells: cells,
+        meter: meter,
+        tempoBpm: _bpm,
+        source: 'tab',
+        credits: _doc.credits,
+      ),
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1016,12 +1050,17 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
     return out;
   }
 
+  LoopMeter? get _tuneMeter => meterFromTimeSignature(_doc.timeSignature);
+
+  SharedMelody? get _sharedTune =>
+      MelodyBridge.instance.availableFor(meter: _tuneMeter);
+
   @override
-  bool get canLoadSharedMelody => MelodyBridge.instance.hasMelody;
+  bool get canLoadSharedMelody => _sharedTune != null;
 
   @override
   void loadSharedMelody() {
-    final shared = MelodyBridge.instance.current;
+    final shared = _sharedTune;
     if (shared == null || shared.isEmpty) return;
     // Split each cell into notatable durations, one output column each (a note
     // held across pieces keeps its MIDI so the arranger parks it on one fret).
@@ -1045,6 +1084,8 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
         TabColumn(frets: frettings[i], duration: durs[i]),
     ];
     if (_insertRun(cols) == 0) return;
+    _doc.credits =
+        ScoreCredits.shared([..._doc.credits.all, ...shared.credits.all]);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(AppLocalizations.of(context)!.tuneLoaded)),
@@ -1145,24 +1186,28 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   }
 
   Future<void> _toggleMic() async {
+    if (_micBusy) return;
     final l10n = AppLocalizations.of(context)!;
-    if (_listening) {
-      await _micSub?.cancel();
-      _micSub = null;
-      await _mic.stop();
-      if (!mounted) return;
-      setState(() => _listening = false);
-      return;
-    }
+    final mic =
+        _mic ??= widget.createMicrophone?.call() ?? MicrophonePitchService();
+    setState(() => _micBusy = true);
     try {
-      if (!await _mic.hasPermission()) {
+      if (_listening) {
+        await _micSub?.cancel();
+        _micSub = null;
+        await mic.stop();
+        if (mounted) setState(() => _listening = false);
+        return;
+      }
+      if (!await mic.hasPermission()) {
         if (!mounted) return;
         _snack(l10n.tabMicDenied);
         return;
       }
+      if (!mounted) return;
       _capture = TabMicCapture(_doc.tuning);
-      _micSub = _mic.readings.listen(_onReading);
-      await _mic.start();
+      _micSub = mic.readings.listen(_onReading);
+      await mic.start();
       if (!mounted) return;
       setState(() => _listening = true);
     } catch (_) {
@@ -1170,7 +1215,23 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
       _micSub = null;
       if (!mounted) return;
       _snack(l10n.tabMicFailed);
+    } finally {
+      if (mounted) setState(() => _micBusy = false);
     }
+  }
+
+  Future<void> _openTuner() async {
+    if (_micBusy) return;
+    // Include count-in ticks and standalone instrument previews.
+    await _stopPlayback();
+    if (!mounted || _micBusy) return;
+    // A reference tone must never be transcribed into the user's tab.
+    if (_listening) await _toggleMic();
+    if (!mounted || _listening) return;
+    final tab = (name: _tracks[_active].name, tuning: _doc.tuning, capo: _capo);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => TunerScreen.forTab(tab: tab)),
+    );
   }
 
   @override
@@ -1241,8 +1302,13 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
     // Onto the ACTIVE track, the same way the Song Book route lands a song —
     // one loading path for library music, not two that can drift apart.
     setState(() {
+      _tracks[_active].fxChain =
+          scoreFxChain(picked.score.parts.first.metadata);
       _tracks[_active].doc =
-          TabDocument.fromScore(picked.score.parts.first, _doc.tuning);
+          TabDocument.fromScore(picked.score.parts.first, _doc.tuning)
+            ..credits = ScoreCredits.shared(
+              picked.scoreCredits.forPart(0, picked.score.parts.length),
+            );
       _selCol = 0;
       _selString = 0;
       _clearHistory();
@@ -1251,8 +1317,21 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
 
   /// The whole band as a [MultiPartScore] (one part per track), transposed by
   /// the capo so exports and hand-offs match what the editor plays.
-  MultiPartScore _bandScore() =>
-      MultiPartScore([for (final t in _tracks) t.doc.toScore(capo: _capo)]);
+  MultiPartScore _bandScore() => MultiPartScore([
+        for (final track in _tracks) _trackScore(track),
+      ]);
+
+  // The notation cache is independent of changes made in the rig sheet.
+  Score _trackScore(TabTrack track) {
+    final score = track.doc.toScore(capo: _capo);
+    if (track.fxChain.isEmpty) return score;
+    return score.copyWith(
+      metadata: withScoreFxChain(score.metadata, track.fxChain),
+    );
+  }
+
+  ScoreCredits get _bandCredits =>
+      ScoreCredits.byPart(_tracks.map((track) => track.doc.credits.all));
 
   @override
   MultiPartScore debugWorkshopScore() => _bandScore();
@@ -1270,7 +1349,9 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
         if (document is! TrackerSong) return;
         Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => AdvancedTrackerScreen(initialSong: document),
+            builder: (_) => AdvancedTrackerScreen(
+              initialSong: document,
+            ),
           ),
         );
       case AppMode.score:
@@ -1279,6 +1360,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
           MaterialPageRoute(
             builder: (_) => CompositionWorkshopScreen(
               initialScore: document,
+              initialCredits: result.credits,
               initialNames: [_tracks[_active].name],
             ),
           ),
@@ -1296,6 +1378,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
       MaterialPageRoute(
         builder: (_) => CompositionWorkshopScreen(
           initialScore: _bandScore(),
+          initialCredits: _bandCredits,
           initialNames: [for (final t in _tracks) t.name],
         ),
       ),
@@ -1305,17 +1388,16 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   /// MusicXML for the whole band — multi-part when there is more than one
   /// track, else the single active track.
   String _bandMusicXml() => _tracks.length > 1
-      ? multiPartToMusicXml(
-          MultiPartScore([for (final t in _tracks) t.doc.toScore(capo: _capo)]),
-        )
-      : scoreToMusicXml(_score());
+      ? multiPartToMusicXml(_bandScore())
+      : scoreToMusicXml(_trackScore(_tracks.single));
 
   @override
   void saveToSongBook(String title) {
     final name = title.trim().isEmpty ? 'Tab' : title.trim();
     final xml = _bandMusicXml();
     context.read<UserSongsService>().addSong(
-          ImportedSong(
+          ImportedSong.fromWorkshop(
+            credits: _bandCredits,
             id: 'tab_${name}_${_doc.columns.length}',
             title: name,
             musicXml: xml,
@@ -1350,6 +1432,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
       if (!mounted) return;
       setState(() {
         _tracks[_active].doc = TabDocument.fromScore(score, _doc.tuning);
+        _tracks[_active].fxChain = scoreFxChain(score.metadata);
         _sourceName = name;
         _selCol = 0;
         _selString = 0;
@@ -1435,11 +1518,17 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   }
 
   @override
-  void openSongMusicXml(String title, String musicXml) {
+  void openSongMusicXml(
+    String title,
+    String musicXml, {
+    ScoreCredits credits = const ScoreCredits.empty(),
+  }) {
     try {
-      final score = scoreFromMusicXml(musicXml);
+      final parts = readMusicXmlParts(musicXml).parts;
       setState(() {
-        _tracks[_active].doc = TabDocument.fromScore(score, _doc.tuning);
+        _tracks[_active].fxChain = scoreFxChain(parts.first.metadata);
+        _tracks[_active].doc = TabDocument.fromScore(parts.first, _doc.tuning)
+          ..credits = ScoreCredits.shared(credits.forPart(0, parts.length));
         _sourceName = title;
         _selCol = 0;
         _selString = 0;
@@ -1531,12 +1620,17 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
         ),
       ),
     );
-    if (picked == null) return;
-    openSongMusicXml(picked.title, picked.musicXml);
+    if (picked == null || !mounted) return;
+    openSongMusicXml(
+      picked.title,
+      picked.musicXml,
+      credits: picked.scoreCredits,
+    );
   }
 
   void _clearAll() => setState(() {
         _tracks[_active].doc = TabDocument.blank(_doc.tuning);
+        _clearHistory();
         _sourceName = null;
         _selCol = 0;
         _selString = 0;
@@ -1544,7 +1638,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
 
   void _play() {
     if (_playing || _countingIn) {
-      _stopPlayback();
+      unawaited(_stopPlayback());
       return;
     }
     // Practice state resets at the START of a run (not on each loop): the speed
@@ -1580,8 +1674,9 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
     _startPlayback();
   }
 
+  int _playbackMs = 0;
+
   void _startPlayback() {
-    _scheduleCursor = 0; // a new pass starts at the beginning of the schedule
     // Audio: every track sounding together. Highlight: the ACTIVE track's own
     // column timeline (that's what the preview shows). [_playBpm] is the authored
     // [_bpm] normally, or the speed trainer's current ramp step.
@@ -1594,41 +1689,45 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
     // Mix each audible track as its own stem, scaled by its mixer volume (D2),
     // so per-track balance is audible instead of a flat merge.
     final audible = audibleTracks(_tracks).toList();
-    context.read<AudioService>().playMixedTimedChords(
-      [
-        for (final t in audible)
-          t.doc.toPlaybackEvents(
-            bpm: _playBpm,
-            capo: _capo,
-            from: from,
-            to: to,
-          ),
-      ],
-      gains: [for (final t in audible) t.volume],
-      pans: [for (final t in audible) t.pan],
-      clickBeatMs: _metronome ? (60000 / _playBpm).round() : null,
-    );
-    final schedule = <({int col, int start, int end, bool note})>[];
-    var t = 0;
-    for (var c = 0; c < events.length; c++) {
-      final (midis, ms) = events[c];
-      // The schedule keeps ABSOLUTE column ids so the right column lights up
-      // even when only a slice is playing.
-      schedule
-          .add((col: from + c, start: t, end: t + ms, note: midis.isNotEmpty));
-      t += ms;
+    final audio = context.read<AudioService>();
+    final wav = audio.soundOn
+        ? audio.mixedWavBytes(
+            [
+              for (final t in audible)
+                t.doc.toPlaybackEvents(
+                  bpm: _playBpm,
+                  capo: _capo,
+                  from: from,
+                  to: to,
+                ),
+            ],
+            gains: [for (final t in audible) t.volume],
+            pans: [for (final t in audible) t.pan],
+            clickBeatMs: _metronome ? (60000 / _playBpm).round() : null,
+          )
+        : null;
+    _playbackMs = 0;
+    _monitor.stop();
+    if (wav != null) {
+      _monitor.playWav(
+        wav,
+        projects: _projects,
+        link: _projectLink,
+        emit: audio.playWavBytes,
+        positionMs: () => _playbackMs.toDouble(),
+      );
     }
+    _playhead.reset(events, from);
     if (_ticker.isActive) _ticker.stop();
     setState(() {
-      _schedule = schedule;
-      _totalMs = t;
       _playing = true;
       _highlighted.value = const {};
     });
     _ticker.start();
   }
 
-  void _stopPlayback() {
+  Future<void> _stopPlayback() {
+    _monitor.stop();
     _playToken++; // cancels any in-flight count-in
     if (_ticker.isActive) _ticker.stop();
     setState(() {
@@ -1636,11 +1735,13 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
       _countingIn = false;
       _highlighted.value = const {};
     });
+    return context.read<AudioService>().stop();
   }
 
   void _onTick(Duration elapsed) {
     final ms = elapsed.inMilliseconds;
-    if (ms >= _totalMs) {
+    _playbackMs = ms;
+    if (ms >= _playhead.totalMs) {
       if ((_loop || _loopBar) && _playing) {
         // Speed trainer: step the tempo up one rung per loop, holding at target.
         if (_speedTrainer && _trainerTempos.isNotEmpty) {
@@ -1651,25 +1752,10 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
         _startPlayback(); // restarts the audio + ticker for the next pass
         return;
       }
-      _stopPlayback();
+      unawaited(_stopPlayback());
       return;
     }
-    // Walk forward from where the last tick stopped rather than scanning the
-    // whole schedule: entries are in time order and `ms` only grows within a
-    // pass, so anything before the cursor can no longer be sounding.
-    while (_scheduleCursor < _schedule.length &&
-        _schedule[_scheduleCursor].end <= ms) {
-      _scheduleCursor++;
-    }
-    Set<String> ids = const {};
-    for (var i = _scheduleCursor; i < _schedule.length; i++) {
-      final e = _schedule[i];
-      if (e.start > ms) break; // not started yet — nor is anything after it
-      if (e.note && ms < e.end) {
-        ids = {'t${e.col}'};
-        break;
-      }
-    }
+    final ids = _playhead.highlight(ms);
     if (!setEquals(ids, _highlighted.value)) {
       // No `setState`: only the three views read this, and they repaint without
       // relayout.
@@ -1679,6 +1765,19 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
 
   // ── Export ───────────────────────────────────────────────────────────────
   Future<void> _export(String format) async {
+    if (format == 'daw') {
+      sendToDaw();
+      return;
+    }
+    final credits =
+        format == 'gp' || format == 'musicxml' ? _bandCredits : _doc.credits;
+    if (!await confirmLicenseObligations(
+          context,
+          obligationsFor(credits.all),
+        ) ||
+        !mounted) {
+      return;
+    }
     final score = _score();
     final base = (_sourceName ?? 'tab').replaceAll(RegExp(r'\.[^.]*$'), '');
     switch (format) {
@@ -1724,8 +1823,6 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
         final pdf = await exportScoreToPdf(score, title: base);
         if (!mounted) return;
         await _saveBytes(pdf, '$base.pdf', 'PDF', const ['pdf']);
-      case 'daw':
-        sendToDaw();
     }
   }
 
@@ -1734,10 +1831,10 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
     final mp = _bandScore();
     // In-place round-trip: update the source Audio Editor clip and go back.
     if (widget.onReturnToDaw != null) {
-      widget.onReturnToDaw!(mp);
+      widget.onReturnToDaw!(mp, _bandCredits);
       Navigator.of(context).pop();
     } else {
-      sendToMultitrack(context, ScoreSource(mp));
+      sendToMultitrack(context, ScoreSource(mp), credits: _bandCredits);
     }
   }
 
@@ -1926,6 +2023,8 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
                   setState(() => _speedTrainer = !_speedTrainer);
                 case 'mic':
                   _toggleMic();
+                case 'tuner':
+                  unawaited(_openTuner());
                 case 'import':
                   openScoreFile();
                 case 'audio':
@@ -1968,6 +2067,12 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
               ),
               _menuItem('rig', Icons.graphic_eq, l10n.tabRig),
               _menuItem('mixer', Icons.tune, 'Mixer'),
+              _menuItem(
+                'tuner',
+                Icons.graphic_eq,
+                l10n.gameTuner,
+                enabled: !_micBusy,
+              ),
               CheckedPopupMenuItem(
                 value: 'countIn',
                 checked: _countIn,
@@ -2001,6 +2106,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
               ),
               CheckedPopupMenuItem(
                 value: 'mic',
+                enabled: !_micBusy,
                 checked: _listening,
                 child: Text(l10n.tabMic),
               ),
@@ -2034,7 +2140,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
                 'loadTune',
                 Icons.download,
                 l10n.tuneLoadShared,
-                enabled: MelodyBridge.instance.hasMelody,
+                enabled: canLoadSharedMelody,
               ),
               _menuItem('workshop', Icons.edit_note, l10n.tabOpenWorkshop),
               const PopupMenuDivider(),
@@ -2535,7 +2641,9 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
                             refresh();
                           },
                           items: [
-                            for (final t in tabTuningPresets)
+                            // A project may supply its own tuning object.
+                            // The dropdown needs exactly one matching value.
+                            for (final t in {...tabTuningPresets, _doc.tuning})
                               DropdownMenuItem(
                                 value: t,
                                 child: Text(_tuningLabel(t)),
@@ -2543,6 +2651,16 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
                           ],
                         ),
                       ],
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.graphic_eq),
+                      label: Text(l10n.gameTuner),
+                      onPressed: _micBusy
+                          ? null
+                          : () {
+                              Navigator.pop(ctx);
+                              unawaited(_openTuner());
+                            },
                     ),
                     // Instrument (D1): the GM voice this track exports/plays as.
                     Row(
@@ -2958,33 +3076,34 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
     // WS-X2 — the fourth and last drop target. A dragged document lands in the
     // pattern on screen; see [_dropHere] for why it lands rather than replaces.
     final droppable = DragTarget<MusicDragPayload>(
-      onWillAcceptWithDetails: (d) => _dropDecision(d.data).canDrop,
+      onWillAcceptWithDetails: (d) => _dropPlan(d.data) != null,
       onAcceptWithDetails: (d) => unawaited(_dropHere(d.data)),
       builder: (context, candidate, rejected) => Stack(
         children: [
           grid,
-          if (candidate.isNotEmpty && candidate.first != null)
-            Positioned(
-              left: 12,
-              top: 8,
-              child: Material(
-                color: scheme.primaryContainer,
-                borderRadius: BorderRadius.circular(6),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  // Say what a release would do, while the finger is down.
-                  child: Text(
-                    dropSummary(_dropDecision(candidate.first!)),
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: scheme.onPrimaryContainer,
-                        ),
+          if (candidate.firstOrNull case final payload?)
+            if (_dropPlan(payload) case final plan?)
+              Positioned(
+                left: 12,
+                top: 8,
+                child: Material(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    // Say what a release would do, while the finger is down.
+                    child: Text(
+                      musicDropSummary(context, plan.decision, plan.warnings),
+                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                            color: scheme.onPrimaryContainer,
+                          ),
+                    ),
                   ),
                 ),
               ),
-            ),
         ],
       ),
     );
@@ -3113,32 +3232,19 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   /// here — no switch-on-type, unlike Loop Studio's target.
   Future<bool> _dropHere(MusicDragPayload payload) async {
     final plan = _dropPlan(payload);
-    if (plan == null) return false;
-    if (plan.decision.needsConfirmation || plan.warnings.isNotEmpty) {
-      final proceed = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(AppLocalizations.of(ctx)!.trackerDropLossyTitle),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [for (final line in plan.warnings) Text(line)],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: Text(MaterialLocalizations.of(ctx).cancelButtonLabel),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(AppLocalizations.of(ctx)!.trackerDropAnyway),
-            ),
-          ],
-        ),
-      );
-      if (proceed != true || !mounted) return false;
+    if (plan == null) {
+      final reason = _dropDecision(payload).reason;
+      if (reason != null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(reason)));
+      }
+      return false;
     }
-    _commitDrop(plan.columns);
+    if (plan.warnings.isNotEmpty) {
+      final proceed = await confirmMusicDrop(context, plan.warnings);
+      if (!proceed || !mounted) return false;
+    }
+    _commitDrop(plan.columns, payload.melodyCredits);
     return true;
   }
 
@@ -3168,10 +3274,7 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
       decision: decision,
       columns: document.columns,
       warnings: <String>[
-        if (decision.report case final report?) ...[
-          for (final lost in report.lost) '• $lost',
-          for (final near in report.approximated) '~ $near',
-        ],
+        ...decision.warnings,
         if (silent > 0)
           '• $silent frets sit on strings this instrument does not have — '
               'they are kept, but you will not hear them',
@@ -3188,10 +3291,11 @@ class _TabWorkshopScreenState extends State<TabWorkshopScreen>
   }
 
   /// Write dropped columns in, as ONE undoable edit.
-  void _commitDrop(List<TabColumn> columns) {
+  void _commitDrop(List<TabColumn> columns, ScoreCredits credits) {
     _snapshot();
     setState(() {
       _doc.replaceColumns([for (final c in columns) c.copy()]);
+      _doc.credits = credits;
       _selCol = 0;
       _selString = 0;
     });

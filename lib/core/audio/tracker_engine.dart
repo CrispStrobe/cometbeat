@@ -29,6 +29,7 @@ import 'package:comet_beat/core/audio/crisp_dsp/subtractive.dart';
 import 'package:comet_beat/core/audio/crisp_dsp/voice_fx.dart';
 import 'package:comet_beat/core/audio/fx/fx_chain.dart';
 import 'package:comet_beat/core/audio/fx/fx_spec.dart';
+import 'package:comet_beat/core/audio/loop_timing.dart';
 import 'package:comet_beat/core/audio/macro_sequence.dart';
 import 'package:comet_beat/core/audio/mod/opl_voice.dart'
     show OplInstrument, kOplPresets;
@@ -39,28 +40,36 @@ import 'package:comet_beat/core/audio/tracker_replay.dart';
 
 export 'package:comet_beat/core/audio/tracker_effects.dart' show TrackerEffect;
 
-/// The musical clock a pattern renders against. [rows] steps at [stepsPerBeat]
-/// steps per beat, [tempoBpm] BPM. Pick values whose step length is an integral
-/// number of ms (and of samples at 44.1 kHz) so every channel sums to exactly
-/// the same sample count and the loop seam stays click-free — e.g. 120 BPM with
-/// 4 steps/beat gives a 125 ms step. (Non-integral choices still play; they just
-/// lean on mixStems' shorter-stem padding.)
+/// Tracker rows count subdivisions of a quarter. Older 4/4 songs keep
+/// their integer step clock. Other signatures follow Loop Studio's bars.
 class TrackerTiming {
   const TrackerTiming({
     this.tempoBpm = 120,
     this.rows = 16,
     this.stepsPerBeat = 4,
-    this.swing = 0.0,
+    this.meter = LoopMeter.fourFour,
+    double swing = 0.0,
     this.rowStartOverride,
     this.rowOnsetMsOverride,
-  })  : assert(tempoBpm > 0),
+  })  : swing = meter == LoopMeter.sixEight ? 0.0 : swing,
+        assert(tempoBpm > 0),
         assert(rows > 0),
         assert(stepsPerBeat > 0),
         assert(swing >= 0 && swing < 1);
 
   final int tempoBpm;
   final int rows;
+
+  /// Rows per quarter note, even in compound time.
   final int stepsPerBeat;
+  final LoopMeter meter;
+  int get rowsPerBar => stepsPerBeat * meter.stepsPerBar ~/ 2;
+
+  LoopTiming get _loop =>
+      LoopTiming(tempoBpm: tempoBpm, meter: meter, swing: swing);
+
+  int get barMs =>
+      meter == LoopMeter.fourFour ? rowsPerBar * stepMs : _loop.barMs;
 
   /// Swing: 0 = straight. Delays each off-beat (odd) step's onset by
   /// `swing * stepMs` (≈0.66 = a triplet shuffle) — the even step rings longer,
@@ -83,7 +92,41 @@ class TrackerTiming {
 
   int get beatMs => 60000 ~/ tempoBpm;
   int get stepMs => beatMs ~/ stepsPerBeat;
-  int get totalMs => stepMs * rows;
+  int get totalMs => durationForRows(rows);
+
+  /// The end of a partial pattern never includes an offbeat delay.
+  int durationForRows(int count) {
+    if (meter == LoopMeter.fourFour) return stepMs * count;
+    if (count % rowsPerBar == 0) return count ~/ rowsPerBar * barMs;
+    return _gridMs(count, LoopTiming(tempoBpm: tempoBpm, meter: meter)).round();
+  }
+
+  /// Align every eighth with Loop Studio. Interpolate finer tracker rows
+  /// between those boundaries without accumulating rounding across bars.
+  double _gridMs(int row, LoopTiming clock) {
+    final eighth = row * 2 ~/ stepsPerBeat;
+    final start = clock.boundaryMs(eighth);
+    final part = row * 2 % stepsPerBeat;
+    if (part == 0) return start.toDouble();
+    return start + (clock.boundaryMs(eighth + 1) - start) * part / stepsPerBeat;
+  }
+
+  int rowAtMs(int elapsed) {
+    if (totalMs == 0) return 0;
+    final phase = elapsed % totalMs;
+    var low = 0;
+    var high = rows;
+    while (high - low > 1) {
+      final mid = (low + high) ~/ 2;
+      if (stepOnsetMs(mid).round() <= phase) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  }
+
   int get totalSamples => rowStartOverride != null
       ? rowStartOverride!.last
       : (totalMs * kSampleRate) ~/ 1000;
@@ -92,7 +135,11 @@ class TrackerTiming {
   /// The onset time (ms) of [step], swing-aware (off-beats delayed).
   double stepOnsetMs(int step) => rowOnsetMsOverride != null
       ? rowOnsetMsOverride![step]
-      : step * stepMs + (step.isOdd ? swing * stepMs : 0.0);
+      : meter == LoopMeter.fourFour
+          ? step * stepMs + (step.isOdd ? swing * stepMs : 0.0)
+          : step == rows
+              ? totalMs.toDouble()
+              : _gridMs(step, _loop);
 
   /// The onset sample of [step], swing-aware.
   int stepStartSample(int step) => rowStartOverride != null
@@ -103,12 +150,14 @@ class TrackerTiming {
     int? tempoBpm,
     int? rows,
     int? stepsPerBeat,
+    LoopMeter? meter,
     double? swing,
   }) =>
       TrackerTiming(
         tempoBpm: tempoBpm ?? this.tempoBpm,
         rows: rows ?? this.rows,
         stepsPerBeat: stepsPerBeat ?? this.stepsPerBeat,
+        meter: meter ?? this.meter,
         swing: swing ?? this.swing,
       );
 }
@@ -1182,14 +1231,16 @@ class PercussionInstrument implements TrackerInstrument {
     Float64List? into,
   }) {
     final hits = <(int, Drum)>[];
+    final gains = <double>[];
     for (var step = 0; step < cells.length; step++) {
       final midi = cells[step].midi;
       if (midi != null) {
         final idx = midi.clamp(0, Drum.values.length - 1);
         hits.add((timing.stepOnsetMs(step).round(), Drum.values[idx]));
+        gains.add((cells[step].volume ?? 1.0).clamp(0.0, 1.0));
       }
     }
-    return renderDrumPattern(hits, totalMs: timing.totalMs);
+    return renderDrumPattern(hits, totalMs: timing.totalMs, gains: gains);
   }
 }
 
@@ -1989,6 +2040,7 @@ double _envelopeTime(
 class TrackerChannel {
   TrackerChannel({
     required this.id,
+    this.name,
     required this.instrument,
     required int rows,
     this.gain = 0.6,
@@ -2032,6 +2084,7 @@ class TrackerChannel {
   factory TrackerChannel.derivedFrom(
     TrackerChannel source, {
     String? id,
+    String? name,
     TrackerInstrument? instrument,
     int? rows,
     double? gain,
@@ -2045,6 +2098,7 @@ class TrackerChannel {
     final n = rows ?? cells?.length ?? source.cells.length;
     return TrackerChannel(
       id: id ?? source.id,
+      name: name ?? source.name,
       instrument: instrument ?? source.instrument,
       rows: n,
       gain: gain ?? source.gain,
@@ -2058,6 +2112,9 @@ class TrackerChannel {
   }
 
   final String id;
+
+  /// Optional player label, independent of the channel and instrument ids.
+  final String? name;
 
   /// The replay rules this channel plays under — see [ReplayProfile].
   ///
@@ -2309,7 +2366,7 @@ class TrackerEngine {
   }
 
   // Rendered stem per channel index (at the current timing) and the mixed WAV.
-  final Map<int, Float64List> _stemCache = {};
+  final Map<int, ({Float64List samples, double trim})> _stemCache = {};
   Uint8List? _wav;
 
   int get rows => _timing.rows;
@@ -2489,7 +2546,7 @@ class TrackerEngine {
   double channelRms(int channel, int startSample, int windowSamples) {
     final ch = channels[channel];
     if (ch.muted || !ch.hasAnyNote) return 0;
-    final s = _stem(channel);
+    final s = _stem(channel).samples;
     if (s.isEmpty) return 0;
     var sum = 0.0;
     var n = 0;
@@ -2503,16 +2560,21 @@ class TrackerEngine {
     return n == 0 ? 0 : sqrt(sum / n) * ch.gain;
   }
 
-  Float64List _stem(int channel) =>
+  ({Float64List samples, double trim}) _stem(int channel) =>
       _stemCache[channel] ??= _renderWithDynamics(channel);
 
   /// The raw PCM waveform of a channel for visualization (oscilloscopes).
-  Float64List getStem(int channel) => _stem(channel);
+  Float64List getStem(int channel) => _stem(channel).samples;
+
+  MixStem _mixStem(int channel) {
+    final stem = _stem(channel);
+    return (samples: stem.samples, gain: channels[channel].gain * stem.trim);
+  }
 
   /// Renders a channel, then scales each note's sample range by that note's
   /// [TrackerCell.volume] (a soft/ghost note) — a renderer-agnostic volume
   /// column: additive, sfxr, sampled and percussion voices all honour it.
-  Float64List _renderWithDynamics(int channel) {
+  ({Float64List samples, double trim}) _renderWithDynamics(int channel) {
     final ch = channels[channel];
     final buf = ch.instrument.renderChannel(ch.cells, _timing);
     var startStep = 0;
@@ -2532,9 +2594,34 @@ class TrackerEngine {
     final withVol = applyVolumeColumn(buf, ch.cells, _timing);
     // A2: a hand-edited FxSpec chain wins; otherwise the legacy presets render
     // through exactly the old path, so preset-only songs stay byte-identical.
-    return ch.fxChain.isNotEmpty
-        ? applyFxChain(withVol, ch.fxChain, kSampleRate)
-        : applyChannelEffects(withVol, ch.effects);
+    final chain = ch.fxChain;
+    if (chain.isEmpty) {
+      return (samples: applyChannelEffects(withVol, ch.effects), trim: 1);
+    }
+    // The mixers unit-peak every stem. Preserve the level of a trailing
+    // gain stage across that normalization. Earlier gain stages still
+    // drive the effects that follow them, including nonlinear processors.
+    final split = chain.lastIndexWhere(
+          (fx) => fx.enabled && fx.type != FxType.gain,
+        ) +
+        1;
+    if (split == chain.length) {
+      return (samples: applyFxChain(withVol, chain, kSampleRate), trim: 1);
+    }
+    final pre = applyFxChain(withVol, chain.sublist(0, split), kSampleRate);
+    final post = applyFxChain(pre, chain.sublist(split), kSampleRate);
+    if (identical(pre, post)) return (samples: pre, trim: 1);
+
+    double peak(Float64List samples) {
+      var value = 0.0;
+      for (final sample in samples) {
+        value = max(value, sample.abs());
+      }
+      return value;
+    }
+
+    final reference = peak(pre);
+    return (samples: post, trim: reference == 0 ? 1.0 : peak(post) / reference);
   }
 
   /// The current pattern mixed to a raw Float64List buffer, used for baking the Tracker
@@ -2542,8 +2629,7 @@ class TrackerEngine {
   Float64List renderLoopFloat() => mixStemsFloat(
         [
           for (var i = 0; i < channels.length; i++)
-            if (channels[i].hasAnyNote && !channels[i].muted)
-              (samples: _stem(i), gain: channels[i].gain),
+            if (channels[i].hasAnyNote && !channels[i].muted) _mixStem(i),
         ],
         totalSamples: _timing.totalSamples,
       );
@@ -2553,8 +2639,7 @@ class TrackerEngine {
   Int16List renderLoopPcm() => mixStems(
         [
           for (var i = 0; i < channels.length; i++)
-            if (channels[i].hasAnyNote && !channels[i].muted)
-              (samples: _stem(i), gain: channels[i].gain),
+            if (channels[i].hasAnyNote && !channels[i].muted) _mixStem(i),
         ],
         totalSamples: _timing.totalSamples,
       );
@@ -2568,8 +2653,8 @@ class TrackerEngine {
           for (var i = 0; i < channels.length; i++)
             if (channels[i].hasAnyNote && !channels[i].muted)
               (
-                samples: _stem(i),
-                gain: channels[i].gain,
+                samples: _stem(i).samples,
+                gain: channels[i].gain * _stem(i).trim,
                 pan: channels[i].pan,
               ),
         ],

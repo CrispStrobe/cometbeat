@@ -13,45 +13,42 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/daw_sources.dart' show ScoreSource;
 import 'package:comet_beat/core/audio/fx/fx_spec.dart';
 import 'package:comet_beat/core/audio/loop_engine.dart'
-    show LoopTiming, PatternCell, kPatternSteps;
+    show LoopMeter, LoopTiming, PatternCell;
 import 'package:comet_beat/core/audio/score_fx.dart';
 import 'package:comet_beat/core/audio/synth.dart' show wavBytes;
 import 'package:comet_beat/core/audio/tracker_engine.dart'
-    show TrackerInstrument;
+    show AdditiveInstrument, TrackerInstrument;
 import 'package:comet_beat/core/audio/transcription/transcription_service.dart'
     show transcribeRecording;
 import 'package:comet_beat/core/games/highway/highway_chart.dart'
     show highwayChartFromScore;
+import 'package:comet_beat/core/interop/annotation_codecs.dart'
+    show meterFromTimeSignature;
 import 'package:comet_beat/core/interop/app_mode.dart';
 import 'package:comet_beat/core/interop/drag_payload.dart';
 import 'package:comet_beat/core/interop/score_to_loop.dart'
     show melodyQueryFromScore;
 import 'package:comet_beat/core/licensing/license_obligations.dart';
+import 'package:comet_beat/core/midi/controller_midi_input.dart';
 import 'package:comet_beat/core/notation/bowed_arranger.dart'
     show BowedInstrument, BowedSkill;
-import 'package:comet_beat/core/notation/bowed_score_fingering.dart'
-    show scoreWithBowedFingerings, scoreWithBowing;
-import 'package:comet_beat/core/notation/guitar_score_fingering.dart'
-    show scoreWithGuitarFingerings;
-import 'package:comet_beat/core/notation/multi_part_export.dart'
-    show multiPartToAbc, multiPartToMidi, multiTrackMidiToMultiPart;
+import 'package:comet_beat/core/notation/musicxml_credits.dart';
 import 'package:comet_beat/core/notation/playability.dart';
 import 'package:comet_beat/core/notation/playing_state.dart';
 import 'package:comet_beat/core/note_naming.dart';
+import 'package:comet_beat/core/project/project.dart' show ProjectTrack;
 import 'package:comet_beat/core/project/project_link.dart';
+import 'package:comet_beat/core/project/project_monitor.dart';
 import 'package:comet_beat/core/services/audio_service.dart';
 import 'package:comet_beat/core/services/melody_bridge.dart';
 import 'package:comet_beat/core/services/project_service.dart';
 import 'package:comet_beat/core/services/settings_service.dart';
 import 'package:comet_beat/core/tray/tray.dart';
 import 'package:comet_beat/features/games/composition/music_inspect.dart';
-import 'package:comet_beat/features/games/composition/tab_gp_plan.dart'
-    show gpFretPlanFor;
 import 'package:comet_beat/features/games/highway/note_highway_screen.dart';
 import 'package:comet_beat/features/games/note_reading/note_names.dart';
 import 'package:comet_beat/features/games/songs/import/omr_import.dart'
@@ -59,10 +56,14 @@ import 'package:comet_beat/features/games/songs/import/omr_import.dart'
 import 'package:comet_beat/features/games/songs/user_songs_service.dart';
 import 'package:comet_beat/features/sound_lab/my_instruments_sheet.dart'
     show showMyInstrumentsSheet;
-import 'package:comet_beat/features/workshop/export/score_pdf.dart';
 import 'package:comet_beat/features/workshop/model/multi_part_document.dart';
 import 'package:comet_beat/features/workshop/model/score_document.dart';
+import 'package:comet_beat/features/workshop/model/score_import.dart';
+import 'package:comet_beat/features/workshop/model/score_project_guard.dart';
+import 'package:comet_beat/features/workshop/widgets/fingering_dialog.dart';
 import 'package:comet_beat/features/workshop/widgets/multi_part_canvas.dart';
+import 'package:comet_beat/features/workshop/widgets/score_outline.dart';
+import 'package:comet_beat/features/workshop/workshop_playback.dart';
 import 'package:comet_beat/features/workshop/workshop_playhead.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/daw/send_to_daw.dart';
@@ -71,20 +72,29 @@ import 'package:comet_beat/shared/music/music_picker.dart'
     show showMelodicSearch, showMusicPickerWithLicense;
 import 'package:comet_beat/shared/music_io/file_delivery.dart';
 import 'package:comet_beat/shared/music_io/license_gate.dart';
+import 'package:comet_beat/shared/music_io/score_export.dart';
 import 'package:comet_beat/shared/score_theme.dart';
 import 'package:comet_beat/shared/widgets/fx_preset_sheet.dart';
 import 'package:comet_beat/shared/widgets/fx_rack.dart';
+import 'package:comet_beat/shared/widgets/midi_input_button.dart';
 import 'package:comet_beat/shared/widgets/music_glyph.dart';
 import 'package:comet_beat/shared/widgets/piano_keyboard.dart';
 import 'package:comet_beat/shared/widgets/tray_panel.dart';
 import 'package:crisp_notation/crisp_notation.dart';
 // Material's Stepper also exports a `Step`; crisp_notation's pitch Step wins here.
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter/material.dart' hide Key, Step;
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+export 'package:comet_beat/features/workshop/model/score_import.dart'
+    hide workshopImportExtensions;
+export 'package:comet_beat/shared/music_io/score_export.dart'
+    show ExportFormat, kExportFormats;
+
 part 'composition_workshop_screen_inspector.dart';
+part 'composition_workshop_screen_project.dart';
 
 /// A choosable note value: glyph + base duration.
 typedef _Value = ({String glyph, DurationBase base});
@@ -173,9 +183,17 @@ const _pickupChoices = <NoteDuration?>[
 String _keyLabel(int fifths) =>
     fifths == 0 ? '♮' : (fifths > 0 ? '$fifths♯' : '${-fifths}♭');
 
-/// How the staff is shown: a single treble or bass staff, or both clefs at once
-/// (a grand staff that auto-splits the line by pitch).
-enum _StaffMode { treble, bass, grand }
+/// How the staff is shown, including an optional grand staff split by pitch.
+enum _StaffMode {
+  treble(Clef.treble),
+  bass(Clef.bass),
+  percussion(Clef.percussion),
+  grand(null);
+
+  const _StaffMode(this.clef);
+
+  final Clef? clef;
+}
 
 /// The pointer/keyboard interaction mode (Studio, Cause 2). In [insert] the staff
 /// is live for placement (tap empty staff / type a letter → a note); in [select]
@@ -191,9 +209,12 @@ enum _InputMode { insert, select }
 /// switched in.
 enum _Shelf { sandbox, studio }
 
+const _percussionClefGlyph = '𝄥';
+
 const _staffModeGlyph = {
   _StaffMode.treble: '𝄞',
   _StaffMode.bass: '𝄢',
+  _StaffMode.percussion: _percussionClefGlyph,
   _StaffMode.grand: '𝄞𝄢',
 };
 
@@ -302,277 +323,35 @@ Pitch octaveShiftedPitch(Pitch p, int octaves) => octaves == 0
         octave: (p.octave + octaves).clamp(0, 9),
       );
 
-// ---- File I/O (unified, multi-format) ------------------------------------
-
-/// Every score file type the Workshop can open (one picker, auto-detected by
-/// extension). All parsers are pure Dart (web-safe).
-const _kImportExtensions = [
-  'musicxml', 'xml', 'mxl', // MusicXML (+ compressed)
-  'mid', 'midi', // MIDI
-  'abc', // ABC
-  'mei', // MEI
-  'krn', // Humdrum **kern
-  'mscx', 'mscz', // MuseScore (+ compressed)
-  'gp', 'gpx', // GPIF
-  'ly', // LilyPond
-];
-
-const _kImportGroups = <XTypeGroup>[
-  XTypeGroup(label: 'Music scores', extensions: _kImportExtensions),
-];
-
-/// Parses an opened file into a [Score] by its extension. Pure (given the raw
-/// [bytes]) so it is unit-testable without a file picker. Throws a
-/// [FormatException] on an unknown extension and rethrows any parser error.
-@visibleForTesting
-Score importScore(String fileName, Uint8List bytes) {
-  final dot = fileName.lastIndexOf('.');
-  final ext = dot < 0 ? '' : fileName.substring(dot + 1).toLowerCase();
-  String text() => utf8.decode(bytes);
-  return switch (ext) {
-    'musicxml' || 'xml' => scoreFromMusicXml(text()),
-    'mxl' => scoreFromMusicXml(readMusicXmlFromMxl(bytes)),
-    'mid' || 'midi' => scoreFromMidi(bytes),
-    'abc' => scoreFromAbc(text()),
-    'mei' => scoreFromMei(text()),
-    'krn' => scoreFromKern(text()),
-    'mscx' => scoreFromMscx(text()),
-    'mscz' => scoreFromMscx(readMscxFromMscz(bytes)),
-    'gp' => scoreFromGpif(readGpifFromGp(bytes)),
-    'gpx' => scoreFromGpif(readGpifFromGpx(bytes)),
-    'ly' => scoreFromLilyPond(text()),
-    _ => throw FormatException('Unsupported file type: .$ext'),
-  };
-}
-
-/// Parses an opened file into a [MultiPartScore] (all instrument parts) by its
-/// extension — the multi-part sibling of [importScore]. Formats with a
-/// multi-part reader (MusicXML/`.mxl`/ABC/MEI/`**kern`) keep every part; the
-/// rest fall back to a single-part document wrapping [importScore]. Pure (given
-/// the raw [bytes]) so it is unit-testable without a file picker.
-@visibleForTesting
-MultiPartScore importMultiPart(String fileName, Uint8List bytes) {
-  final dot = fileName.lastIndexOf('.');
-  final ext = dot < 0 ? '' : fileName.substring(dot + 1).toLowerCase();
-  String text() => utf8.decode(bytes);
-  return switch (ext) {
-    'musicxml' || 'xml' => multiPartScoreFromMusicXml(text()),
-    'mxl' => multiPartScoreFromMusicXml(readMusicXmlFromMxl(bytes)),
-    'abc' => multiPartScoreFromAbc(text()),
-    'mei' => multiPartScoreFromMei(text()),
-    'krn' => multiPartScoreFromKern(text()),
-    'ly' || 'lilypond' => multiPartFromLilyPond(text()),
-    'mid' || 'midi' => multiTrackMidiToMultiPart(bytes),
-    // MuseScore / GPIF have no multi-part reader here yet.
-    _ => MultiPartScore([importScore(fileName, bytes)]),
-  };
-}
-
-/// Parses pasted **bekern** ("basic extended kern") tokens — the flat text the
-/// OMR model emits (`<s>`/`<t>`/`<b>` markers) — into a [MultiPartScore], one
-/// part per spine. Pure (no picker), so it is unit-testable. Reuses
-/// crisp_notation's pure-Dart `bekernToStaffSystem`; throws on malformed input.
-@visibleForTesting
-MultiPartScore importBekern(String text) =>
-    MultiPartScore.fromStaffSystem(bekernToStaffSystem(text.trim()));
-
-/// Music typed or pasted as text, in whichever notation it is written —
-/// what an older pupil types instead of clicking notes in:
-///
-/// - **ABC** — a tune with its `X:`/`K:` header, or just the notes
-///   (`GABc|d2B2|`), read in C major 4/4;
-/// - **note names** — crisp_notation's note string (`c4:q d4 e4:h | g4:w`);
-/// - **LilyPond** — `{ c'4 d' e' }` or `\relative c' { … }`;
-/// - **OMR tokens** — bekern, as the scanner emits them.
-///
-/// Pure, so it is unit-testable; throws a [FormatException] when the text is
-/// none of these.
-@visibleForTesting
-MultiPartScore importTypedMusic(String text) {
-  final source = text.trim();
-  if (source.isEmpty) throw const FormatException('Nothing typed');
-  if (source.contains('**kern') || source.contains('<b>')) {
-    return importBekern(source);
-  }
-  if (RegExp(r'^[XK]:', multiLine: true).hasMatch(source)) {
-    return multiPartScoreFromAbc(source);
-  }
-  if (source.contains(r'\relative') ||
-      source.contains(r'\new') ||
-      source.startsWith('{')) {
-    return multiPartFromLilyPond(source);
-  }
-  // The note string (its full grammar: ties, slurs, voices, directives) —
-  // ABC notes like `GABc` are not valid there, so a failure falls through.
-  try {
-    return MultiPartScore([Score.simple(notes: source)]);
-  } on FormatException {
-    // Not the note string.
-  } on ArgumentError {
-    // Not the note string.
-  }
-  // Otherwise ABC notes without a header.
-  return multiPartScoreFromAbc('X:1\nM:4/4\nL:1/8\nK:C\n$source\n');
-}
-
-/// One export target: display [label], file [ext], and MIME type. [binary]
-/// formats are raw bytes; the rest are UTF-8 text (and so can fall back to the
-/// copyable dialog where the platform has no save picker).
-/// [multiPart] marks the formats that write **every** instrument part. MusicXML/
-/// mxl use the library's `multiPartToMusicXml`; MIDI and ABC use our own
-/// `multiPartToMidi` (format-1 SMF, one track per part) and `multiPartToAbc`
-/// (one `V:` voice per part) from `core/notation/multi_part_export.dart`. The
-/// remaining text formats (MEI/kern/MuseScore/LilyPond) have single-Score writers
-/// in the library, so they still carry only the active part; the export sheet
-/// flags that rather than letting the user find out later. See
-/// docs/WORKSHOP_PARITY.md.
-typedef ExportFormat = ({
-  String label,
-  String ext,
-  String mime,
-  bool binary,
-  bool multiPart,
-  bool landscape,
-});
-
-/// Everything the Workshop can write out (one "Export…" menu → this list).
-const kExportFormats = <ExportFormat>[
-  (
-    label: 'MusicXML',
-    ext: 'musicxml',
-    mime: 'application/xml',
-    binary: false,
-    multiPart: true,
-    landscape: false,
-  ),
-  (
-    label: 'MusicXML (compressed)',
-    ext: 'mxl',
-    mime: 'application/vnd.recordare.musicxml',
-    binary: true,
-    multiPart: true,
-    landscape: false,
-  ),
-  (
-    label: 'MIDI',
-    ext: 'mid',
-    mime: 'audio/midi',
-    binary: true,
-    multiPart: true,
-    landscape: false,
-  ),
-  (
-    label: 'ABC',
-    ext: 'abc',
-    mime: 'text/plain',
-    binary: false,
-    multiPart: true,
-    landscape: false,
-  ),
-  (
-    label: 'MEI',
-    ext: 'mei',
-    mime: 'application/xml',
-    binary: false,
-    multiPart: false,
-    landscape: false,
-  ),
-  (
-    label: 'Humdrum **kern',
-    ext: 'krn',
-    mime: 'text/plain',
-    binary: false,
-    multiPart: false,
-    landscape: false,
-  ),
-  (
-    label: 'MuseScore',
-    ext: 'mscx',
-    mime: 'application/xml',
-    binary: false,
-    multiPart: false,
-    landscape: false,
-  ),
-  (
-    label: 'GP tab (.gp)',
-    ext: 'gp',
-    mime: 'application/octet-stream',
-    binary: true,
-    multiPart: true,
-    landscape: false,
-  ),
-  (
-    label: 'LilyPond',
-    ext: 'ly',
-    mime: 'text/plain',
-    binary: false,
-    multiPart: true,
-    landscape: false,
-  ),
-  (
-    label: 'Braille music',
-    ext: 'brf',
-    mime: 'text/plain',
-    binary: false,
-    multiPart: false,
-    landscape: false,
-  ),
-  (
-    label: 'SVG (vector)',
-    ext: 'svg',
-    mime: 'image/svg+xml',
-    binary: false,
-    multiPart: false,
-    landscape: false,
-  ),
-  (
-    label: 'PNG (image)',
-    ext: 'png',
-    mime: 'image/png',
-    binary: true,
-    multiPart: false,
-    landscape: false,
-  ),
-  (
-    label: 'PDF (print)',
-    ext: 'pdf',
-    mime: 'application/pdf',
-    binary: true,
-    multiPart: true,
-    landscape: false,
-  ),
-  (
-    label: 'PDF (print, landscape)',
-    ext: 'pdf',
-    mime: 'application/pdf',
-    binary: true,
-    multiPart: true,
-    landscape: true,
-  ),
-];
-
 class CompositionWorkshopScreen extends StatefulWidget {
   const CompositionWorkshopScreen({
     super.key,
     this.initialScore,
     this.initialNames,
+    this.initialCredits = const ScoreCredits.empty(),
     this.onReturnToDaw,
     this.editSongId,
     this.debugScanImage,
+    this.midiControllerFactory,
   });
 
-  static const maxNotes = 256;
+  static const maxNotes = ScoreDocument.maxVoiceElements;
 
   /// When set, the editor opens pre-loaded with this multi-part score (one
   /// [ScoreDocument] per part) instead of a blank document — used by the
   /// Advanced Tracker's "Open in Workshop".
   final MultiPartScore? initialScore;
+
+  /// Injectable backend for controller routing tests.
+  final MidiControllerBackend Function()? midiControllerFactory;
   final List<String>? initialNames;
+  final ScoreCredits initialCredits;
 
   /// When set (opened to edit an Audio Editor music clip), "Send to Audio Editor"
   /// calls this with the edited multi-part score and pops back — an IN-PLACE
   /// round-trip that updates the source clip instead of adding a new one.
-  final void Function(MultiPartScore edited)? onReturnToDaw;
+  final void Function(MultiPartScore edited, ScoreCredits credits)?
+      onReturnToDaw;
 
   /// When set (opened from the Song Book to correct an imported song), Save
   /// UPDATES that song in place — `UserSongsService.updateSongXml` swaps its
@@ -660,7 +439,10 @@ abstract interface class CompositionWorkshopTester {
   void debugRenamePart(int i, String name);
 
   /// WS-X2 test seam: land [score]'s parts as new parts, as a drop does.
-  void addDroppedParts(MultiPartScore score);
+  void addDroppedParts(
+    MultiPartScore score, {
+    ScoreCredits credits = const ScoreCredits.empty(),
+  });
 
   /// WS-X6 test seam: put this score on the clipboard.
   void putOnTray();
@@ -722,6 +504,10 @@ abstract interface class CompositionWorkshopTester {
   /// SE-C4 test seam: the active part's element ids in reading order, a way to
   /// select one, and the bow pattern as 'D'/'U'/'.' per note.
   List<String> get debugElementIds;
+
+  /// Advance the playback cursor deterministically without waiting for a timer.
+  void debugTickPlayback(double elapsedSeconds);
+
   void debugSelect(String id);
   List<String> get debugBowPattern;
 
@@ -734,6 +520,46 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   // Extensions in this library's parts cannot call the protected `setState`;
   // they go through this.
   void _rebuild(VoidCallback fn) => setState(fn);
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialScore;
+    if (initial != null && hasExtraWorkshopVoices(initial.parts)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _warnAboutVoices();
+      });
+    }
+  }
+
+  void _warnAboutVoices() {
+    final l = AppLocalizations.of(context)!;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(l.workshopVoiceLimit)),
+    );
+  }
+
+  Future<bool> _confirmVoices(Iterable<Score> parts) async {
+    if (!hasExtraWorkshopVoices(parts)) return true;
+    final l = AppLocalizations.of(context)!;
+    final load = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        content: Text(l.workshopVoiceLimit),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(MaterialLocalizations.of(ctx).cancelButtonLabel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(l.workshopPasteTokensLoad),
+          ),
+        ],
+      ),
+    );
+    return load == true;
+  }
 
   // G6: the whole piece is a MultiPartDocument (≥1 instrument part). The toolbar
   // and every editing command target the *active* part through the [_doc]
@@ -750,6 +576,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
       : MultiPartDocument.fromMultiPartScore(
           widget.initialScore!,
           names: widget.initialNames,
+          credits: widget.initialCredits,
           autoClef: true,
         );
 
@@ -788,7 +615,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   bool _dotted = false;
   _Accidental _accidental = _Accidental.auto;
   double _zoom = 13;
-  _StaffMode _mode = _StaffMode.treble;
+  bool _grand = false;
   _Shelf _shelf = _Shelf.sandbox; // two shelves on one document; kid default
   bool get _studio => _shelf == _Shelf.studio;
   _InputMode _inputMode =
@@ -838,44 +665,37 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   String? _dismissedPlayability;
   bool _barNumbers = false; // label each wrapped system with its bar number
   bool _noteNames = false; // draw each note's name below the staff
-  String _scoreTitle = '';
-  String _composer = '';
-  String _lyricist = '';
+  // MusicXML takes the document header from the first staff. Read the
+  // same source after import, Undo and Redo, whichever staff is selected.
+  ScoreMetadata get _header => _mpd.parts.first.metadata;
+  String get _scoreTitle => _header.title ?? '';
+  String get _composer => _header.composer ?? '';
+  String get _lyricist => _header.lyricist ?? '';
 
-  @override
-  void initState() {
-    super.initState();
-    final meta = widget.initialScore?.parts.first.metadata;
-    _scoreTitle = meta?.title ?? '';
-    _composer = meta?.composer ?? '';
-    _lyricist = meta?.lyricist ?? '';
-  }
-
-  /// Write the user-editable identity fields onto the document metadata,
-  /// preserving the non-user fields (instrument, program, …). Empty → null so a
-  /// blank field doesn't emit an empty tag in exports.
   void _setDocumentMetadata({
-    String? title,
-    String? composer,
-    String? lyricist,
+    required String title,
+    required String composer,
+    required String lyricist,
   }) {
-    final old = _doc.metadata;
-    String? norm(String? v) {
-      final t = v?.trim() ?? '';
-      return t.isEmpty ? null : t;
-    }
+    final old = _header;
+    String? norm(String value) => value.trim().isEmpty ? null : value.trim();
 
-    // ⚠️ Hand-copied field by field until now, which is precisely how a new
-    // field gets silently dropped — and one just arrived (`extras`, where the
-    // part's effect chain lives), so typing a title would have wiped it.
-    // `copyWith` keeps everything this method is not about; the explicit nulls
-    // are only for the three fields it IS about, since a cleared text box has
-    // to be able to clear the value.
-    _doc.setMetadata(
-      old.copyWith(
-        title: title != null ? norm(title) : old.title,
-        composer: composer != null ? norm(composer) : old.composer,
-        lyricist: lyricist != null ? norm(lyricist) : old.lyricist,
+    // ScoreMetadata.copyWith(null) keeps the old value. Clearing a text
+    // field must remove it from the exported document too.
+    _mpd.parts.first.setMetadata(
+      ScoreMetadata(
+        title: norm(title),
+        composer: norm(composer),
+        lyricist: norm(lyricist),
+        subtitle: old.subtitle,
+        arranger: old.arranger,
+        copyright: old.copyright,
+        instrument: old.instrument,
+        midiProgram: old.midiProgram,
+        isPercussion: old.isPercussion,
+        extras: old.extras,
+        words: old.words,
+        pageSetup: old.pageSetup,
       ),
     );
   }
@@ -890,31 +710,6 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
 
   bool _showAnalysis = false; // live harmonic analysis: tint notes by function
 
-  /// The player each part was last fingered FOR, by part index.
-  ///
-  /// SE-C3's reach warning is meaningless without it: "this note needs 5th
-  /// position" is only a problem relative to a level someone chose. Until the
-  /// user applies fingerings to a part we make no reach claim about it and
-  /// check the range alone — a partial answer rather than one built on a
-  /// default the user never picked.
-  final Map<int, BowedSkill> _partSkill = {};
-
-  /// SE-C4: strokes the player has decided — part index → ELEMENT POSITION →
-  /// direction.
-  ///
-  /// Kept OUT of the document on purpose. A lock is an instruction about how to
-  /// compute the bowing, not a mark on the page — the mark it produces is
-  /// already in the score. Storing it as an articulation would make "the player
-  /// chose this" and "the rules produced this" indistinguishable, and the next
-  /// re-flow could not tell which to keep.
-  ///
-  /// ⚠ Keyed by POSITION, not by element id. The re-flow reloads the document,
-  /// which RE-ISSUES ids — so an id-keyed lock map is stale the moment it is
-  /// first used. That failed silently and plausibly: the second stroke you set
-  /// dropped the first, and since a dropped lock just means "the rules decide",
-  /// the result still looked like a bowing. Only marking two strokes and
-  /// checking both survived showed it.
-  final Map<int, Map<int, Articulation>> _bowLocks = {};
   bool _inspect = false; // 🔍 Looking Glass: tap a note to see what it is
   // Studio: an opt-in selection-driven inspector panel (Cause 3). Off by default,
   // so the kid Sandbox surface is unchanged; when on it docks to the right and
@@ -945,7 +740,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   // The schedule, count-in offset, loop flag and sounding ids of the current
   // run (workshop_playhead.dart).
   final _playhead = WorkshopPlayhead();
-  Set<String> get _soundingIds => _playhead.sounding;
+  final _soundingIds = ValueNotifier<Set<String>>(const {});
 
   // Parts silenced during multi-part playback (indices into [_mpd]). Cleared on
   // any structural part change (add/remove would shift these indices). A muted
@@ -953,7 +748,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   final Set<int> _mutedParts = {};
 
   // Playback practice speed: 1.0 = the score's own tempo, 0.5 = half speed (for
-  // slow practice). Applied as a wall-clock stretch in [_renderPart]; takes
+  // slow practice). Applied as a wall-clock stretch in [workshopPlayback]; takes
   // effect on the next Play (changing it mid-playback doesn't re-render).
   double _playSpeed = 1;
   static const List<double> _playSpeeds = [0.5, 0.75, 1.0];
@@ -967,15 +762,15 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   // True while an OMR "Scan sheet music" recognition is running (guards against
   // re-entry; the image pick + native inference are async).
   bool _scanning = false;
-  static const int _kClickMidi = 84; // a high tick, as playCountedNote uses
-  static const int _kClickMs = 60;
 
   // Loop the selected range until Stop (practice a hard bar). The window comes
   // from the ACTIVE part's selection but clips every part, so the accompaniment
-  // loops with it. [_loopStems] caches the count-in-free audio for restarts.
+  // loops with it. Cache the plan across loop restarts.
   bool _loopSelection = false;
-  bool _loopMulti = false;
-  List<List<(List<int>, int)>> _loopStems = const [];
+  WorkshopPlayback? _playback;
+  // Retain only the click-free take. The project monitor reapplies
+  // current mixer settings each time the loop is played.
+  Uint8List? _loopWav;
 
   bool get _isPlaying => _playTimer != null;
 
@@ -1016,14 +811,22 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
 
   @override
   void dispose() {
+    _monitor.stop();
     _playTimer?.cancel();
+    _soundingIds.dispose();
     _pianoScroll.dispose();
     _entryFocus.dispose();
     _mpd.dispose();
     super.dispose();
   }
 
-  bool get _grand => _mode == _StaffMode.grand;
+  _StaffMode get _mode => _grand
+      ? _StaffMode.grand
+      : switch (_doc.clef) {
+          Clef.bass => _StaffMode.bass,
+          Clef.percussion => _StaffMode.percussion,
+          _ => _StaffMode.treble,
+        };
 
   /// The engraving note-name spelling for the note-names overlay, mapped from
   /// the app's note-naming setting (auto follows the locale — German = H).
@@ -1058,9 +861,9 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
       _grand ? (t.staffIndex == 0 ? Clef.treble : Clef.bass) : _doc.clef;
 
   void _setMode(_StaffMode m) => setState(() {
-        _mode = m;
-        if (m == _StaffMode.treble) _doc.setClef(Clef.treble);
-        if (m == _StaffMode.bass) _doc.setClef(Clef.bass);
+        _grand = m == _StaffMode.grand;
+        final clef = m.clef;
+        if (clef != null) _doc.setClef(clef);
       });
 
   @override
@@ -1098,26 +901,23 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
 
   @override
   List<String> get debugPlayingStates {
-    final score = _doc.buildScore();
-    final states = playingStates(score);
+    final states = _doc.voicePlayingStates;
     return [
-      for (final measure in score.measures)
-        for (final element in measure.elements)
-          if (element is NoteElement && element.id != null)
-            states[element.id] == PlayingState.pizzicato ? 'P' : 'A',
+      for (final element in _doc.elements)
+        if (!element.isRest)
+          states[element.id] == PlayingState.pizzicato ? 'P' : 'A',
     ];
   }
 
   @override
   List<String> get debugBowPattern => [
-        for (final measure in _doc.buildScore().measures)
-          for (final element in measure.elements)
-            if (element is NoteElement)
-              element.articulations.contains(Articulation.downBow)
-                  ? 'D'
-                  : element.articulations.contains(Articulation.upBow)
-                      ? 'U'
-                      : '.',
+        for (final element in _doc.elements)
+          if (!element.isRest)
+            element.articulations.contains(Articulation.downBow)
+                ? 'D'
+                : element.articulations.contains(Articulation.upBow)
+                    ? 'U'
+                    : '.',
       ];
 
   @override
@@ -1162,6 +962,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   // --- WS-X1 live project links ---------------------------------------------
 
   ProjectLink? _projectLink;
+  final _monitor = ProjectMonitor();
   ProjectService? _projects;
 
   ProjectLinker? get _linker {
@@ -1193,8 +994,13 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
       kind: AppMode.score,
       document: mp,
       name: name ?? 'Score',
+      scoreCredits: _mpd.scoreCredits,
     );
-    _projectLink = ProjectLink(document: mp, trackId: id, live: true);
+    // A copy with fixed-bar voices can be added, but subsequent edits
+    // must not replace it even if the user later removes those voices.
+    _projectLink = hasExtraWorkshopVoices(mp.parts)
+        ? null
+        : linker.open(id, AppMode.score);
     return id;
   }
 
@@ -1205,25 +1011,81 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   bool openProjectTrack(String trackId) {
     final linker = _linker;
     if (linker == null) return false;
+    if (linker.projects.track(trackId)?.kind != AppMode.score) return false;
     final link = linker.open(trackId, AppMode.score);
     final doc = link.document;
-    if (doc is! MultiPartScore) return false;
+    if (!link.live || doc is! MultiPartScore) return false;
+    final protected = hasExtraWorkshopVoices(doc.parts);
+    final replacement = MultiPartDocument.fromMultiPartScore(
+      doc,
+      autoClef: !protected,
+      credits: link.scoreCredits,
+    );
+    if (protected &&
+        !canUpdateScoreTrack(
+          doc,
+          replacement.buildMultiPart(),
+          allowRepitch: false,
+        )) {
+      replacement.dispose();
+      return false;
+    }
+    if (_isPlaying) _stopPlayback();
     setState(() {
-      _mpd = MultiPartDocument.fromMultiPartScore(doc, autoClef: true);
+      _mpd.dispose();
+      _mpd = replacement;
+      _mutedParts.clear();
+      _partView = false;
+      _entryLogicalPitch = null;
       _projectLink = link;
     });
+    if (protected) _warnAboutVoices();
     return true;
   }
 
+  ProjectTrack? get _linkedScoreTrack {
+    final link = _projectLink;
+    final original = link?.document;
+    final id = link?.trackId;
+    if (link == null ||
+        !link.live ||
+        original is! MultiPartScore ||
+        id == null) {
+      return null;
+    }
+    // Track IDs can be reused after a removal or project change.
+    final current = _projects?.track(id);
+    if (current == null ||
+        !current.isReadable ||
+        current.kind != AppMode.score ||
+        !identical(current.document, original) ||
+        !identical(current.scoreCredits, link.scoreCredits)) {
+      return null;
+    }
+    return current;
+  }
+
   @override
-  bool get hasLiveProjectLink => _projectLink?.live ?? false;
+  bool get hasLiveProjectLink {
+    final original = _linkedScoreTrack?.document;
+    return original is MultiPartScore &&
+        hasExtraWorkshopVoices(original.parts) ==
+            _mpd.parts.any((part) => part.lastPreservedBar > 0);
+  }
 
   @override
   bool writeBackToProject() {
     final linker = _linker;
     final link = _projectLink;
-    if (linker == null || link == null) return false;
-    return linker.writeBack(link, _mpd.buildMultiPart());
+    if (linker == null || link == null || !hasLiveProjectLink) return false;
+    final edited = _mpd.buildMultiPart();
+    if (!canUpdateScoreTrack(link.document! as MultiPartScore, edited)) {
+      return false;
+    }
+    final credits = _mpd.scoreCredits;
+    if (!linker.writeBack(link, edited, scoreCredits: credits)) return false;
+    _projectLink = linker.open(link.trackId!, AppMode.score);
+    return true;
   }
 
   @override
@@ -1231,10 +1093,10 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
     final mp = _mpd.buildMultiPart();
     // In-place round-trip: update the source Audio Editor clip and go back.
     if (widget.onReturnToDaw != null) {
-      widget.onReturnToDaw!(mp);
+      widget.onReturnToDaw!(mp, _mpd.scoreCredits);
       Navigator.of(context).pop();
     } else {
-      sendToMultitrack(context, ScoreSource(mp));
+      sendToMultitrack(context, ScoreSource(mp), credits: _mpd.scoreCredits);
     }
   }
 
@@ -1362,23 +1224,30 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   // deliberately the lossy-but-live groove handoff — chords collapse to their
   // lowest note, sub-eighth rhythm quantizes to the eighth grid, 2 bars max.)
 
+  LoopMeter? get _tuneMeter => meterFromTimeSignature(_doc.timeSignature);
+
+  SharedMelody? get _sharedTune =>
+      MelodyBridge.instance.availableFor(meter: _tuneMeter);
+
   @override
-  bool get canLoadSharedMelody => MelodyBridge.instance.hasMelody;
+  bool get canLoadSharedMelody => _sharedTune != null;
 
   /// The active voice quantized onto the bridge's 2-bar eighth grid: each event
   /// becomes a [PatternCell] of `fraction × stepsPerBar` eighth-steps (≥1; a
   /// chord collapses to its lowest note, a rest carries no pitch), windowed to
-  /// [kPatternSteps] and padded with a trailing rest so it fills the grid.
-  List<PatternCell> _docToTuneCells() {
+  /// two bars and padded with a trailing rest so it fills the grid.
+  List<PatternCell> _docToTuneCells(LoopMeter meter) {
     const stepsPerBar = LoopTiming.stepsPerBar; // eighth-steps in a 4/4 bar
     final cells = <PatternCell>[];
     var filled = 0;
     for (final e in _doc.elements) {
-      if (filled >= kPatternSteps) break;
+      if (filled >= meter.patternSteps) break;
       final (num, den) = e.duration.fraction; // of a whole note
       var steps = (num * stepsPerBar / den).round();
       if (steps < 1) steps = 1;
-      if (filled + steps > kPatternSteps) steps = kPatternSteps - filled;
+      if (filled + steps > meter.patternSteps) {
+        steps = meter.patternSteps - filled;
+      }
       cells.add(
         PatternCell(
           midis: e.isRest ? null : [e.pitch!.midiNumber],
@@ -1387,24 +1256,28 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
       );
       filled += steps;
     }
-    if (filled < kPatternSteps) {
-      cells.add(PatternCell(steps: kPatternSteps - filled));
+    if (filled < meter.patternSteps) {
+      cells.add(PatternCell(steps: meter.patternSteps - filled));
     }
     return cells;
   }
 
   @override
-  bool get canShareMelody => !_doc.isEmpty;
+  bool get canShareMelody => _tuneMeter != null && !_doc.isEmpty;
 
   @override
   void shareMelody() {
-    final cells = _docToTuneCells();
+    final meter = _tuneMeter;
+    if (meter == null) return;
+    final cells = _docToTuneCells(meter);
     if (cells.every((c) => c.midis == null)) return; // nothing but rests
     MelodyBridge.instance.publish(
       SharedMelody(
         cells: cells,
+        meter: meter,
         tempoBpm: (_doc.tempo?.quarterBpm ?? 100).round(),
         source: 'workshop',
+        credits: ScoreCredits.shared(_doc.credits),
       ),
     );
     if (!mounted) return;
@@ -1434,13 +1307,13 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
 
   @override
   void loadSharedMelody() {
-    final shared = MelodyBridge.instance.current;
+    final shared = _sharedTune;
     if (shared == null || shared.isEmpty) return;
     final notes = _tuneToDurations(shared);
     if (notes.isEmpty) return;
     setState(() {
       _doc.clearSelection();
-      _doc.insertMelody(notes);
+      _doc.insertMelody(notes, credits: shared.credits.all);
     });
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1667,34 +1540,47 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   /// setState here rebuilt the whole editor per pixel for no visible change.
   void _onMpDragUpdate(String globalId, int partIndex, StaffTarget target) {
     if (_inspect) return; // 🔍 read-only
-    if (partIndex == _hoverPart && target == _hover) return;
+    final samePart = MultiPartDocument.partIndexOf(globalId) == partIndex;
+    final nextPart = samePart ? partIndex : null;
+    final nextTarget = samePart ? target : null;
+    if (nextPart == _hoverPart && nextTarget == _hover) return;
     setState(() {
-      _hoverPart = partIndex;
-      _hover = target;
+      _hoverPart = nextPart;
+      _hover = nextTarget;
     });
   }
 
-  /// Drop a dragged element: switch to its part and re-pitch it to the drop
-  /// staff position (vertical move).
+  /// Re-pitch a note within its own part. Local IDs can repeat across parts,
+  /// so a drop on a different staff must leave both documents intact.
   void _onMpDragEnd(String globalId, int partIndex, StaffTarget target) {
     if (_inspect) return; // 🔍 read-only
+    final source = MultiPartDocument.partIndexOf(globalId);
     setState(() {
-      _mpd.setActive(partIndex);
-      _mpd.parts[partIndex].moveById(
-        MultiPartDocument.rawIdOf(globalId),
-        target,
-        clef: _mpd.clefOf(partIndex),
-      );
+      if (source == partIndex && source >= 0 && source < _mpd.partCount) {
+        final part = _mpd.parts[source];
+        final id = MultiPartDocument.rawIdOf(globalId);
+        final voice = part.voiceOfId(id);
+        if (voice != null) {
+          _mpd.setActive(source);
+          part.setActiveVoice(voice);
+          part.moveById(id, target, clef: part.clef);
+          _syncControlsToSelection();
+        }
+      }
       _dragId = null;
       _hover = null;
       _hoverPart = null;
-      _syncControlsToSelection();
     });
   }
 
-  /// The dragged note, hidden from the full-score layout so the ghost can stand
-  /// in for it (live drag preview). Empty when no drag is in flight.
-  Set<String> get _mpSuppressed => _dragId == null ? const {} : {_dragId!};
+  /// Hide the note only when a valid drag preview stands in for it.
+  Set<String> get _mpSuppressed {
+    final id = _dragId;
+    if (id == null || _hoverPart != MultiPartDocument.partIndexOf(id)) {
+      return const {};
+    }
+    return {id};
+  }
 
   /// The insertion caret for the full-score canvas: the active part's caret
   /// element, namespaced to match the ids [MultiPartDocument.buildMultiPart]
@@ -1714,23 +1600,28 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
           );
   }
 
-  /// Marquee over the full score: select within the part that has the most
-  /// enclosed notes (making it active), since selection is per part.
+  /// Select the part and voice with the most enclosed elements.
   void _applyMpMarquee(Rect rect) => setState(() {
-        final ids = _regions.elementIdsIn(rect);
-        final byPart = <int, List<String>>{};
-        for (final id in ids) {
-          final p = MultiPartDocument.partIndexOf(id);
-          if (p >= 0) (byPart[p] ??= []).add(MultiPartDocument.rawIdOf(id));
+        final parts = _mpd.parts;
+        final byVoice = <({int part, int voice}), Set<String>>{};
+        for (final globalId in _regions.elementIdsIn(rect)) {
+          final part = MultiPartDocument.partIndexOf(globalId);
+          if (part < 0 || part >= parts.length) continue;
+          final id = parts[part].sourceId(MultiPartDocument.rawIdOf(globalId));
+          final voice = parts[part].voiceOfId(id);
+          if (voice != null) {
+            (byVoice[(part: part, voice: voice)] ??= {}).add(id);
+          }
         }
-        if (byPart.isEmpty) {
+        if (byVoice.isEmpty) {
           _doc.clearSelection();
           return;
         }
-        final best = byPart.entries
+        final best = byVoice.entries
             .reduce((a, b) => b.value.length > a.value.length ? b : a);
-        _mpd.setActive(best.key);
-        _doc.selectByIds(best.value); // _doc == the now-active part
+        _mpd.setActive(best.key.part);
+        _doc.setActiveVoice(best.key.voice);
+        _doc.selectByIds(best.value);
         _syncControlsToSelection();
       });
 
@@ -1835,21 +1726,47 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
       );
       if (proceed != true || !mounted) return false;
     }
-    addDroppedParts(document);
+    if (!await _confirmVoices(document.parts) || !mounted) return false;
+    _appendParts(document, payload.credits);
     return true;
   }
 
   /// Append every part of [score] to the document on screen.
   @override
-  void addDroppedParts(MultiPartScore score) {
+  void addDroppedParts(
+    MultiPartScore score, {
+    ScoreCredits credits = const ScoreCredits.empty(),
+  }) {
+    if (hasExtraWorkshopVoices(score.parts)) {
+      unawaited(_confirmDroppedParts(score, credits));
+      return;
+    }
+    _appendParts(score, credits);
+  }
+
+  Future<void> _confirmDroppedParts(
+    MultiPartScore score,
+    ScoreCredits credits,
+  ) async {
+    if (await _confirmVoices(score.parts) && mounted) {
+      _appendParts(score, credits);
+    }
+  }
+
+  void _appendParts(MultiPartScore score, ScoreCredits credits) {
     setState(() {
-      for (final part in score.parts) {
-        final index = _mpd.addPart(
-          name: part.metadata.instrument,
-          clef: part.clef,
-        );
-        _mpd.parts[index].loadScore(part);
-      }
+      _mpd.editTogether(() {
+        for (final (i, part) in score.parts.indexed) {
+          final index = _mpd.addPart(
+            name: part.metadata.instrument,
+            clef: part.clef,
+          );
+          _mpd.parts[index].loadScore(
+            part,
+            credits: credits.forPart(i, score.parts.length),
+          );
+        }
+      });
       _mutedParts.clear();
     });
   }
@@ -1863,6 +1780,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
           ? AppLocalizations.of(context)!.workshopTitle
           : _scoreTitle.trim(),
       document: _mpd.buildMultiPart(),
+      credits: _mpd.scoreCredits,
     );
     setState(() => _trayOpen = true);
   }
@@ -1895,148 +1813,185 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   void _setPartClef(int i, Clef clef) =>
       setState(() => _mpd.setClefOfPart(i, clef));
 
+  bool get _canTransferSelection =>
+      !_inspect && _mpd.partCount > 1 && _doc.hasSelection;
+
+  Future<void> _moveSelectionToPart() async {
+    if (!_canTransferSelection) return;
+    final l10n = AppLocalizations.of(context)!;
+    final source = _doc;
+    final selected = source.selectedIds;
+    final parts = _mpd.parts;
+    final names = _mpd.names;
+    final destinations = [
+      for (var i = 0; i < parts.length; i++)
+        if (i != _mpd.active) i,
+    ];
+    var part = destinations.first;
+    var voice = parts[part].activeVoice;
+    final choice = await showDialog<(int, int)>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: Text(l10n.workshopTransferSelection),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButton<int>(
+                key: const ValueKey('score-transfer-part'),
+                isExpanded: true,
+                value: part,
+                items: [
+                  for (final index in destinations)
+                    DropdownMenuItem(
+                      value: index,
+                      child: Text(
+                        '${index + 1}. ${names[index]}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (value) {
+                  if (value == null) return;
+                  update(() {
+                    part = value;
+                    voice = parts[part].activeVoice;
+                  });
+                },
+              ),
+              DropdownButton<int>(
+                key: const ValueKey('score-transfer-voice'),
+                isExpanded: true,
+                value: voice,
+                items: [
+                  DropdownMenuItem(
+                    value: 0,
+                    child: Text(l10n.workshopVoice1Long),
+                  ),
+                  DropdownMenuItem(
+                    value: 1,
+                    child: Text(l10n.workshopVoice2Long),
+                  ),
+                ],
+                onChanged: (value) {
+                  if (value != null) update(() => voice = value);
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, (part, voice)),
+              child: Text(l10n.workshopTransferApply),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted ||
+        choice == null ||
+        !identical(source, _doc) ||
+        !listEquals(parts, _mpd.parts) ||
+        !setEquals(selected, source.selectedIds)) {
+      return;
+    }
+    final (destination, destinationVoice) = choice;
+    late final ScoreTransferResult result;
+    setState(() {
+      result = _mpd.transferSelection(destination, destinationVoice);
+      if (result == ScoreTransferResult.moved) _syncControlsToSelection();
+    });
+    final message = switch (result) {
+      ScoreTransferResult.moved => null,
+      ScoreTransferResult.invalidSelection => l10n.workshopTransferContiguous,
+      ScoreTransferResult.differentTranspositions =>
+        l10n.workshopTransferTransposition,
+      ScoreTransferResult.destinationFull => l10n.workshopTransferFull,
+      ScoreTransferResult.linkedNotes => l10n.workshopTransferLinked,
+      ScoreTransferResult.notationChange => l10n.workshopTransferStructure,
+    };
+    if (message != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
   void _setPartTransposition(int i, Transposition? t) =>
       setState(() => _mpd.setTransposition(i, t));
 
-  /// Write a cellist's markup into part [i]: a fingering digit on every note, a
-  /// Roman string numeral where the string is not inferable from the digit, and a
-  /// bow direction on each stroke.
-  ///
-  /// Unlike the Song Book and play-along screens — which show the same marks as a
-  /// VIEW over an untouched score — this is an EDIT: the marks land in the
-  /// document, so they are saved, exported and further editable. `loadScore`
-  /// snapshots first, so a single undo removes the whole pass, which is why no
-  /// separate "remove fingerings" action is needed.
-  ///
-  /// [skill] is the player the fingering is FOR, not a quality setting: a
-  /// beginner's part should stay in first position even where a professional
-  /// would shift, so choosing wrongly here produces a technically valid part that
-  /// the intended player cannot play.
-  void _addBowedFingerings(int i, BowedSkill skill) => setState(() {
-        final part = _mpd.parts[i];
-        final fingered = scoreWithBowedFingerings(
-          part.buildScore(),
-          skill: skill,
-          // ⚠ Was hard-coded to cello, which silently fingered a double-bass
-          // part with a cello's hand and string tuning. The part knows what it
-          // is; ask it.
-          instrument: _bowedInstrumentOf(i) ?? BowedInstrument.cello,
-          markStrings: true,
-          markBowing: true,
-        );
-        part.loadScore(fingered, clefOverride: _mpd.clefOf(i));
-        _partSkill[i] = skill;
-      });
-
-  /// SE-C4: pin the selected notes' bow to [direction] and RE-FLOW the part.
-  ///
-  /// The re-flow is the feature. A bowing is a chain — one stroke decides the
-  /// next — so simply editing a mark leaves every following note contradicting
-  /// it, and the part becomes unplayable in a way that looks fine. Locking says
-  /// "this one is mine, now redo the rest", which is what a teacher does with a
-  /// red pen.
-  ///
-  /// One undo step: `loadScore` snapshots, so ⌘Z takes back the whole re-flow.
-  void _lockBow(Articulation direction) => setState(() {
-        final i = _mpd.active;
-        final selected = _doc.selectedIndices;
-        if (selected.isEmpty) return;
-        final locks = _bowLocks.putIfAbsent(i, () => <int, Articulation>{});
-        for (final at in selected) {
-          locks[at] = direction;
-        }
-        _reloadPreservingSelection(i, locks);
-      });
-
-  /// Forget the selected notes' locks and let the rules have them back.
-  void _clearBowLocks() => setState(() {
-        final i = _mpd.active;
-        final locks = _bowLocks[i];
-        if (locks == null || locks.isEmpty) return;
-        final selected = _doc.selectedIndices.toSet();
-        locks.removeWhere((at, _) => selected.contains(at));
-        _reloadPreservingSelection(i, locks);
-      });
-
-  /// Re-flow part [i]'s bowing and put the SELECTION BACK.
-  ///
-  /// ⚠ `loadScore` rebuilds the document from scratch, which drops the
-  /// selection — and with nothing selected the inspector falls back to its
-  /// empty state, so the bow controls disappear the instant you use one. You
-  /// could set a stroke exactly once and then had to re-select the note to
-  /// change your mind. Restoring the selection is what makes it an editing
-  /// control rather than a one-shot.
-  void _reloadPreservingSelection(int i, Map<int, Articulation> locks) {
+  Future<void> _reviewFingerings(
+    int i, {
+    BowedSkill? skill,
+    bool manual = false,
+  }) async {
     final part = _mpd.parts[i];
-    // ⚠ Both the selection and the locks are held by INDEX, and are translated
-    // to ids only here, against the document as it stands right now. loadScore
-    // re-issues ids, so anything remembered by id would not survive the call
-    // below.
-    final selected = part.selectedIndices.toList();
-    final elements = part.elements;
-    final byId = <String, Articulation>{
-      for (final entry in locks.entries)
-        if (entry.key >= 0 && entry.key < elements.length)
-          elements[entry.key].id: entry.value,
-    };
-    part.loadScore(
-      scoreWithBowing(part.buildScore(), locked: byId),
-      clefOverride: _mpd.clefOf(i),
+    final score = part.buildScore();
+    final voice = part.activeVoice;
+    final suggestions = manual
+        ? null
+        : skill == null
+            ? part.suggestGuitarFingerings()
+            : part.suggestBowedFingerings(
+                skill,
+                instrument: _bowedInstrumentOf(i) ?? BowedInstrument.cello,
+              );
+    final notes = [
+      for (final note in manual ? part.selectedElements : part.elements)
+        if (!note.isRest &&
+            (manual ||
+                suggestions!.digits[note.id]?.length == note.pitches.length))
+          note,
+    ];
+    final l10n = AppLocalizations.of(context)!;
+    if (notes.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.workshopNoFingerings)),
+      );
+      return;
+    }
+    final name = _mpd.nameOf(i);
+    final result = await showDialog<FingeringEdit>(
+      context: context,
+      builder: (context) => FingeringDialog(
+        notes: notes,
+        partName: name,
+        voice: voice,
+        score: score,
+        suggestions: suggestions,
+      ),
     );
-    part.selectByIndices(selected);
+    if (!mounted || result == null) return;
+    if (i >= _mpd.partCount ||
+        _mpd.parts[i] != part ||
+        _mpd.nameOf(i) != name ||
+        part.activeVoice != voice ||
+        !identical(score, part.buildScore())) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.workshopFingeringsStale)),
+      );
+      return;
+    }
+    setState(() {
+      part.applyFingerings(
+        result.digits,
+        suggestions: suggestions,
+        addStrings: result.addStrings,
+        addBows: result.addBows,
+      );
+    });
   }
 
-  /// True when every selected note is locked to [direction].
-  bool _bowLockedTo(Articulation direction) {
-    final locks = _bowLocks[_mpd.active];
-    final selected = _doc.selectedIndices;
-    if (locks == null || selected.isEmpty) return false;
-    return selected.every((at) => locks[at] == direction);
-  }
+  bool _bowLockedTo(Articulation direction) => _doc.selectedElements
+      .where((e) => !e.isRest)
+      .every((e) => e.bowLock == direction);
 
-  /// SE-C1: declare pizzicato or arco from the selected note onward.
-  ///
-  /// A playing state is not a per-note decoration — it holds until something
-  /// countermands it, which is how it is printed and how a player reads it. So
-  /// this marks the CHANGE POINT and the model resolves the rest.
-  ///
-  /// ⚠ Notation only, deliberately. Nothing here changes what playback sounds
-  /// like: a plucked cello is a different instrument from a bowed one, we have
-  /// no plucked sample, and faking one with a generic pluck would make the
-  /// preview disagree with the page. `playingStates()` is the seam for a
-  /// renderer that has something worth playing.
-  void _setPlayingState(PlayingState state) => setState(() {
-        final i = _mpd.active;
-        final part = _mpd.parts[i];
-        final selected = part.selectedIndices;
-        if (selected.isEmpty) return;
-        final elements = part.elements;
-        final at = selected.first;
-        if (at < 0 || at >= elements.length) return;
-        // Same reload hazard as the bowing re-flow: hold the selection by
-        // POSITION, because loadScore re-issues the ids.
-        final keep = selected.toList();
-        part.loadScore(
-          scoreWithPlayingState(
-            part.buildScore(),
-            fromElementId: elements[at].id,
-            state: state,
-          ),
-          clefOverride: _mpd.clefOf(i),
-        );
-        part.selectByIndices(keep);
-      });
-
-  /// The playing state in force at the first selected note.
   PlayingState _playingStateAtSelection() {
-    final part = _mpd.parts[_mpd.active];
-    final selected = part.selectedIndices;
-    if (selected.isEmpty) return PlayingState.arco;
-    final elements = part.elements;
-    final at = selected.first;
-    if (at < 0 || at >= elements.length) return PlayingState.arco;
-    return playingStates(part.buildScore())[elements[at].id] ??
-        PlayingState.arco;
+    final note = _doc.selectedElements.where((e) => !e.isRest).firstOrNull;
+    return _doc.voicePlayingStates[note?.id] ?? PlayingState.arco;
   }
 
   /// The arranger profile for part [i], resolved from its instrument NAME, or
@@ -2044,40 +1999,31 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   BowedInstrument? _bowedInstrumentOf(int i) =>
       kBowedArrangerInstruments[canonicalBowedName(_mpd.nameOf(i))];
 
-  /// SE-C3: what is unplayable about part [i], for the instrument it says it is.
-  ///
-  /// Empty for a part whose name is not a bowed instrument — silence is the
-  /// right answer for a piano part, not a guess.
+  // The arranger can search the whole part. Hover and selection rebuilds
+  // share the rendered score, so reuse the warnings for that voice as well.
+  (Score, int, String, List<PlayabilityWarning>)? _playabilityCache;
+
   List<PlayabilityWarning> _playabilityOf(int i) {
     final canonical = canonicalBowedName(_mpd.nameOf(i));
     if (canonical == null) return const [];
-    return checkPlayability(
-      _mpd.parts[i].buildScore(),
+    final part = _mpd.parts[i];
+    final score = part.buildScore();
+    final cached = _playabilityCache;
+    if (cached != null &&
+        identical(cached.$1, score) &&
+        cached.$2 == part.activeVoice &&
+        cached.$3 == canonical) {
+      return cached.$4;
+    }
+    final warnings = checkPlayability(
+      part.activeVoiceScore,
       range: kBowedRanges[canonical],
       instrument: kBowedArrangerInstruments[canonical],
-      skill: _partSkill[i],
+      skill: part.bowedSkill,
     );
+    _playabilityCache = (score, part.activeVoice, canonical, warnings);
+    return warnings;
   }
-
-  /// Write GUITAR left-hand fingerings into part [i].
-  ///
-  /// Same contract as the bowed action — an EDIT, undoable in one step — but a
-  /// different problem underneath: `tab_arranger` already decides string and
-  /// fret, and `scoreWithGuitarFingerings` only names which finger presses each
-  /// one (one finger per fret, index at the bottom of the hand).
-  ///
-  /// ⚠ A barre comes out right — every string stopped at the hand's own fret is
-  /// finger 1, which is what a barre IS (F major gives 1,3,3,2,1,1). What the
-  /// digits cannot say is that ONE finger lies across them, or that a finger
-  /// other than the index laid it.
-  void _addGuitarFingerings(int i) => setState(() {
-        final part = _mpd.parts[i];
-        final fingered = scoreWithGuitarFingerings(
-          part.buildScore(),
-          Tuning.standardGuitar,
-        );
-        part.loadScore(fingered, clefOverride: _mpd.clefOf(i));
-      });
 
   /// Toggle a piano-style brace over this part and the one below it (used to
   /// group e.g. a piano's two staves). No-op on the last part.
@@ -2096,6 +2042,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   static String _clefGlyph(Clef clef) => switch (clef) {
         Clef.bass => '𝄢',
         Clef.alto || Clef.tenor => '𝄡',
+        Clef.percussion => _percussionClefGlyph,
         _ => '𝄞',
       };
 
@@ -2239,7 +2186,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
               style: Theme.of(context).textTheme.labelSmall,
             ),
           ),
-          for (final clef in const [Clef.treble, Clef.bass])
+          for (final clef in const [Clef.treble, Clef.bass, Clef.percussion])
             CheckedPopupMenuItem<void Function()>(
               value: () => _setPartClef(i, clef),
               checked: _mpd.clefOf(i) == clef,
@@ -2273,11 +2220,11 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
             (l10n.workshopFingeringsAdvanced, BowedSkill.advanced),
           ])
             PopupMenuItem<void Function()>(
-              value: () => _addBowedFingerings(i, skill),
+              value: () => unawaited(_reviewFingerings(i, skill: skill)),
               child: Text(label),
             ),
           PopupMenuItem<void Function()>(
-            value: () => _addGuitarFingerings(i),
+            value: () => unawaited(_reviewFingerings(i)),
             child: Text(l10n.workshopFingeringsGuitar),
           ),
           const PopupMenuDivider(),
@@ -2502,13 +2449,17 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
     String id,
     Offset drop,
     StaffTarget target,
-  ) =>
-      computeDropSlot(
-        _regions.elementRegions,
-        id,
-        drop.dx,
-        target.measureIndex,
-      );
+  ) {
+    // Only onsets in the edited voice have insertion slots. Exclude both
+    // generated continuations and elements from the other voice.
+    final onsets = {for (final e in _doc.elements) e.id};
+    return computeDropSlot(
+      _regions.elementRegions.where((r) => onsets.contains(r.id)),
+      _doc.sourceId(id),
+      drop.dx,
+      target.measureIndex,
+    );
+  }
 
   // ---- value / accidental controls ---------------------------------------
 
@@ -2569,9 +2520,9 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
 
     if (kb.isControlPressed || kb.isMetaPressed) {
       if (key == LogicalKeyboardKey.keyZ) {
-        setState(kb.isShiftPressed ? _doc.redo : _doc.undo);
+        _restoreHistory(kb.isShiftPressed ? _mpd.redo : _mpd.undo);
       } else if (key == LogicalKeyboardKey.keyY) {
-        setState(_doc.redo);
+        _restoreHistory(_mpd.redo);
       } else if (key == LogicalKeyboardKey.keyC) {
         _run(_doc.copySelection);
       } else if (key == LogicalKeyboardKey.keyX) {
@@ -2702,6 +2653,13 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
         _syncControlsToSelection();
       });
 
+  void _restoreHistory(VoidCallback restore) => setState(() {
+        final parts = _mpd.parts;
+        restore();
+        if (!listEquals(parts, _mpd.parts)) _mutedParts.clear();
+        _syncControlsToSelection();
+      });
+
   void _transpose(int semitones) {
     final before = _doc.selected?.pitch?.midiNumber;
     _run(() => _doc.transposeSelected(semitones));
@@ -2730,234 +2688,108 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   }
 
   void _renderAndPlayWith(TrackerInstrument inst) {
-    final bpm = _doc.tempo?.quarterBpm ?? 100;
-    final quarterMs = (60000 / (bpm <= 0 ? 100 : bpm)).round();
-    // Through `renderMultiPartWithScoreFx`, so each part's own chain is heard
-    // (WS-X3). Identical, sample for sample, for a score with no chains.
-    final pcm = renderMultiPartWithScoreFx(
-      _mpd.buildMultiPart(),
-      inst,
-      quarterMs: quarterMs,
-    );
+    final pcm = workshopInstrumentPreview(_mpd.buildMultiPart().parts, inst);
     if (pcm.isEmpty) return;
-    var peak = 0.0;
-    for (final s in pcm) {
-      if (s.abs() > peak) peak = s.abs();
-    }
-    final g =
-        peak > 0.9 ? 0.9 / peak : 1.0; // headroom so summed voices don't clip
-    final i16 = Int16List(pcm.length);
-    for (var i = 0; i < pcm.length; i++) {
-      i16[i] = (pcm[i] * g * 32767).round().clamp(-32768, 32767);
-    }
-    unawaited(_audio.playWavBytes(wavBytes(i16)));
+    unawaited(_audio.playWavBytes(wavBytes(workshopPcm16(pcm))));
   }
 
   /// A playback-speed multiplier as a compact chip label: `1×`, `0.75×`, `0.5×`.
   static String _speedLabel(double s) =>
       '${s == s.roundToDouble() ? s.round() : s}×';
 
-  /// One part's playback data: the timed-chord [events] for the audio render and
-  /// the seconds [schedule] driving the cursor (ids carry [idPrefix] so the
-  /// multi-part canvas's global `p{i}:` ids match). [endSeconds] is when it ends.
-  ///
-  /// [from]/[to] clip playback to a **loop window** (seconds on this part's own
-  /// stretched clock): only entries starting inside it are rendered, and both the
-  /// events and the schedule are rebased so the window begins at 0. Every part
-  /// gets the same window, so a looped selection keeps its accompaniment.
-  ({
-    List<(List<int>, int)> events,
-    List<({String id, double start, double end})> schedule,
-    double endSeconds,
-  }) _renderPart(Score score, String idPrefix, {double? from, double? to}) {
-    final timeline = playbackTimeline(score);
-    final tm = tempoMapOf(score);
-    // Practice speed stretches wall-clock time (0.5× → everything lasts twice as
-    // long) without touching pitch. The SAME factor scales the audio durations
-    // and the cursor schedule, so they stay locked together.
-    final stretch = 1 / _playSpeed;
-    final origin = from ?? 0;
-    // Entries whose onset falls in the window (all of them when unwindowed).
-    bool inWindow(double start) =>
-        (from == null || start >= from - 1e-9) &&
-        (to == null || start < to - 1e-9);
-
-    // Element id → its sounding midis (a chord contributes several). Every voice
-    // is scanned, so voice-2 notes sound too — the playback timeline emits them
-    // and the cursor already highlights them.
-    final midisOf = <String, List<int>>{};
-    for (final m in score.measures) {
-      for (final voice in [m.elements, m.voice2, m.voice3, m.voice4]) {
-        for (final e in voice) {
-          if (e is NoteElement && e.id != null) {
-            midisOf[e.id!] = [for (final p in e.pitches) p.midiNumber];
-          }
-        }
-      }
-    }
-
-    // Gap-accurate events: rests are silent segments, chords sound together,
-    // each spans its own tempo-scaled duration.
-    final events = <(List<int>, int)>[];
-    final schedule = <({String id, double start, double end})>[];
-    var endSeconds = 0.0;
-    for (final n in timeline) {
-      final start = tm.secondsAt(n.start) * stretch;
-      final end = tm.secondsAt(n.end) * stretch;
-      if (!inWindow(start)) continue;
-      final midis =
-          n.isRest ? const <int>[] : (midisOf[n.elementId] ?? const <int>[]);
-      events.add((midis, ((end - start) * 1000).round()));
-      if (!n.isRest) {
-        // Rests carry no highlight; times rebase to the window's start.
-        final entry = (
-          id: '$idPrefix${n.elementId}',
-          start: start - origin,
-          end: end - origin,
-        );
-        schedule.add(entry);
-      }
-      if (end - origin > endSeconds) endSeconds = end - origin;
-    }
-    return (events: events, schedule: schedule, endSeconds: endSeconds);
-  }
-
-  /// Start real transport playback and run a moving cursor over it. In multi-part
-  /// mode every non-muted part is mixed into one WAV and the cursor spans the
-  /// full score (global ids); with one part it's the single-part path. No-op with
-  /// nothing to play.
+  /// Build the audio tracks and highlights from the same performed timeline.
   void _startPlayback() {
-    // A loop window from the ACTIVE part's selection (when Loop is armed and
-    // something is selected); it clips every part so accompaniment loops too.
-    final (from, to) = _loopWindow();
-
-    final schedule = <({String id, double start, double end})>[];
-    final stems = <List<(List<int>, int)>>[];
-    var end = 0.0;
+    if (!_hasPlayableContent) return;
     final multi = _mpd.partCount > 1;
-
-    if (multi) {
-      for (var i = 0; i < _mpd.partCount; i++) {
-        if (_mutedParts.contains(i) || _mpd.parts[i].isEmpty) continue;
-        final p = _renderPart(
-          _mpd.parts[i].buildScore(),
-          MultiPartDocument.prefixFor(i),
-          from: from,
-          to: to,
-        );
-        if (p.events.isEmpty) continue;
-        stems.add(p.events);
-        schedule.addAll(p.schedule);
-        if (p.endSeconds > end) end = p.endSeconds;
-      }
-    } else {
-      if (_doc.isEmpty) return;
-      final p = _renderPart(_doc.buildScore(), '', from: from, to: to);
-      if (p.events.isEmpty) return;
-      stems.add(p.events);
-      schedule.addAll(p.schedule);
-      end = p.endSeconds;
-    }
-    if (stems.isEmpty || end <= 0) return; // everything muted / empty / clipped
-
-    _loopMulti = multi;
-    _loopStems = stems; // count-in-free: what a loop restart replays
-    _playhead.start(
-      schedule, // music-relative (the playhead applies the count-in offset)
-      endSeconds: end,
-      countInSeconds: _countIn ? _countInSeconds() : 0,
-      loop: _loopSelection && from != null,
+    final parts = multi
+        ? _mpd.buildMultiPart().parts
+        : [_doc.buildScore().copyWith(transposition: _mpd.transpositionOf(0))];
+    final plan = workshopPlayback(
+      parts,
+      speed: _playSpeed,
+      mutedParts: _mutedParts,
+      loopIds: !_loopSelection
+          ? const {}
+          : multi
+              ? _mpd.selectedGlobalIds
+              : _doc.selectedScoreIds,
     );
-
-    _playAudio(withCountIn: _countIn);
+    if (plan.stems.isEmpty || plan.endSeconds <= 0) return;
+    _playback = plan;
+    _loopWav = null;
+    final lead = _countIn
+        ? WorkshopPlayhead.countInLength(
+            quarterBpm: plan.quarterBpm,
+            beats: plan.meter.beats,
+            beatUnit: plan.meter.beatUnit,
+            speed: _playSpeed,
+          )
+        : 0.0;
+    _playhead.start(
+      plan.schedule,
+      endSeconds: plan.endSeconds,
+      countInSeconds: lead,
+      loop: plan.looping,
+    );
+    _soundingIds.value = _playhead.sounding;
+    _playAudio(countInMs: (lead * 1000).round());
     _playClock
       ..reset()
       ..start();
     _playTimer = Timer.periodic(
       const Duration(milliseconds: 40),
-      (_) => _tickPlayback(),
+      (_) => _tickPlayback(_playClock.elapsedMilliseconds / 1000.0),
     );
     setState(() {}); // reflect the transport (play → stop icon)
   }
 
-  /// The selection's [start, end] on the active part's stretched clock, or
-  /// (null, null) when Loop is off or nothing playable is selected.
-  (double?, double?) _loopWindow() {
-    if (!_loopSelection) return (null, null);
-    final selected = _doc.selectedIds;
-    if (selected.isEmpty) return (null, null);
-    final full = _renderPart(_doc.buildScore(), '');
-    double? from, to;
-    for (final s in full.schedule) {
-      if (!selected.contains(s.id)) continue;
-      if (from == null || s.start < from) from = s.start;
-      if (to == null || s.end > to) to = s.end;
-    }
-    return (from, to);
-  }
-
-  /// One bar of clicks at the current tempo — the count-in's wall-clock length.
-  /// Beats are the meter's own unit (6/8 counts six eighths, not six quarters),
-  /// and the practice-speed stretch applies so the lead-in matches the music.
-  double _countInSeconds() => WorkshopPlayhead.countInLength(
-        quarterBpm: _doc.tempo?.quarterBpm.toDouble(),
-        beats: _doc.timeSignature.beats,
-        beatUnit: _doc.timeSignature.beatUnit,
-        speed: _playSpeed,
-      );
-
-  int get _countInBeats => _doc.timeSignature.beats.clamp(2, 8);
-
-  /// Renders + plays the cached stems, optionally prefixed by the count-in. In
-  /// the mix EVERY stem is offset by the count-in (silence) so the parts stay
-  /// aligned; only the first stem carries the audible clicks.
-  void _playAudio({required bool withCountIn}) {
-    if (!withCountIn) {
-      if (_loopMulti) {
-        _audio.playMixedTimedChords(_loopStems);
-      } else {
-        _audio.playTimedChords(_loopStems.first);
-      }
-      return;
-    }
-    final beatMs = _countInSeconds() * 1000 / _countInBeats;
-    final clicks = <(List<int>, int)>[
-      for (var i = 0; i < _countInBeats; i++) ...[
-        (const [_kClickMidi], _kClickMs),
-        (const <int>[], (beatMs - _kClickMs).round().clamp(0, 5000)),
-      ],
-    ];
-    final padMs = (beatMs * _countInBeats).round();
-    if (_loopMulti) {
-      _audio.playMixedTimedChords([
-        for (var i = 0; i < _loopStems.length; i++)
-          if (i == 0)
-            [...clicks, ..._loopStems[i]]
-          // Silence, so this part's music still starts after the count-in.
-          else
-            [(const <int>[], padMs), ..._loopStems[i]],
-      ]);
+  void _playAudio({int countInMs = 0}) {
+    _monitor.stop();
+    final plan = _playback;
+    if (plan == null || !_audio.soundOn) return;
+    final cached = _loopWav;
+    final Uint8List wav;
+    if (cached != null) {
+      wav = cached;
     } else {
-      _audio.playTimedChords([...clicks, ..._loopStems.first]);
+      final instrument = _audio.voice ??
+          AdditiveInstrument(_audio.instrument.name, _audio.instrument);
+      final samples = workshopPcm16(plan.render(instrument));
+      if (plan.looping) _loopWav = wavBytes(samples);
+      wav = countInMs > 0
+          ? wavBytes(plan.withCountIn(samples, totalMs: countInMs))
+          : _loopWav ?? wavBytes(samples);
     }
+    _monitor.playWav(
+      wav,
+      projects: _projects,
+      link: _projectLink,
+      emit: _audio.playWavBytes,
+      positionMs: () => _playClock.elapsedMilliseconds.toDouble(),
+    );
   }
 
-  void _tickPlayback() {
-    final r = _playhead.step(_playClock.elapsedMilliseconds / 1000.0);
+  @override
+  void debugTickPlayback(double elapsedSeconds) =>
+      _tickPlayback(elapsedSeconds);
+
+  void _tickPlayback(double elapsedSeconds) {
+    final r = _playhead.step(elapsedSeconds);
+    if (r.changed) _soundingIds.value = _playhead.sounding;
     switch (r.action) {
       case PlayheadAction.restartLoop:
         _restartLoop();
       case PlayheadAction.stop:
         _stopPlayback();
       case PlayheadAction.play:
-        if (r.changed) setState(() {});
+        break;
     }
   }
 
   /// Next loop cycle: straight back to the music (the count-in is a lead-in for
   /// the first pass only), replaying the cached count-in-free stems.
   void _restartLoop() {
-    _playAudio(withCountIn: false);
+    _playAudio();
     _playClock
       ..reset()
       ..start();
@@ -2965,6 +2797,9 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
 
   /// Stop playback: silence the audio, drop the cursor. Safe to call when idle.
   void _stopPlayback() {
+    _playback = null;
+    _loopWav = null;
+    _monitor.stop();
     _playTimer?.cancel();
     _playTimer = null;
     _playClock.stop();
@@ -2974,6 +2809,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
       return;
     }
     setState(_playhead.stop);
+    _soundingIds.value = _playhead.sounding;
   }
 
   Future<void> _exportText(String title, String text) async {
@@ -3005,14 +2841,22 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
     );
   }
 
+  Future<void> _browseScore() => showScoreOutline(
+        context,
+        score: _mpd.buildMultiPart(),
+        partNames: [for (var i = 0; i < _mpd.partCount; i++) _mpd.nameOf(i)],
+        activePart: _mpd.active,
+      );
+
   Future<void> _showNarrowActions() async {
     final l10n = AppLocalizations.of(context)!;
     final action = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
+          padding: EdgeInsets.zero,
           children: [
             ListTile(
               leading: const Icon(Icons.file_open_outlined),
@@ -3022,25 +2866,42 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
             ListTile(
               leading: const Icon(Icons.save_outlined),
               title: Text(l10n.myMelodySave),
-              enabled: !_doc.isEmpty,
+              enabled: _hasPlayableContent,
               onTap: () => Navigator.of(ctx).pop('save'),
             ),
             ListTile(
               leading: const Icon(Icons.ios_share_outlined),
               title: Text(l10n.workshopExportChoose),
-              enabled: !_doc.isEmpty,
+              enabled: _hasPlayableContent,
               onTap: () => Navigator.of(ctx).pop('export'),
             ),
             ListTile(
+              leading: const Icon(Icons.list_alt),
+              title: Text(l10n.workshopBrowseScore),
+              onTap: () => Navigator.of(ctx).pop('browseScore'),
+            ),
+            if (_projects != null)
+              ListTile(
+                leading: const Icon(Icons.library_music_outlined),
+                title: Text(l10n.workshopProjectTracks),
+                onTap: () => Navigator.of(ctx).pop('project'),
+              ),
+            if (_canTransferSelection)
+              ListTile(
+                leading: const Icon(Icons.swap_vert),
+                title: Text(l10n.workshopTransferSelection),
+                onTap: () => Navigator.of(ctx).pop('transferSelection'),
+              ),
+            ListTile(
               leading: const Icon(Icons.undo),
               title: Text(l10n.myMelodyUndo),
-              enabled: _doc.canUndo,
+              enabled: _mpd.canUndo,
               onTap: () => Navigator.of(ctx).pop('undo'),
             ),
             ListTile(
               leading: const Icon(Icons.redo),
               title: Text(l10n.workshopRedo),
-              enabled: _doc.canRedo,
+              enabled: _mpd.canRedo,
               onTap: () => Navigator.of(ctx).pop('redo'),
             ),
             ListTile(
@@ -3069,10 +2930,16 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
         await _save();
       case 'export':
         await _showExportSheet();
+      case 'browseScore':
+        await _browseScore();
+      case 'project':
+        await _showProjectTracks();
+      case 'transferSelection':
+        await _moveSelectionToPart();
       case 'undo':
-        setState(_doc.undo);
+        _restoreHistory(_mpd.undo);
       case 'redo':
-        setState(_doc.redo);
+        _restoreHistory(_mpd.redo);
       case 'play':
         _togglePlay();
       case 'highway':
@@ -3154,15 +3021,35 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
     );
     if (!mounted || ok != true) return;
     setState(() {
-      _scoreTitle = titleCtrl.text.trim();
-      _composer = composerCtrl.text.trim();
-      _lyricist = lyricistCtrl.text.trim();
       _setDocumentMetadata(
-        title: _scoreTitle,
-        composer: _composer,
-        lyricist: _lyricist,
+        title: titleCtrl.text,
+        composer: composerCtrl.text,
+        lyricist: lyricistCtrl.text,
       );
     });
+  }
+
+  /// Whole pieces start an independent document. Importing just one
+  /// instrument into an ensemble remains an edit to the current track.
+  void _importScore(
+    MultiPartScore score, {
+    ScoreCredits credits = const ScoreCredits.empty(),
+    bool suggestClef = false,
+    bool replaceAll = false,
+  }) {
+    if (replaceAll || score.parts.length > 1) {
+      _mpd.loadMultiPart(score, autoClef: true, credits: credits);
+      _mutedParts.clear();
+    } else {
+      final part = score.parts.single;
+      _doc.loadScore(
+        part,
+        clefOverride: suggestClef ? suggestedClefForScore(part) : null,
+        credits: credits.all,
+      );
+      if (_mpd.partCount > 1) return;
+    }
+    _projectLink = null;
   }
 
   /// Open any supported score file — one picker for every format; the type is
@@ -3171,20 +3058,21 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
     final l10n = AppLocalizations.of(context)!;
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final file = await openFile(acceptedTypeGroups: _kImportGroups);
+      final file = await openFile(
+        acceptedTypeGroups: const [
+          XTypeGroup(
+            label: 'Music scores',
+            extensions: workshopImportExtensions,
+          ),
+        ],
+      );
       if (file == null) return;
       final bytes = await file.readAsBytes();
       final score = importMultiPart(file.name, bytes);
+      final credits = musicXmlCredits(score);
       if (!mounted) return;
-      setState(() {
-        // A true multi-part file replaces the whole document; a single-part
-        // file loads into the active part (keeping any other instruments).
-        if (score.parts.length > 1) {
-          _mpd.loadMultiPart(score, autoClef: true);
-        } else {
-          _doc.loadScore(score.parts.first);
-        }
-      });
+      if (!await _confirmVoices(score.parts) || !mounted) return;
+      setState(() => _importScore(score, credits: credits));
       messenger.showSnackBar(SnackBar(content: Text(l10n.importDone)));
     } catch (e) {
       messenger.showSnackBar(
@@ -3211,12 +3099,18 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
     }
     final picked = await showMelodicSearch(context, melody: query);
     if (picked == null || !mounted) return;
-    noteProvenance(picked.provenance);
+    if (!await _confirmVoices(picked.score.parts) || !mounted) return;
     // Loaded as a multi-part document whatever its part count — unlike
     // `_loadFromMusicLibrary`, which merges a single part into the active one.
     // A search result is a DIFFERENT piece, so replacing is right; merging it
     // into whatever was being edited would splice two works together.
-    setState(() => _mpd.loadMultiPart(picked.score, autoClef: true));
+    setState(
+      () => _importScore(
+        picked.score,
+        credits: picked.scoreCredits,
+        replaceAll: true,
+      ),
+    );
   }
 
   /// Loads a melody from the shared music library (built-ins, saved songs,
@@ -3225,18 +3119,15 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
     final picked = await showMusicPickerWithLicense(context);
     if (picked == null || !mounted) return;
     final score = picked.score;
-    // Record the licence at the doorway — an editor can only honour an
-    // obligation it was told about.
-    noteProvenance(picked.provenance);
+    if (!await _confirmVoices(score.parts) || !mounted) return;
     final l10n = AppLocalizations.of(context)!;
-    setState(() {
-      if (score.parts.length > 1) {
-        _mpd.loadMultiPart(score, autoClef: true);
-      } else {
-        final part = score.parts.first;
-        _doc.loadScore(part, clefOverride: suggestedClefForScore(part));
-      }
-    });
+    setState(
+      () => _importScore(
+        score,
+        credits: picked.scoreCredits,
+        suggestClef: true,
+      ),
+    );
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(l10n.importDone)),
     );
@@ -3281,13 +3172,8 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
     if (text == null || text.trim().isEmpty || !mounted) return;
     try {
       final score = importTypedMusic(text);
-      setState(() {
-        if (score.parts.length > 1) {
-          _mpd.loadMultiPart(score, autoClef: true);
-        } else {
-          _doc.loadScore(score.parts.first);
-        }
-      });
+      if (!await _confirmVoices(score.parts) || !mounted) return;
+      setState(() => _importScore(score));
       messenger.showSnackBar(SnackBar(content: Text(l10n.importDone)));
     } catch (e) {
       messenger.showSnackBar(
@@ -3437,9 +3323,11 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   /// formats fall back to the copyable dialog. Replaces the per-format menu.
   Future<void> _showExportSheet() async {
     final l10n = AppLocalizations.of(context)!;
-    // With more than one part on the desk, most formats can only carry the
-    // active one (see [ExportFormat.multiPart]) — say which, up front, instead
-    // of silently writing a fraction of the user's score.
+    // Check once per opening, outside the dialog's build loop.
+    final warnings = [
+      for (final change in _mpd.voiceTimingChanges.entries)
+        l10n.workshopRhythmChanged(_mpd.nameOf(change.key), change.value),
+    ];
     final multi = _mpd.partCount > 1;
     final activeName = _mpd.nameOf(_mpd.active);
     final fmt = await showDialog<ExportFormat>(
@@ -3447,6 +3335,16 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
       builder: (ctx) => SimpleDialog(
         title: Text(l10n.workshopExportChoose),
         children: [
+          for (final warning in warnings)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
+              child: Text(
+                warning,
+                style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(ctx).colorScheme.error,
+                    ),
+              ),
+            ),
           for (final f in kExportFormats)
             SimpleDialogOption(
               onPressed: () => Navigator.of(ctx).pop(f),
@@ -3475,202 +3373,53 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
     if (fmt != null) await _export(fmt);
   }
 
-  /// Renders [fmt] from the current score — bytes for binary formats, UTF-8 text
-  /// otherwise. SVG/PNG are grand-staff aware; the rest export the single-staff
-  /// score (as MusicXML / save-to-Song-Book always have).
-  /// The score as MusicXML: **all** instrument parts when there is more than one
-  /// (crisp_notation C11 `multiPartToMusicXml`), else the single active part.
-  String _musicXmlExport() => _mpd.partCount > 1
-      ? multiPartToMusicXml(_mpd.buildMultiPart(), partNames: _mpd.names)
-      : scoreToMusicXml(
-          _doc.buildScore(),
-          partName: _scoreTitle.trim().isEmpty ? 'Music' : _scoreTitle.trim(),
-        );
+  ScoreExport _exportSource({bool images = false}) => ScoreExport(
+        score: _doc.buildScore(),
+        credits: _mpd.scoreCredits,
+        ensemble: _mpd.partCount > 1 && !images ? _mpd.buildMultiPart() : null,
+        names: _mpd.names,
+        grand: images && _grand ? _doc.buildGrandStaff() : null,
+        staffSpace: _zoom,
+        theme: kidsScoreTheme,
+        title: _scoreTitle,
+        composer: _composer.trim().isEmpty ? null : _composer.trim(),
+        lyricist: _lyricist.trim().isEmpty ? null : _lyricist.trim(),
+      );
 
-  Future<(Uint8List?, String?)> _generateExport(ExportFormat fmt) async {
-    final score = _doc.buildScore();
-    switch (fmt.ext) {
-      case 'musicxml':
-        return (null, _musicXmlExport());
-      case 'mxl':
-        return (writeMusicXmlToMxl(_musicXmlExport()), null);
-      case 'mid':
-        // A format-1 SMF (one track per part) when there's more than one part,
-        // else the single active Score.
-        return (
-          _mpd.partCount > 1
-              ? multiPartToMidi(_mpd.buildMultiPart())
-              : scoreToMidi(score),
-          null,
-        );
-      case 'abc':
-        // Every part as an ABC `V:` voice when multi-part, else the active one.
-        return (
-          null,
-          _mpd.partCount > 1
-              ? multiPartToAbc(_mpd.buildMultiPart(), partNames: _mpd.names)
-              : scoreToAbc(score),
-        );
-      case 'mei':
-        // MEI keeps every part (one <staff> per part) when multi-part.
-        return (
-          null,
-          _mpd.partCount > 1
-              ? multiPartToMei(_mpd.buildMultiPart(), partNames: _mpd.names)
-              : scoreToMei(score),
-        );
-      case 'krn':
-        // Humdrum keeps every part (one **kern spine per part) when multi-part.
-        return (
-          null,
-          _mpd.partCount > 1
-              ? multiPartToKern(_mpd.buildMultiPart(), partNames: _mpd.names)
-              : scoreToKern(score),
-        );
-      case 'mscx':
-        // MuseScore keeps every part (one <Staff> per part) when multi-part.
-        return (
-          null,
-          _mpd.partCount > 1
-              ? multiPartToMscx(_mpd.buildMultiPart(), partNames: _mpd.names)
-              : scoreToMscx(score),
-        );
-      case 'gp':
-        // GPIF tablature: fret the score onto a standard guitar with the
-        // cost-based arranger (playable positions, techniques preserved), one
-        // GP track per part when multi-part.
-        final tuning = Tuning.standardGuitar;
-        final String gpif;
-        if (_mpd.partCount > 1) {
-          final mp = _mpd.buildMultiPart();
-          gpif = multiPartToGpif(
-            mp,
-            tunings: [for (final _ in mp.parts) tuning],
-            names: _mpd.names,
-            frettings: [for (final p in mp.parts) gpFretPlanFor(p, tuning)],
-          );
-        } else {
-          gpif = scoreToGpif(
-            score,
-            tuning: tuning,
-            frettings: gpFretPlanFor(score, tuning),
-          );
-        }
-        return (writeGpFromGpif(gpif), null);
-      case 'ly':
-        // LilyPond typesets every part (a StaffGroup) when multi-part.
-        return (
-          null,
-          _mpd.partCount > 1
-              ? multiPartToLilyPond(
-                  _mpd.buildMultiPart(),
-                  partNames: _mpd.names,
-                )
-              : scoreToLilyPond(score),
-        );
-      case 'brf':
-        return (null, scoreToBraille(score));
-      case 'svg':
-        return (
-          null,
-          _grand
-              ? await exportGrandStaffToSvg(
-                  _doc.buildGrandStaff(),
-                  theme: kidsScoreTheme,
-                  staffSpace: _zoom,
-                )
-              : await exportScoreToSvg(
-                  score,
-                  theme: kidsScoreTheme,
-                  staffSpace: _zoom,
-                ),
-        );
-      case 'png':
-        return (
-          _grand
-              ? await exportGrandStaffToPng(
-                  _doc.buildGrandStaff(),
-                  theme: kidsScoreTheme,
-                  staffSpace: _zoom,
-                )
-              : await exportScoreToPng(
-                  score,
-                  theme: kidsScoreTheme,
-                  staffSpace: _zoom,
-                ),
-          null,
-        );
-      // Print-ready: line-broken + paginated onto real A4 pages, unlike the
-      // single-system PNG/SVG strips. Grand staff isn't paginated, so it falls
-      // back to the single-staff score.
-      case 'pdf':
-        // Engrave every part (all staves per system) when multi-part.
-        return (
-          await (_mpd.partCount > 1
-              ? exportMultiPartToPdf(
-                  _mpd.buildMultiPart(),
-                  title: _scoreTitle,
-                  composer: _composer.trim().isEmpty ? null : _composer.trim(),
-                  lyricist: _lyricist.trim().isEmpty ? null : _lyricist.trim(),
-                  theme: kidsScoreTheme,
-                  landscape: fmt.landscape,
-                )
-              : exportScoreToPdf(
-                  score,
-                  title: _scoreTitle,
-                  composer: _composer.trim().isEmpty ? null : _composer.trim(),
-                  lyricist: _lyricist.trim().isEmpty ? null : _lyricist.trim(),
-                  theme: kidsScoreTheme,
-                  landscape: fmt.landscape,
-                  balanceSystems: true,
-                )),
-          null,
-        );
-      default:
-        return (null, null);
-    }
-  }
+  String _musicXmlExport() => _exportSource().musicXml();
 
-  /// Licence provenance for material loaded from the library. Empty for the
-  /// user's own work and for files they opened themselves, which owe nothing.
-  final List<LicensedWork> _provenance = [];
-
-  /// What exporting this score owes — the same rule the Audio Editor and
-  /// Tracker use.
-  LicenseObligations licenseObligations() => obligationsFor(_provenance);
-
-  /// Record an imported work's licence. One funnel, so an obligation can't
-  /// enter the document unrecorded.
-  void noteProvenance(LicensedWork? work) {
-    if (work != null && !_provenance.contains(work)) _provenance.add(work);
-  }
+  Future<(Uint8List?, String?)> _generateExport(ExportFormat fmt) =>
+      fmt.render(_exportSource(images: !fmt.multiPart));
 
   Future<void> _export(ExportFormat fmt) async {
-    // States share-alike terms on the OUTPUT and refuses outright when the
-    // score can't lawfully be exported.
-    if (!await confirmLicenseObligations(context, licenseObligations()) ||
+    // Image exports render only the active part.
+    final works = fmt.multiPart ? _mpd.credits : _doc.credits;
+    if (!await confirmLicenseObligations(context, obligationsFor(works)) ||
         !mounted) {
       return;
     }
     final l10n = AppLocalizations.of(context)!;
     final messenger = ScaffoldMessenger.of(context);
     try {
+      final anchor = exportShareAnchor(context);
       final (bytes, text) = await _generateExport(fmt);
       if (!mounted) return;
       final data = bytes ?? Uint8List.fromList(utf8.encode(text!));
       final name = '$_fileStem.${fmt.ext}';
       try {
-        // Desktop → native save dialog; web → browser download; both work for
-        // binary formats. Mobile has neither, so this throws and we fall back.
+        // Deliver the finished file through the platform’s export UI.
         final result = await deliverBytes(
           bytes: data,
           suggestedName: name,
           label: fmt.label,
           extension: fmt.ext,
           mimeType: fmt.mime,
+          sharePositionOrigin: anchor,
+          openInApps: true,
         );
         if (!mounted) return;
         switch (result.kind) {
+          case DeliveryKind.presented:
           case DeliveryKind.cancelled:
             return;
           case DeliveryKind.saved:
@@ -3962,23 +3711,27 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
   }
 
   Future<void> _save() async {
-    if (_doc.isEmpty) return;
+    if (!_hasPlayableContent) return;
     final l10n = AppLocalizations.of(context)!;
     final messenger = ScaffoldMessenger.of(context);
     final songs = context.read<UserSongsService>();
     // Correcting an existing Song Book entry: replace its notation in place
     // (title/id/attribution/retained-scan kept) rather than making a duplicate.
     if (widget.editSongId != null) {
-      songs.updateSongXml(widget.editSongId!, _musicXmlExport());
+      songs.updateSongXml(
+        widget.editSongId!,
+        _musicXmlExport(),
+        credits: _mpd.scoreCredits,
+      );
       messenger.showSnackBar(SnackBar(content: Text(l10n.myMelodySaved)));
       return;
     }
     final name = _scoreTitle.trim().isEmpty
         ? l10n.myMelodyDefaultName
         : _scoreTitle.trim();
-    if (_scoreTitle != name) setState(() => _scoreTitle = name);
     songs.addSong(
-      ImportedSong(
+      ImportedSong.fromWorkshop(
+        credits: _mpd.scoreCredits,
         id: DateTime.now().millisecondsSinceEpoch.toString(),
         title: name,
         musicXml: _musicXmlExport(),
@@ -3994,7 +3747,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
     final l10n = AppLocalizations.of(context)!;
     final theme = kidsScoreTheme;
     final narrow = MediaQuery.sizeOf(context).width < 600;
-    final selectedIds = _doc.selectedIds;
+    final selectedIds = _doc.selectedScoreIds;
     final score = _doc.buildScore();
     // Live harmonic analysis of the active part (Analysis toggle): tints each
     // note by its chord's function. Computed from the built score so it sees
@@ -4049,20 +3802,6 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
             for (final id in seg.elementIds) id: _functionTint(function),
       },
     };
-    final elementColors = <String, Color>{
-      ...analysisColors,
-      for (final id in selectedIds) id: Colors.amber,
-      // The playback cursor paints the sounding notes green, overriding any
-      // selection tint underneath so the moving highlight always reads.
-      for (final id in _soundingIds) id: Colors.green,
-      // In part view the cursor's ids carry the part's prefix (every part
-      // plays); the active part's notes light up under their own ids.
-      if (_partView)
-        for (final id in _soundingIds)
-          if (id.startsWith(MultiPartDocument.prefixFor(_mpd.active)))
-            id.substring(MultiPartDocument.prefixFor(_mpd.active).length):
-                Colors.green,
-    };
     // The multi-part canvas keys colours by GLOBAL id (`p<part>:<rawId>`); remap
     // the analysis layer onto the active part so the Analysis toggle actually
     // paints there too (previously it produced no colours in multi-part view).
@@ -4095,9 +3834,108 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
               : null;
     }
 
+    // Keep the score, analysis and editor controls stable while the cursor
+    // moves. Only the notation consumes the changing set of sounding ids.
+    final grandStaff = !_fullScore && _grand ? _doc.buildGrandStaff() : null;
+    final notation = ValueListenableBuilder<Set<String>>(
+      valueListenable: _soundingIds,
+      builder: (context, sounding, child) {
+        if (_fullScore) {
+          return MultiPartCanvas(
+            document: _mpd,
+            staffSpace: _zoom,
+            onElementTap: _onGlobalElementTap,
+            onStaffTap: _onMpStaffTap,
+            onHover: _onMpHover,
+            onElementHover: _inspect ? _onMpElementHover : null,
+            ghostPart: _hoverPart,
+            ghostTarget: _hover,
+            ghostDuration: _ghostDuration,
+            // While playing, the moving cursor (sounding
+            // global ids) takes over the highlight from the
+            // selection.
+            highlightedIds: _isPlaying ? sounding : _mpd.selectedGlobalIds,
+            elementColors: mpElementColors,
+            suppressElementIds: _mpSuppressed,
+            onElementDragStart: _onMpDragStart,
+            onElementDragUpdate: _onMpDragUpdate,
+            onElementDragEnd: _onMpDragEnd,
+            controller: _regions,
+            onMarquee: _marquee ? _applyMpMarquee : null,
+            caret: _mpCaret,
+            showEndCaret: _doc.caretBeforeId == null && !_doc.isEmpty,
+            showMeasureNumbers: _barNumbers,
+            showNoteNames: _noteNames,
+            // Note names carry their octave (F2) in
+            // the editor, where exact pitch matters.
+            showNoteOctaves: _noteNames,
+            noteNameStyle: _noteNameStyle,
+          );
+        }
+        final elementColors = <String, Color>{
+          ...analysisColors,
+          for (final id in selectedIds) id: Colors.amber,
+          // The playback cursor paints the sounding notes green, overriding any
+          // selection tint underneath so the moving highlight always reads.
+          for (final id in sounding) id: Colors.green,
+          // In part view the cursor's ids carry the part's prefix (every part
+          // plays); the active part's notes light up under their own ids.
+          if (_partView)
+            for (final id in sounding)
+              if (id.startsWith(MultiPartDocument.prefixFor(_mpd.active)))
+                id.substring(MultiPartDocument.prefixFor(_mpd.active).length):
+                    Colors.green,
+        };
+        return grandStaff != null
+            ? InteractiveGrandStaffView(
+                grandStaff: grandStaff,
+                theme: theme,
+                staffSpace: _zoom,
+                showMeasureNumbers: _barNumbers,
+                noteNameStyle: _noteNameStyle,
+                controller: _regions,
+                elementColors: elementColors,
+                dragPreviewOpacity: _kDragPreviewOpacity,
+                onElementTap: _onElementTap,
+                onStaffTap: _onStaffTap,
+                onHover: _onHover,
+                ghostTarget: _hover,
+                ghostDuration: _ghostDuration,
+                caret: caret,
+                onElementDragStart: _onElementDragStart,
+                onElementDragUpdate: _onElementDragUpdate,
+                onElementDragEnd: _onElementDragEnd,
+              )
+            : MultiSystemView(
+                score: score,
+                theme: theme,
+                staffSpace: _zoom,
+                // Single-part bar numbers
+                // come from the app overlay
+                // (every measure), so the
+                // engine's stay off (the
+                // default) to avoid drawing
+                // them twice.
+                noteNameStyle: _noteNameStyle,
+                controller: _regions,
+                elementColors: elementColors,
+                dragPreviewOpacity: _kDragPreviewOpacity,
+                onElementTap: _onElementTap,
+                onStaffTap: _onStaffTap,
+                onHover: _onHover,
+                ghostTarget: _hover,
+                ghostDuration: _ghostDuration,
+                caret: caret,
+                onElementDragStart: _onElementDragStart,
+                onElementDragUpdate: _onElementDragUpdate,
+                onElementDragEnd: _onElementDragEnd,
+              );
+      },
+    );
+
     return PopScope(
       // When there's content, intercept the back gesture to ask keep/discard/save.
-      canPop: _doc.isEmpty,
+      canPop: !_hasPlayableContent,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _handleExit();
       },
@@ -4138,6 +3976,15 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                     onZoomOut: () => _zoomBy(-3),
                   ),
             actions: [
+              MidiInputButton(
+                key: const ValueKey('score-midi-input'),
+                backendFactory: widget.midiControllerFactory,
+                onMessage: (message) {
+                  if (message.isNoteOn && !_selectMode && !_isPlaying) {
+                    _onPianoKey(message.note);
+                  }
+                },
+              ),
               if (narrow) ...[
                 IconButton(
                   icon: const Icon(Icons.title),
@@ -4194,8 +4041,9 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                       IconButton(
                         icon: const Icon(Icons.undo),
                         tooltip: l10n.myMelodyUndo,
-                        onPressed:
-                            _doc.canUndo ? () => setState(_doc.undo) : null,
+                        onPressed: _mpd.canUndo
+                            ? () => _restoreHistory(_mpd.undo)
+                            : null,
                       ),
                       IconButton(
                         icon: const Icon(Icons.title),
@@ -4205,8 +4053,9 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                       IconButton(
                         icon: const Icon(Icons.redo),
                         tooltip: l10n.workshopRedo,
-                        onPressed:
-                            _doc.canRedo ? () => setState(_doc.redo) : null,
+                        onPressed: _mpd.canRedo
+                            ? () => _restoreHistory(_mpd.redo)
+                            : null,
                       ),
                       IconButton(
                         icon: Icon(_isPlaying ? Icons.stop : Icons.play_arrow),
@@ -4272,6 +4121,8 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                               _scanImage();
                             case 'transcribe':
                               _transcribeRecording();
+                            case 'browseScore':
+                              _browseScore();
                             case 'barnums':
                               setState(() => _barNumbers = !_barNumbers);
                             case 'notenames':
@@ -4305,8 +4156,12 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                               _save();
                             case 'export':
                               _showExportSheet();
+                            case 'project':
+                              unawaited(_showProjectTracks());
                             case 'clear':
                               setState(_mpd.clearAll);
+                            case 'transferSelection':
+                              _moveSelectionToPart();
                             case 'daw':
                               sendToDaw();
                             case 'loadTune':
@@ -4352,6 +4207,19 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                             l10n.workshopTranscribe,
                             true,
                           ),
+                          _menuItem(
+                            'browseScore',
+                            Icons.list_alt,
+                            l10n.workshopBrowseScore,
+                            true,
+                          ),
+                          if (_canTransferSelection)
+                            _menuItem(
+                              'transferSelection',
+                              Icons.swap_vert,
+                              l10n.workshopTransferSelection,
+                              true,
+                            ),
                           CheckedPopupMenuItem<String>(
                             value: 'barnums',
                             checked: _barNumbers,
@@ -4408,13 +4276,13 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                             'shareTune',
                             Icons.upload,
                             l10n.tuneShare,
-                            !_doc.isEmpty,
+                            canShareMelody,
                           ),
                           _menuItem(
                             'loadTune',
                             Icons.download,
                             l10n.tuneLoadShared,
-                            MelodyBridge.instance.hasMelody,
+                            canLoadSharedMelody,
                           ),
                           const PopupMenuDivider(),
                           _menuItem(
@@ -4442,14 +4310,21 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                             'save',
                             Icons.bookmark_add_outlined,
                             l10n.myMelodySave,
-                            !_doc.isEmpty,
+                            _hasPlayableContent,
                           ),
                           _menuItem(
                             'export',
                             Icons.ios_share,
                             l10n.workshopExport,
-                            !_doc.isEmpty,
+                            _hasPlayableContent,
                           ),
+                          if (_projects != null)
+                            _menuItem(
+                              'project',
+                              Icons.library_music_outlined,
+                              l10n.workshopProjectTracks,
+                              true,
+                            ),
                           _menuItem(
                             'clear',
                             Icons.delete_sweep_outlined,
@@ -4551,45 +4426,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                                 child: _fullScore
                                     ? Stack(
                                         children: [
-                                          MultiPartCanvas(
-                                            document: _mpd,
-                                            staffSpace: _zoom,
-                                            onElementTap: _onGlobalElementTap,
-                                            onStaffTap: _onMpStaffTap,
-                                            onHover: _onMpHover,
-                                            onElementHover: _inspect
-                                                ? _onMpElementHover
-                                                : null,
-                                            ghostPart: _hoverPart,
-                                            ghostTarget: _hover,
-                                            ghostDuration: _ghostDuration,
-                                            // While playing, the moving cursor (sounding
-                                            // global ids) takes over the highlight from the
-                                            // selection.
-                                            highlightedIds: _isPlaying
-                                                ? _soundingIds
-                                                : _mpd.selectedGlobalIds,
-                                            elementColors: mpElementColors,
-                                            suppressElementIds: _mpSuppressed,
-                                            onElementDragStart: _onMpDragStart,
-                                            onElementDragUpdate:
-                                                _onMpDragUpdate,
-                                            onElementDragEnd: _onMpDragEnd,
-                                            controller: _regions,
-                                            onMarquee: _marquee
-                                                ? _applyMpMarquee
-                                                : null,
-                                            caret: _mpCaret,
-                                            showEndCaret:
-                                                _doc.caretBeforeId == null &&
-                                                    !_doc.isEmpty,
-                                            showMeasureNumbers: _barNumbers,
-                                            showNoteNames: _noteNames,
-                                            // Note names carry their octave (F2) in
-                                            // the editor, where exact pitch matters.
-                                            showNoteOctaves: _noteNames,
-                                            noteNameStyle: _noteNameStyle,
-                                          ),
+                                          notation,
                                           if (_inspect && _hoverInfo != null)
                                             _hoverInspectCard(),
                                         ],
@@ -4622,73 +4459,7 @@ class _CompositionWorkshopScreenState extends State<CompositionWorkshopScreen>
                                                         e.localPosition,
                                                 child: Stack(
                                                   children: [
-                                                    _grand
-                                                        ? InteractiveGrandStaffView(
-                                                            grandStaff: _doc
-                                                                .buildGrandStaff(),
-                                                            theme: theme,
-                                                            staffSpace: _zoom,
-                                                            showMeasureNumbers:
-                                                                _barNumbers,
-                                                            noteNameStyle:
-                                                                _noteNameStyle,
-                                                            controller:
-                                                                _regions,
-                                                            elementColors:
-                                                                elementColors,
-                                                            dragPreviewOpacity:
-                                                                _kDragPreviewOpacity,
-                                                            onElementTap:
-                                                                _onElementTap,
-                                                            onStaffTap:
-                                                                _onStaffTap,
-                                                            onHover: _onHover,
-                                                            ghostTarget: _hover,
-                                                            ghostDuration:
-                                                                _ghostDuration,
-                                                            caret: caret,
-                                                            onElementDragStart:
-                                                                _onElementDragStart,
-                                                            onElementDragUpdate:
-                                                                _onElementDragUpdate,
-                                                            onElementDragEnd:
-                                                                _onElementDragEnd,
-                                                          )
-                                                        : MultiSystemView(
-                                                            score: _doc
-                                                                .buildScore(),
-                                                            theme: theme,
-                                                            staffSpace: _zoom,
-                                                            // Single-part bar numbers
-                                                            // come from the app overlay
-                                                            // (every measure), so the
-                                                            // engine's stay off (the
-                                                            // default) to avoid drawing
-                                                            // them twice.
-                                                            noteNameStyle:
-                                                                _noteNameStyle,
-                                                            controller:
-                                                                _regions,
-                                                            elementColors:
-                                                                elementColors,
-                                                            dragPreviewOpacity:
-                                                                _kDragPreviewOpacity,
-                                                            onElementTap:
-                                                                _onElementTap,
-                                                            onStaffTap:
-                                                                _onStaffTap,
-                                                            onHover: _onHover,
-                                                            ghostTarget: _hover,
-                                                            ghostDuration:
-                                                                _ghostDuration,
-                                                            caret: caret,
-                                                            onElementDragStart:
-                                                                _onElementDragStart,
-                                                            onElementDragUpdate:
-                                                                _onElementDragUpdate,
-                                                            onElementDragEnd:
-                                                                _onElementDragEnd,
-                                                          ),
+                                                    notation,
                                                     if (_barNumbers ||
                                                         _noteNames ||
                                                         (_doc.caretBeforeId ==

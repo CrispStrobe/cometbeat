@@ -4,7 +4,7 @@ name: Bake narration
 # pure Dart) and populates the shared Actions cache that the Pages deploy reads.
 #
 # WHY a separate workflow: the bake is ~30 min (316 strings), and the Pages
-# workflow (which runs on EVERY push) is cancel-in-progress — in a busy repo it
+# workflow (which runs on web changes) is cancel-in-progress — in a busy repo it
 # would be killed long before a bake finished, so the cache would never populate
 # and the neural narration would never ship. This workflow runs ONLY when the
 # strings change (or on demand), is NOT cancelled, so a bake completes once and
@@ -31,24 +31,9 @@ jobs:
         with:
           path: cometbeat
           ref: ${{ github.sha }}
-      - name: Checkout crisp_notation (sibling path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/crisp_notation
-          ref: main
-          path: crisp_notation
-      - name: Checkout CrispEmbed (sibling FFI path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/CrispEmbed
-          ref: main
-          path: CrispEmbed
-      - name: Checkout onnx_runtime_dart (sibling dev path dependency)
-        uses: actions/checkout@v5
-        with:
-          repository: CrispStrobe/onnx_runtime_dart
-          ref: main
-          path: onnx_runtime_dart
+      - name: Checkout pinned sibling packages
+        working-directory: cometbeat
+        run: bash tool/bootstrap.sh --checkout-only
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -57,7 +42,7 @@ jobs:
           cache: true
       - name: Install dependencies
         working-directory: cometbeat
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Cache Piper voices
         uses: actions/cache@v4

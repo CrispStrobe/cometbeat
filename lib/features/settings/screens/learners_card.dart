@@ -84,6 +84,22 @@ class LearnersSection extends StatelessWidget {
 class LearnersCard extends StatelessWidget {
   const LearnersCard({super.key});
 
+  Future<void> _run(
+    BuildContext context,
+    Future<void> Function() action,
+  ) async {
+    final message = AppLocalizations.of(context)!.learnerStorageFailed;
+    try {
+      await action();
+    } catch (error) {
+      debugPrint('[Learners] $error');
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
+      }
+    }
+  }
+
   Future<void> _add(BuildContext context, ProfileService profiles) async {
     final l10n = AppLocalizations.of(context)!;
     final name = await _askName(context, title: l10n.learnerAdd);
@@ -140,7 +156,9 @@ class LearnersCard extends StatelessWidget {
     final l10n = AppLocalizations.of(context)!;
     final messenger = ScaffoldMessenger.of(context);
     final name = learnerDisplayName(l10n, profiles.active);
+    final anchor = exportShareAnchor(context);
     final document = await profiles.exportActive(displayName: name);
+    if (!context.mounted) return;
     final slug = name
         .toLowerCase()
         .replaceAll(RegExp('[^a-z0-9]+'), '-')
@@ -151,8 +169,9 @@ class LearnersCard extends StatelessWidget {
       label: 'JSON',
       extension: 'json',
       mimeType: 'application/json',
+      sharePositionOrigin: anchor,
     );
-    if (result.kind == DeliveryKind.cancelled) return;
+    if (!messenger.mounted || result.kind == DeliveryKind.cancelled) return;
     messenger.showSnackBar(SnackBar(content: Text(l10n.learnerBackupSaved)));
   }
 
@@ -167,6 +186,7 @@ class LearnersCard extends StatelessWidget {
       );
       if (file == null) return;
       final profile = await profiles.importAsNew(await file.readAsString());
+      if (!messenger.mounted) return;
       messenger.showSnackBar(
         SnackBar(
           content: Text(
@@ -175,6 +195,7 @@ class LearnersCard extends StatelessWidget {
         ),
       );
     } on FormatException {
+      if (!messenger.mounted) return;
       messenger.showSnackBar(
         SnackBar(content: Text(l10n.learnerRestoreFailed)),
       );
@@ -192,7 +213,7 @@ class LearnersCard extends StatelessWidget {
           RadioGroup<String>(
             groupValue: profiles.active.id,
             onChanged: (id) {
-              if (id != null) profiles.switchTo(id);
+              if (id != null) _run(context, () => profiles.switchTo(id));
             },
             child: Column(
               children: [
@@ -205,9 +226,12 @@ class LearnersCard extends StatelessWidget {
                       key: Key('learner-menu-${profile.id}'),
                       tooltip:
                           MaterialLocalizations.of(context).showMenuTooltip,
-                      onSelected: (action) => action == 'rename'
-                          ? _rename(context, profiles, profile)
-                          : _delete(context, profiles, profile),
+                      onSelected: (action) => _run(
+                        context,
+                        () => action == 'rename'
+                            ? _rename(context, profiles, profile)
+                            : _delete(context, profiles, profile),
+                      ),
                       itemBuilder: (_) => [
                         PopupMenuItem(
                           value: 'rename',
@@ -229,21 +253,21 @@ class LearnersCard extends StatelessWidget {
             key: const Key('learner-add'),
             leading: const Icon(Icons.person_add_alt_1),
             title: Text(l10n.learnerAdd),
-            onTap: () => _add(context, profiles),
+            onTap: () => _run(context, () => _add(context, profiles)),
           ),
           ListTile(
             key: const Key('learner-backup'),
             leading: const Icon(Icons.save_alt),
             title: Text(l10n.learnerBackup),
             subtitle: Text(l10n.learnerBackupSubtitle(activeName)),
-            onTap: () => _backUp(context, profiles),
+            onTap: () => _run(context, () => _backUp(context, profiles)),
           ),
           ListTile(
             key: const Key('learner-restore'),
             leading: const Icon(Icons.restore),
             title: Text(l10n.learnerRestore),
             subtitle: Text(l10n.learnerRestoreSubtitle),
-            onTap: () => _restore(context, profiles),
+            onTap: () => _run(context, () => _restore(context, profiles)),
           ),
         ],
       ),

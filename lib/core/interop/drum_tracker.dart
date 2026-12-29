@@ -18,9 +18,8 @@
 //   * a channel whose drum carried a SAMPLE override plays note 60 instead (the
 //     sample's natural pitch), and the drum is then only knowable from the id.
 //
-// So the channel id is the authority and the note is a fallback — which is why
-// this reads the id first. A channel the Tracker's user added by hand, with no
-// `drum_` id, is not a drum row and is reported rather than guessed at.
+// The channel id identifies imported drums. On a hand-built percussion
+// channel each note may play a different drum.
 //
 // Pure Dart, no Flutter.
 
@@ -48,9 +47,8 @@ class TrackerToBeatResult {
 /// The [Drum] a channel represents, or null when it is not a drum channel.
 ///
 /// The id is authoritative (a sample-voiced drum channel plays note 60, so its
-/// notes say nothing about which drum it is). A channel with no `drum_` id is
-/// treated as pitched material, NOT guessed at from its notes — a bass line on
-/// low MIDI numbers would otherwise silently become a kick pattern.
+/// notes say nothing about which drum it is). Only a percussion instrument
+/// can identify a drum by note alone. Low bass notes stay pitched.
 Drum? drumForChannel(TrackerChannel channel) {
   if (!channel.id.startsWith(kDrumChannelIdPrefix)) {
     // A percussion instrument with a non-drum id is still percussion; fall back
@@ -90,25 +88,37 @@ TrackerToBeatResult sharedBeatFromTrackerSong(
 }) {
   final report = ConversionReport();
   final rows = <Drum, List<bool>>{};
+  final velocities = <Drum, List<double>>{};
   var pitchedChannels = 0;
-
   for (final channel in song.channels) {
     final drum = drumForChannel(channel);
     if (drum == null) {
       if (channel.hasAnyNote) pitchedChannels++;
       continue;
     }
-    final row = [for (final cell in channel.cells) cell.midi != null];
-    // Two channels can map to the same drum (a user duplicated one); OR them
-    // together rather than letting the last one win, so no hit disappears.
-    final existing = rows[drum];
-    if (existing == null) {
-      rows[drum] = row;
-    } else {
-      for (var i = 0; i < row.length && i < existing.length; i++) {
-        existing[i] = existing[i] || row[i];
+    // A hand-built percussion channel can change drum on each step. An
+    // imported drum channel has an explicit lane, even for a sample voice.
+    final named = channel.id.startsWith(kDrumChannelIdPrefix);
+    if (named && !channel.hasAnyNote) {
+      rows.putIfAbsent(drum, () => List.filled(song.rows, false));
+      continue;
+    }
+    final seen = <Drum>{};
+    for (final (step, cell) in channel.cells.indexed) {
+      final midi = cell.midi;
+      if (midi == null) continue;
+      final voice =
+          named ? drum : Drum.values[midi.clamp(0, Drum.values.length - 1)];
+      if (seen.add(voice) && rows.containsKey(voice)) {
+        report.addApproximated('two channels played the same drum — merged');
       }
-      report.addApproximated('two channels played the same drum — merged');
+      final row = rows.putIfAbsent(voice, () => List.filled(song.rows, false));
+      final lane =
+          velocities.putIfAbsent(voice, () => List.filled(song.rows, 1.0));
+      if (step >= row.length) break;
+      final volume = (cell.volume ?? 1.0).clamp(0.0, 1.0);
+      if (!row[step] || volume > lane[step]) lane[step] = volume;
+      row[step] = true;
     }
   }
 
@@ -129,19 +139,13 @@ TrackerToBeatResult sharedBeatFromTrackerSong(
     return TrackerToBeatResult(beat: null, report: report);
   }
 
-  // Per-cell velocity and effect commands have no home in a boolean grid.
-  for (final channel in song.channels) {
-    if (drumForChannel(channel) == null) continue;
-    if (channel.cells.any((c) => c.midi != null && (c.volume ?? 1.0) != 1.0)) {
-      report.addLost('per-hit velocity (a beat row is on or off)');
-      break;
-    }
-  }
-
+  velocities.removeWhere((_, lane) => lane.every((v) => v == 1.0));
   return TrackerToBeatResult(
     beat: SharedBeat(
       rows: rows,
+      velocities: velocities.isEmpty ? null : velocities,
       tempoBpm: song.timing.tempoBpm,
+      meter: song.timing.meter,
       swing: song.timing.swing,
       source: source,
       voices: voices,

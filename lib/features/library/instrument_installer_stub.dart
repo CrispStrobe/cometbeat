@@ -12,3 +12,12 @@ Future<InstalledInstrument?> installSfzInstrument({
   String? cacheDirOverride,
 }) async =>
     null;
+
+Future<List<String>> installedSfzIds({String? cacheDirOverride}) async =>
+    const [];
+
+Future<InstalledInstrument?> loadInstalledSfz(
+  String id, {
+  String? cacheDirOverride,
+}) async =>
+    null;

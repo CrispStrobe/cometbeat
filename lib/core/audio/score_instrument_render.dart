@@ -10,8 +10,12 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:comet_beat/core/audio/score_performance.dart';
-import 'package:comet_beat/core/audio/synth.dart' show kSampleRate;
+import 'package:comet_beat/core/audio/cello.dart';
+import 'package:comet_beat/core/audio/crisp_dsp/resample.dart'
+    show resampleCubic;
+import 'package:comet_beat/core/audio/score_schedule.dart';
+import 'package:comet_beat/core/audio/score_voice.dart';
+import 'package:comet_beat/core/audio/synth.dart' show Instrument, kSampleRate;
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 
 // The Flutter-free notation core (a dependency_override, re-exported via
@@ -20,247 +24,176 @@ import 'package:comet_beat/core/audio/tracker_engine.dart';
 // ignore: depend_on_referenced_packages
 import 'package:crisp_notation_core/crisp_notation_core.dart';
 
-// A note is rendered on a fixed 120 BPM / 4-steps-per-beat grid (125 ms/step);
-// the row count is chosen so the note sustains for its notated length.
-const int _tempoBpm = 120;
-const int _stepsPerBeat = 4;
-const double _stepMs = 60000 / (_tempoBpm * _stepsPerBeat); // 125 ms
+// A free-running preview has room for a release. The transport must land
+// exactly on its loop boundary, so it tapers within the written note.
+const _releaseMs = 140;
 
-int _durMs(NoteDuration d, int quarterMs) {
-  final (num, den) = d.fraction; // fraction of a whole note
-  return (4 * quarterMs * num / den).round();
-}
-
-// Note-on velocity per dynamic level — mirrors crisp_notation_core's MIDI writer
-// so the rendered dynamics match an exported MIDI. Gain is velocity/127, so the
-// louder a mark the closer to unity; the caller's normalize restores overall
-// level (relative dynamics are what matter). mf (80) → 0.63.
-const Map<DynamicLevel, int> _dynamicVelocity = {
-  DynamicLevel.pppp: 8,
-  DynamicLevel.ppp: 20,
-  DynamicLevel.pp: 33,
-  DynamicLevel.p: 49,
-  DynamicLevel.mp: 64,
-  DynamicLevel.mf: 80,
-  DynamicLevel.f: 96,
-  DynamicLevel.ff: 112,
-  DynamicLevel.fff: 122,
-  DynamicLevel.ffff: 127,
-  DynamicLevel.sf: 112,
-  DynamicLevel.sfz: 118,
-  DynamicLevel.sffz: 124,
-  DynamicLevel.fz: 112,
-  DynamicLevel.rf: 100,
-  DynamicLevel.fp: 96,
-};
-
-/// Levels that accent one note rather than setting a lasting level (they don't
-/// carry forward the way p/f/… do).
-const Set<DynamicLevel> _momentary = {
-  DynamicLevel.sf,
-  DynamicLevel.sfz,
-  DynamicLevel.sffz,
-  DynamicLevel.fz,
-  DynamicLevel.rf,
-  DynamicLevel.fp,
-};
-
-/// Render a single held note (a rest is caller-handled): the note on step 0,
-/// A generic amplitude-envelope release, in ms — the note sustains for its
-/// notated length then fades over this tail instead of stopping hard (the true
-/// per-instrument SF2 release is the event-accurate synth's job). ~140 ms reads
-/// as a natural instrument release without smearing fast passages.
-const double _releaseMs = 140;
-
-/// Render a single held note (a rest is caller-handled): the note on step 0,
-/// sustained across enough empty rows to cover [durMs], then a [releaseMs] fade
-/// so the note-off is a natural decay rather than a hard stop. [gain] scales the
-/// whole note (velocity/dynamics), applied here so it rides the envelope.
-Float64List _renderNote(
+void _addNote(
+  Float64List mix,
   TrackerInstrument inst,
-  int midi,
-  int durMs, {
-  double gain = 1.0,
-  double releaseMs = _releaseMs,
+  int midi, {
+  required int startMs,
+  required ScoreStrike strike,
+  required int sampleRate,
+  required bool release,
 }) {
-  final rows = ((durMs + releaseMs) / _stepMs).round().clamp(1, 100000);
-  final cells = <TrackerCell>[
-    TrackerCell(midi: midi),
-    for (var i = 1; i < rows; i++) TrackerCell.empty,
-  ];
-  // TrackerTiming defaults are 120 BPM / 4 steps-per-beat (= our 125 ms/step).
-  final pcm = inst.renderChannel(cells, TrackerTiming(rows: rows));
-
-  // Full [gain] through the sustain, then a quadratic fade over the last
-  // releaseMs samples (a gentle, click-free decay).
-  final relSamples = (releaseMs * kSampleRate / 1000).round();
-  final sustainEnd = pcm.length - relSamples;
-  for (var i = 0; i < pcm.length; i++) {
-    var env = gain;
-    if (relSamples > 0 && i >= sustainEnd) {
-      final t = (i - sustainEnd) / relSamples; // 0..1
-      final k = 1 - t;
-      env *= k * k;
-    }
-    pcm[i] *= env;
-  }
-  return pcm;
-}
-
-void _placeVoice(
-  List<MusicElement> elements,
-  TrackerInstrument inst,
-  int quarterMs,
-  int sampleRate,
-  List<(int, Float64List)> out,
-  void Function(int end) grow, {
-  required Map<String, DynamicLevel> dynByElement,
-  required bool expressive,
-  int fifths = 0,
-}) {
-  var cursorMs = 0;
-  var currentVel = 80; // mf until a dynamic says otherwise
-  // SE-C5: a tie means two noteheads and ONE attack, so a tied-from note is
-  // skipped as a sounding event and its length is added to the note that
-  // started the chain. Without this the preview re-articulated every tie —
-  // audibly wrong, and wrong in the one place a beginner is listening hardest.
-  var carriedMs = 0; // length lent forward by ties
-  int? carriedStart; // where the tied chain BEGAN, in samples
-  for (final e in elements) {
-    if (e is NoteElement) {
-      final ownMs = _durMs(e.duration, quarterMs);
-      final durMs = ownMs + carriedMs;
-      // ⚠ A tied chain sounds from where it BEGAN, not from the last notehead
-      // of the chain. Attaching the sound to the final note put it a whole
-      // note-length late and left silence in its place.
-      final startSample =
-          carriedStart ?? (cursorMs * sampleRate / 1000).round();
-
-      // A per-note gain (and staccato shortening) from the note's loudness:
-      // an explicit performed velocity (a MIDI import) wins; else notated
-      // dynamics. Left null — and the render byte-identical — when the note has
-      // neither, so a plain score is unchanged.
-      var gain = 1.0;
-      var playMs = durMs;
-      int? vel = e.velocity;
-      if (vel == null && expressive) {
-        vel = currentVel;
-        final marked = e.id == null ? null : dynByElement[e.id];
-        if (marked != null) {
-          final v = _dynamicVelocity[marked] ?? 80;
-          if (_momentary.contains(marked)) {
-            vel = v; // this note only
-          } else {
-            currentVel = v; // lasting level
-            vel = v;
-          }
-        }
-      }
-      if (vel != null) {
-        if (e.articulations.contains(Articulation.accent)) {
-          vel = (vel + 15).clamp(0, 127);
-        }
-        if (e.articulations.contains(Articulation.marcato)) {
-          vel = (vel + 20).clamp(0, 127);
-        }
-        gain = vel / 127.0;
-        if (e.articulations.contains(Articulation.staccato)) {
-          playMs = (durMs * 0.55).round(); // clipped, but timing unchanged
-        }
-      }
-
-      // Look ahead: if THIS note ties into the next, it does not sound yet —
-      // it lends its length forward. (Chords tie as a unit here; a partial
-      // chord tie is not modelled and would need per-pitch tie data.)
-      if (e.tieToNext) {
-        carriedStart ??= startSample;
-        carriedMs = durMs; // accumulates across a chain of three or more
-        cursorMs += ownMs;
-        continue;
-      }
-
-      {
-        // SE-C5: one notehead is not always one attack. Tremolo repeats it,
-        // an ornament expands it into a figure; a plain note yields exactly
-        // one attack of the full length, so ordinary scores are unchanged.
-        final attacks =
-            attacksFor(e, playMs, quarterMs: quarterMs, fifths: fifths);
-        final transpose = e.pitches.first.midiNumber;
-        for (final p in e.pitches) {
-          // Chord notes follow the same figure, moved to their own pitch: an
-          // ornament on a chord decorates every voice of it.
-          final offset = p.midiNumber - transpose;
-          for (final a in attacks) {
-            final at = startSample + (a.atMs * sampleRate / 1000).round();
-            final pcm =
-                _renderNote(inst, a.midi + offset, a.lengthMs, gain: gain);
-            out.add((at, pcm));
-            grow(at + pcm.length);
-          }
-        }
-      }
-      carriedMs = 0;
-      carriedStart = null;
-      // ⚠ The cursor advances by this notehead's OWN written length. Advancing
-      // by the accumulated length would count a tied note twice and drag
-      // everything after it out of time.
-      cursorMs += ownMs;
-    } else if (e is RestElement) {
-      carriedMs = 0;
-      carriedStart = null;
-      cursorMs += _durMs(e.duration, quarterMs);
-    }
+  final start = (startMs * sampleRate / 1000).round();
+  if (start >= mix.length) return;
+  final tail = release && strike.trimMs == 0 ? _releaseMs : 0;
+  final ms = strike.sourceMs + tail;
+  // Tracker voices synthesize at 44.1 kHz. Set the exact span of this one
+  // attack instead of rounding its length to the nearest 125 ms tracker row.
+  final native = inst.renderChannel(
+    [TrackerCell(midi: midi)],
+    TrackerTiming(
+      rows: 1,
+      rowStartOverride: [0, (ms * kSampleRate / 1000).round()],
+      rowOnsetMsOverride: [0, ms.toDouble()],
+    ),
+  );
+  final pcm = sampleRate == kSampleRate
+      ? native
+      : resampleCubic(native, kSampleRate / sampleRate);
+  final skip = (strike.skipMs * sampleRate / 1000).round();
+  if (skip >= pcm.length) return;
+  final end = ((startMs + strike.ms + tail) * sampleRate / 1000).round();
+  final n = math.min(pcm.length - skip, math.min(end, mix.length) - start);
+  final fade = math.min(n, ((tail > 0 ? tail : 3) * sampleRate / 1000).round());
+  final fadeIn = skip > 0 ? math.min(n, sampleRate * 3 ~/ 1000) : 0;
+  for (var i = 0; i < n; i++) {
+    final level = i < n - fade ? 1.0 : (n - 1 - i) / fade;
+    final entry = i < fadeIn ? i / fadeIn : 1.0;
+    mix[start + i] += pcm[skip + i] * strike.gain * entry * level * level;
   }
 }
 
-/// Render [score] (all voices 1–4) through [inst] to mono PCM.
+/// Render [score] at a fixed quarter length for callers with an external
+/// clock. Keep support for notes without ids in imported and generated scores.
 Float64List renderScoreWithInstrument(
   Score score,
   TrackerInstrument inst, {
   int quarterMs = 500,
   int sampleRate = kSampleRate,
-}) {
-  final placements = <(int, Float64List)>[];
-  var maxLen = 0;
-  void grow(int end) => maxLen = end > maxLen ? end : maxLen;
+}) =>
+    renderFixedScoreParts(
+      [score],
+      inst,
+      quarterMs: quarterMs,
+      sampleRate: sampleRate,
+    ).single;
 
-  final dynByElement = {
-    for (final d in score.dynamics) d.elementId: d.level,
-  };
-  final expressive = dynByElement.isNotEmpty;
-
-  final voices = <List<MusicElement>>[[], [], [], []];
-  for (final m in score.measures) {
-    voices[0].addAll(m.elements);
-    voices[1].addAll(m.voice2);
-    voices[2].addAll(m.voice3);
-    voices[3].addAll(m.voice4);
-  }
-  for (final v in voices) {
-    if (v.isNotEmpty) {
-      _placeVoice(
-        v,
-        inst,
-        quarterMs,
-        sampleRate,
-        placements,
-        grow,
-        dynByElement: dynByElement,
-        expressive: expressive,
-        // The key decides an ornament's diatonic neighbours; without it a
-        // trill in G major would alternate with F natural.
-        fifths: score.keySignature.fifths,
+/// Render aligned staves at the project clock. A null instrument uses the
+/// default piano and ends at the clip boundary. Auditions include releases.
+/// Independently sized tracks have no shared bar grid, so each keeps its
+/// own written lengths and repeat order.
+Iterable<Float64List> renderFixedScoreParts(
+  List<Score> parts,
+  TrackerInstrument? instrument, {
+  required int quarterMs,
+  required int sampleRate,
+}) sync* {
+  if (parts.isEmpty) return;
+  if (parts.any((p) => p.measures.length != parts.first.measures.length)) {
+    for (final part in parts) {
+      yield* renderFixedScoreParts(
+        [part],
+        instrument,
+        quarterMs: quarterMs,
+        sampleRate: sampleRate,
       );
     }
+    return;
   }
+  final plan = scheduleScore(parts, quarterMs: quarterMs);
+  final frames = (plan.endSeconds * sampleRate).round();
+  for (final stems in plan.stemsByPart) {
+    yield renderScoreStems(
+      stems,
+      instrument ?? const AdditiveInstrument('piano', Instrument.piano),
+      sampleRate: sampleRate,
+      timelineSamples: instrument == null ? frames : null,
+      minimumSamples: frames,
+    );
+  }
+}
 
-  final mix = Float64List(maxLen);
-  for (final (start, pcm) in placements) {
-    for (var i = 0; i < pcm.length; i++) {
-      mix[start + i] += pcm[i];
+/// Reduce freshly rendered buffers in place. Retain only the running mix
+/// and the next part even for a long arrangement.
+Float64List mixScoreParts(Iterable<Float64List> parts) {
+  var mix = Float64List(0);
+  for (final pcm in parts) {
+    final shorter = pcm.length > mix.length ? mix : pcm;
+    if (pcm.length > mix.length) mix = pcm;
+    for (var i = 0; i < shorter.length; i++) {
+      mix[i] += shorter[i];
     }
   }
   return mix;
+}
+
+/// Render parallel voices whose timing and expression have already been
+/// resolved. Mix before applying a part's effects so voices share its rack.
+/// Supply [timelineSamples] for a transport pass with a fixed end.
+/// For an audition, [minimumSamples] keeps trailing rests while allowing
+/// releases beyond the written end. Both pad short parts before effects.
+Float64List renderScoreStems(
+  List<List<ScoreStrike>> stems,
+  TrackerInstrument inst, {
+  int sampleRate = kSampleRate,
+  int? timelineSamples,
+  int minimumSamples = 0,
+}) {
+  final cello =
+      inst is AdditiveInstrument && inst.instrument == Instrument.cello;
+  final release = timelineSamples == null && !cello;
+  int freeLength() {
+    var endMs = 0;
+    for (final strikes in stems) {
+      var cursor = 0;
+      for (final strike in strikes) {
+        cursor += strike.ms;
+        final tail = release && strike.midis.isNotEmpty ? _releaseMs : 0;
+        endMs = math.max(endMs, cursor + tail);
+      }
+    }
+    return (endMs * sampleRate / 1000).round();
+  }
+
+  // Mix as we go. Retaining every rendered note until the final sum
+  // duplicates the entire score in memory for each simultaneous voice.
+  final length = timelineSamples ?? math.max(minimumSamples, freeLength());
+  Float64List? mix;
+  for (final strikes in stems) {
+    if (cello) {
+      final samples = renderCello(strikes, sampleRate: sampleRate);
+      if (mix == null && samples.length == length) {
+        mix = samples;
+        continue;
+      }
+      mix ??= Float64List(length);
+      for (var i = 0; i < samples.length && i < length; i++) {
+        mix[i] += samples[i];
+      }
+      continue;
+    }
+    mix ??= Float64List(length);
+    var elapsed = 0;
+    for (final strike in strikes) {
+      for (final midi in strike.midis) {
+        _addNote(
+          mix,
+          inst,
+          midi,
+          startMs: elapsed,
+          strike: strike,
+          sampleRate: sampleRate,
+          release: release,
+        );
+      }
+      elapsed += strike.ms;
+    }
+  }
+  return mix ?? Float64List(length);
 }
 
 /// Render each `(score, voice)` pair through its OWN instrument and sum them —
@@ -270,24 +203,17 @@ Float64List renderPartsWithVoices(
   List<(Score, TrackerInstrument)> parts, {
   int quarterMs = 500,
   int sampleRate = kSampleRate,
-}) {
-  final rendered = renderPartsSeparate(
-    parts,
-    quarterMs: quarterMs,
-    sampleRate: sampleRate,
-  );
-  var len = 0;
-  for (final p in rendered) {
-    if (p.length > len) len = p.length;
-  }
-  final out = Float64List(len);
-  for (final p in rendered) {
-    for (var i = 0; i < p.length; i++) {
-      out[i] += p[i];
-    }
-  }
-  return out;
-}
+}) =>
+    mixScoreParts(
+      parts.map(
+        (pair) => renderScoreWithInstrument(
+          pair.$1,
+          pair.$2,
+          quarterMs: quarterMs,
+          sampleRate: sampleRate,
+        ),
+      ),
+    );
 
 /// Render each `(score, voice)` pair to its OWN mono buffer (not summed) — so a
 /// caller can pan the parts across the stereo field ([panPartsToStereo]).
@@ -343,25 +269,12 @@ Float64List renderMultiPartWithInstrument(
   TrackerInstrument inst, {
   int quarterMs = 500,
   int sampleRate = kSampleRate,
-}) {
-  final parts = [
-    for (final part in mp.parts)
-      renderScoreWithInstrument(
-        part,
+}) =>
+    mixScoreParts(
+      renderFixedScoreParts(
+        mp.parts,
         inst,
         quarterMs: quarterMs,
         sampleRate: sampleRate,
       ),
-  ];
-  var len = 0;
-  for (final p in parts) {
-    if (p.length > len) len = p.length;
-  }
-  final out = Float64List(len);
-  for (final p in parts) {
-    for (var i = 0; i < p.length; i++) {
-      out[i] += p[i];
-    }
-  }
-  return out;
-}
+    );

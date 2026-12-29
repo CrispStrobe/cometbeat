@@ -31,6 +31,7 @@ import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/mod/module_doc.dart';
 import 'package:comet_beat/core/notation/multi_part_export.dart';
+import 'package:comet_beat/core/notation/musicxml_import.dart';
 import 'package:comet_beat/shared/midi_pitch.dart';
 import 'package:comet_beat/shared/step_duration.dart';
 import 'package:crisp_notation_core/crisp_notation_core.dart';
@@ -493,7 +494,7 @@ ModuleDoc musicXmlToModuleDoc(
   ModuleFormat format = ModuleFormat.it,
 }) =>
     multiPartToModuleDoc(
-      multiPartScoreFromMusicXml(xml),
+      readMusicXmlParts(xml),
       stepsPerBeat: stepsPerBeat,
       title: title,
       format: format,

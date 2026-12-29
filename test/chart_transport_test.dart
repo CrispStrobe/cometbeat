@@ -96,6 +96,107 @@ void main() {
     expect(after, containsAllInOrder([4, 5]));
   });
 
+  test('counted passes continue into the next section exactly once', () {
+    for (final n in [1, 2, 3, 4, 8]) {
+      final t = ChartTransport(TransportService())..start(_bars(120));
+      t.setLoop(0, 3, times: n);
+      expect(_run(t, (n + 1) * 8000.0 + 100), [
+        for (var pass = 0; pass < n; pass++) ...[0, 1, 2, 3],
+        4,
+        5,
+        6,
+        7,
+      ]);
+      expect(t.loop, isNull);
+      expect(t.finished, isTrue);
+    }
+  });
+
+  test('a section includes written repeats in just the sounding chorus', () {
+    final bars = planBand(
+      parseChartText('[A] x2\n| C | F |\n[B]\n| G | C |').chart,
+      style: styleFor('straight'),
+      form: const FormOptions(choruses: 2),
+    )!
+        .bars;
+    final t = ChartTransport(TransportService())..start(bars);
+    for (final bar in bars) {
+      t.enqueueNext();
+      final source = bar.bar.sourceBar;
+      if (source == null) {
+        expect(t.currentSection, isNull);
+        expect(t.canLoopSection, isFalse);
+      } else {
+        final section = t.currentSection!;
+        expect(section.last - section.first + 1, source.section == 0 ? 4 : 2);
+        for (final b in bars.sublist(section.first, section.last + 1)) {
+          expect(b.bar.chorusIndex, bar.bar.chorusIndex);
+          expect(b.bar.sourceBar?.section, source.section);
+        }
+      }
+      t.transport.advance(bar.durationMs.toDouble());
+    }
+  });
+
+  test('a late selection respects queued audio and can still be cancelled', () {
+    final t = ChartTransport(TransportService())..start(_bars(120));
+    for (var i = 0; i <= 4; i++) {
+      t.enqueueNext();
+    }
+    t.transport.advance(7500);
+    final section = t.currentSection!;
+    expect(t.current!.bar, 3);
+    t.repeatSection(section, repeats: 2);
+    expect(t.peekNext(), 0);
+    t.clearLoop();
+    expect(t.peekNext(), 5);
+    t.repeatSection(section, repeats: 2);
+    expect(_run(t, 27000), [4, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(t.finished, isTrue);
+  });
+
+  test('long loops release played bars and keep the timeline continuous', () {
+    final t = ChartTransport(TransportService())..start(_bars(120));
+    t.setLoop(0, 0);
+    t.enqueueNext();
+    for (var i = 1; i <= 1000; i++) {
+      final next = t.enqueueNext()!;
+      expect(next.startMs, 2000 * i);
+      t.transport.advance(2000);
+      t.discardPlayed();
+      expect(t.current, same(next));
+      expect(t.queue, hasLength(1));
+    }
+    t.transport.advance(2001);
+    t.discardPlayed();
+    expect(t.current, isNull);
+    expect(t.enqueueNext()!.startMs, 2002000);
+    expect(t.current!.bar, 0);
+  });
+
+  test('a closed stream cannot be extended by a late jump or menu choice', () {
+    final t = ChartTransport(TransportService())..start(_bars(120));
+    t.enqueueNext();
+    final selected = t.currentSection!;
+    t.setLoop(7, 7, times: 2);
+    for (var i = 1; i <= 8; i++) {
+      expect(t.enqueueNext()!.bar, i.clamp(1, 7));
+    }
+    expect(t.enqueueNext(), isNull);
+    expect(t.loop, isNull);
+    t.closeQueue();
+    t.jumpTo(0);
+    t.repeatSection(selected);
+    expect(t.loop, isNull);
+    expect(t.peekNext(), isNull);
+    t.transport.advance(18000);
+    t.discardPlayed();
+    expect(t.finished, isTrue);
+    t.start(_bars(120));
+    expect(t.enqueueNext()!.bar, 0);
+    expect(t.canLoopSection, isTrue);
+  });
+
   test('discontinuities are wraps, jumps and re-plans only', () {
     QueuedBar q(int bar, int gen) =>
         QueuedBar(bar: bar, startMs: 0, durationMs: 1, generation: gen);

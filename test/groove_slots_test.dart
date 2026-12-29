@@ -17,6 +17,17 @@ void main() {
     expect(s.list(), isEmpty);
   });
 
+  test('saving KU2 keeps legacy and unsupported slots intact', () async {
+    final s = await _service();
+    await s.save('Legacy', 'KU1.old');
+    await s.save('Future', 'KU3.future');
+    await s.save('Compound', 'KU2.new');
+    expect(
+      s.list().map((slot) => slot.token),
+      ['KU2.new', 'KU3.future', 'KU1.old'],
+    );
+  });
+
   test('save then list, newest first', () async {
     final s = await _service();
     await s.save('First', 'KU1.aaa');

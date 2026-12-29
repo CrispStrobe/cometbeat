@@ -9,6 +9,9 @@
 
 import 'dart:math' as math;
 
+/// The lane and time interval to reveal when entering the Audio Editor.
+typedef DawSectionRange = ({int track, double startMs, double endMs});
+
 class DawMarkedRange {
   /// Marks closer than this are treated as no range at all.
   static const minLengthMs = 5.0;

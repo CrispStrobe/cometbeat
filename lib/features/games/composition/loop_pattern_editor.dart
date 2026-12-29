@@ -12,7 +12,7 @@
 //
 //   1. It seeded from `LoopEngine.cellsFor`, which in progression mode returns
 //      the four-bar RESOLVED shape, then rejected anything whose length was not
-//      exactly `kPatternSteps`. A progression is the normal state of a Loop
+//      exactly `engine.patternSteps`. A progression is the normal state of a Loop
 //      Studio groove, so melody/chords/bass were blank almost always. Here the
 //      seed falls back through override → authored → the first bar-pair of the
 //      resolved shape, so there is always something real to edit.
@@ -45,8 +45,11 @@ import 'dart:math';
 
 import 'package:comet_beat/core/audio/loop_engine.dart';
 import 'package:comet_beat/core/audio/synth.dart' show Drum, Instrument;
+import 'package:comet_beat/core/midi/controller_midi_input.dart';
+import 'package:comet_beat/core/midi/midi_input.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
 import 'package:comet_beat/shared/music/drum_labels.dart';
+import 'package:comet_beat/shared/widgets/midi_input_button.dart';
 import 'package:comet_beat/shared/widgets/step_grid.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
@@ -108,17 +111,17 @@ class LoopEditTarget {
     return (cells: const [], seed: LoopPatternSeed.empty);
   }
   final total = sounding.fold<int>(0, (a, c) => a + c.steps);
-  if (total == kPatternSteps) {
+  if (total == engine.patternSteps) {
     return (cells: List.of(sounding), seed: LoopPatternSeed.authored);
   }
   // Longer than one editable bar-pair (a progression tiles a stem across four
-  // bars): take the first kPatternSteps' worth. Truncating mid-cell is fine —
+  // bars): take the first engine.patternSteps' worth. Truncating mid-cell is fine —
   // the cell is shortened, not dropped, so nothing vanishes from the grid.
   final head = <PatternCell>[];
   var pos = 0;
   for (final c in sounding) {
-    if (pos >= kPatternSteps) break;
-    final room = kPatternSteps - pos;
+    if (pos >= engine.patternSteps) break;
+    final room = engine.patternSteps - pos;
     head.add(
       c.steps <= room
           ? c
@@ -224,11 +227,13 @@ String soundingNoteName(int midi, int transpose) {
 }
 
 /// A step index as a musical position, 1-based, on the eighth-note loop grid.
-String barBeatOf(int step) {
-  final bar = step ~/ LoopTiming.stepsPerBar;
-  final within = step % LoopTiming.stepsPerBar;
-  final beat = within ~/ 2;
-  final off = within.isOdd;
+String barBeatOf(int step, {LoopMeter meter = LoopMeter.fourFour}) {
+  final bar = step ~/ meter.stepsPerBar;
+  final within = step % meter.stepsPerBar;
+  final beat = within ~/ meter.stepsPerPulse;
+  final subdivision = within % meter.stepsPerPulse;
+  if (subdivision == 2) return '${bar + 1}.${beat + 1}++';
+  final off = subdivision == 1;
   return '${bar + 1}.${beat + 1}${off ? '+' : ''}';
 }
 
@@ -267,6 +272,7 @@ Future<void> showLoopPatternEditor(
   required String Function(String id) labelOf,
   required VoidCallback onChanged,
   ValueListenable<int>? playStep,
+  MidiControllerBackend Function()? midiControllerFactory,
 }) {
   return Navigator.of(context).push<void>(
     MaterialPageRoute(
@@ -277,6 +283,7 @@ Future<void> showLoopPatternEditor(
         labelOf: labelOf,
         onChanged: onChanged,
         playStep: playStep,
+        midiControllerFactory: midiControllerFactory,
       ),
     ),
   );
@@ -290,6 +297,7 @@ class LoopPatternEditorScreen extends StatefulWidget {
     required this.labelOf,
     required this.onChanged,
     this.playStep,
+    this.midiControllerFactory,
   });
 
   final LoopEngine engine;
@@ -299,6 +307,7 @@ class LoopPatternEditorScreen extends StatefulWidget {
   /// Called after every write so the host can re-render and re-swap the loop.
   final VoidCallback onChanged;
   final ValueListenable<int>? playStep;
+  final MidiControllerBackend Function()? midiControllerFactory;
 
   @override
   State<LoopPatternEditorScreen> createState() =>
@@ -308,6 +317,7 @@ class LoopPatternEditorScreen extends StatefulWidget {
 class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
   late String _trackId = widget.initialTrackId;
   bool _precise = false;
+  int _midiStep = 0;
 
   /// The last cell touched — what the Precise readout describes. Null until the
   /// user touches something, so the readout never invents a selection.
@@ -371,7 +381,7 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
     final velAt = <int, double>{};
     final lenAt = <int, int>{};
     for (final n in notes) {
-      if (n.step < 0 || n.step >= kPatternSteps) continue;
+      if (n.step < 0 || n.step >= _engine.patternSteps) continue;
       (midisAt[n.step] ??= []).add(n.row);
       velAt[n.step] = n.velocity;
       lenAt[n.step] = max(lenAt[n.step] ?? 1, n.len);
@@ -382,7 +392,7 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
     for (var i = 0; i < onsets.length; i++) {
       final onset = onsets[i];
       if (onset > pos) out.add(PatternCell(steps: onset - pos));
-      final next = i + 1 < onsets.length ? onsets[i + 1] : kPatternSteps;
+      final next = i + 1 < onsets.length ? onsets[i + 1] : _engine.patternSteps;
       out.add(
         PatternCell(
           midis: midisAt[onset],
@@ -392,7 +402,9 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
       );
       pos = onset + out.last.steps;
     }
-    if (pos < kPatternSteps) out.add(PatternCell(steps: kPatternSteps - pos));
+    if (pos < _engine.patternSteps) {
+      out.add(PatternCell(steps: _engine.patternSteps - pos));
+    }
     return out;
   }
 
@@ -405,7 +417,11 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
         if (notes.isEmpty) {
           _engine.clearUserTrack();
         } else {
-          _engine.setUserTrack(cells, instrument: Instrument.musicBox);
+          _engine.setUserTrack(
+            cells,
+            instrument: _engine.instrumentFor(_trackId) ?? Instrument.musicBox,
+            credits: _engine.creditsFor(_trackId),
+          );
           _engine.enabled.add(LoopEngine.userTrackId);
         }
       } else {
@@ -415,9 +431,24 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
     });
   }
 
+  void _onMidi(MidiMessage message) {
+    if (!message.isNoteOn || _target.percussive) return;
+    // The controller sends sounding pitches. LoopEngine stores notes in C.
+    final authored = message.note - _engine.pitchTranspose;
+    if (authored < 0 || authored > 127) return;
+    final step = _midiStep % _engine.patternSteps;
+    _touched = (row: authored, step: step);
+    _midiStep = (step + 1) % _engine.patternSteps;
+    _writeNotes([
+      for (final note in _notes())
+        if (note.step != step) note,
+      StepNote(authored, step, velocity: message.velocity / 127),
+    ]);
+  }
+
   /// How far a note at [step] may grow before it meets the next onset.
   int _growCap(List<StepNote> notes, int step) {
-    var next = kPatternSteps;
+    var next = _engine.patternSteps;
     for (final n in notes) {
       if (n.step > step && n.step < next) next = n.step;
     }
@@ -480,10 +511,10 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
     final rows = <Drum, List<bool>>{};
     final vels = <Drum, List<double>>{};
     for (final e in p?.rows.entries ?? const <MapEntry<Drum, List<bool>>>[]) {
-      final row = List<bool>.filled(kPatternSteps, false);
-      final vel = List<double>.filled(kPatternSteps, 1.0);
+      final row = List<bool>.filled(_engine.patternSteps, false);
+      final vel = List<double>.filled(_engine.patternSteps, 1.0);
       final pv = p?.velocities?[e.key];
-      for (var i = 0; i < e.value.length && i < kPatternSteps; i++) {
+      for (var i = 0; i < e.value.length && i < _engine.patternSteps; i++) {
         row[i] = e.value[i];
         if (pv != null && i < pv.length) vel[i] = pv[i];
       }
@@ -518,11 +549,11 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
     _writeDrums(
       {
         for (final e in g.rows.entries)
-          e.key: List<bool>.filled(kPatternSteps, false),
+          e.key: List<bool>.filled(_engine.patternSteps, false),
       },
       {
         for (final e in g.vels.entries)
-          e.key: List<double>.filled(kPatternSteps, 1.0),
+          e.key: List<double>.filled(_engine.patternSteps, 1.0),
       },
     );
   }
@@ -535,9 +566,14 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
 
   void _tapDrum(Drum drum, int step) {
     final g = _drumGrids();
-    final lane =
-        g.rows.putIfAbsent(drum, () => List<bool>.filled(kPatternSteps, false));
-    g.vels.putIfAbsent(drum, () => List<double>.filled(kPatternSteps, 1.0));
+    final lane = g.rows.putIfAbsent(
+      drum,
+      () => List<bool>.filled(_engine.patternSteps, false),
+    );
+    g.vels.putIfAbsent(
+      drum,
+      () => List<double>.filled(_engine.patternSteps, 1.0),
+    );
     lane[step] = !lane[step];
     if (!lane[step]) g.vels[drum]![step] = 1.0;
     _touched = (row: Drum.values.indexOf(drum), step: step);
@@ -548,8 +584,10 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
     final g = _drumGrids();
     final lane = g.rows[drum];
     if (lane == null || step >= lane.length || !lane[step]) return;
-    final vel =
-        g.vels.putIfAbsent(drum, () => List<double>.filled(kPatternSteps, 1.0));
+    final vel = g.vels.putIfAbsent(
+      drum,
+      () => List<double>.filled(_engine.patternSteps, 1.0),
+    );
     vel[step] = vel[step] >= 1.0 ? kLoopSoftVelocity : 1.0;
     _touched = (row: Drum.values.indexOf(drum), step: step);
     _writeDrums(g.rows, g.vels);
@@ -673,6 +711,7 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
                   onSelected: (_) => setState(() {
                     _trackId = t.id;
                     _touched = null;
+                    _midiStep = 0;
                     _extraLanes.clear();
                   }),
                 ),
@@ -720,6 +759,35 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
         ),
+        Row(
+          children: [
+            MidiInputButton(
+              key: const ValueKey('loop-pattern-midi-input'),
+              backendFactory: widget.midiControllerFactory,
+              onMessage: _onMidi,
+            ),
+            Flexible(
+              child: DropdownButton<int>(
+                key: const ValueKey('loop-pattern-midi-step'),
+                value: _midiStep % _engine.patternSteps,
+                items: [
+                  for (var step = 0; step < _engine.patternSteps; step++)
+                    DropdownMenuItem(
+                      value: step,
+                      child: Text(
+                        l10n.loopEditorMidiStep(
+                          barBeatOf(step, meter: _engine.meter),
+                        ),
+                      ),
+                    ),
+                ],
+                onChanged: (step) {
+                  if (step != null) setState(() => _midiStep = step);
+                },
+              ),
+            ),
+          ],
+        ),
         const SizedBox(height: 6),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -757,11 +825,13 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
             Expanded(
               child: _withPlayStep(
                 (hl) => StepGridView(
+                  stepsPerBar: _engine.meter.stepsPerBar,
+                  stepsPerPulse: _engine.meter.stepsPerPulse,
                   cells: [
                     for (final n in notes)
                       StepCell(n.row, n.step, len: n.len, velocity: n.velocity),
                   ],
-                  steps: kPatternSteps,
+                  steps: _engine.patternSteps,
                   melodyRows: rows,
                   height: rows.length * rowH,
                   playStep: hl,
@@ -827,7 +897,7 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
                           style: Theme.of(context).textTheme.labelSmall,
                         ),
                       ),
-                      for (var s = 0; s < kPatternSteps; s++)
+                      for (var s = 0; s < _engine.patternSteps; s++)
                         Expanded(
                           child: GestureDetector(
                             onTap: () => _tapDrum(drum, s),
@@ -891,7 +961,7 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
       return scheme.primary.withValues(alpha: v >= 1.0 ? 1.0 : 0.4 + 0.6 * v);
     }
     if (playStep == step) return scheme.tertiary.withValues(alpha: 0.35);
-    return step % 4 == 0
+    return step % _engine.meter.stepsPerPulse == 0
         ? scheme.surfaceContainerHighest
         : scheme.surfaceContainerHigh;
   }
@@ -902,7 +972,7 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
     if (ls == null) return child(null);
     return ValueListenableBuilder<int>(
       valueListenable: ls,
-      builder: (_, v, __) => child(v >= 0 ? v % kPatternSteps : null),
+      builder: (_, v, __) => child(v >= 0 ? v % _engine.patternSteps : null),
     );
   }
 
@@ -918,16 +988,17 @@ class _LoopPatternEditorScreenState extends State<LoopPatternEditorScreen> {
     } else if (target.percussive) {
       final drum = Drum.values[t.row.clamp(0, Drum.values.length - 1)];
       final v = _drumGrids().vels[drum]?[t.step] ?? 1.0;
-      text = '${drumLabel(l10n, drum)} · ${barBeatOf(t.step)} · '
+      text =
+          '${drumLabel(l10n, drum)} · ${barBeatOf(t.step, meter: _engine.meter)} · '
           '${(v * 100).round()}%';
     } else {
       final n =
           _notes().where((n) => n.row == t.row && n.step == t.step).firstOrNull;
       text = n == null
           ? '${soundingNoteName(t.row, _engine.pitchTranspose)} · '
-              '${barBeatOf(t.step)}'
+              '${barBeatOf(t.step, meter: _engine.meter)}'
           : '${soundingNoteName(n.row, _engine.pitchTranspose)} · '
-              '${noteLengthLabel(n.len)} · ${barBeatOf(n.step)} · '
+              '${noteLengthLabel(n.len)} · ${barBeatOf(n.step, meter: _engine.meter)} · '
               '${(n.velocity * 100).round()}%';
     }
     return Container(

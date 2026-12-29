@@ -20,8 +20,8 @@
 // tab_arranger), so it runs under `dart run`. The arranger's per-note string/
 // fret choices reach the .gp via GPIF's `frettings` plan (crisp_notation@c5b03bf).
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:comet_beat/core/notation/music_file.dart';
 import 'package:comet_beat/features/games/composition/tab_gp_plan.dart'
     show gpFretPlanFor, unreachableCount;
 import 'package:comet_beat/features/games/songs/import/jams.dart'
@@ -95,69 +95,21 @@ void main(List<String> args) {
       '${capo > 0 ? ', capo $capo' : ''}');
 }
 
-/// Loads [path] to a list of parts. Multi-part formats keep every part; MIDI
-/// flattens to one score.
 List<Score> _loadParts(String path, String? from) {
   final file = File(path);
   if (!file.existsSync()) {
     stderr.writeln('no such file: $path');
     exit(1);
   }
-  final fmt = from ?? _formatOf(path);
-  Uint8List bytes() => file.readAsBytesSync();
-  String text() => file.readAsStringSync();
-  switch (fmt) {
-    case 'abc':
-      return multiPartScoreFromAbc(text()).parts;
-    case 'musicxml':
-      return multiPartScoreFromMusicXml(text()).parts;
-    case 'mxl':
-      return multiPartScoreFromMusicXml(readMusicXmlFromMxl(bytes())).parts;
-    case 'mscx':
-      return multiPartScoreFromMscx(text()).parts;
-    case 'mscz':
-      return multiPartScoreFromMscx(readMscxFromMscz(bytes())).parts;
-    case 'mei':
-      return multiPartScoreFromMei(text()).parts;
-    case 'kern':
-      return multiPartScoreFromKern(text()).parts;
-    case 'midi':
-      return [scoreFromMidi(bytes())];
-    case 'jams':
-      // JAMS carries a note_midi melody; render it to a minimal SMF, then reuse
-      // the MIDI importer. (Chord-only JAMS files have no melody → throws.)
-      return [scoreFromMidi(jamsToMidi(text()))];
-    case 'gpif':
-      return multiPartScoreFromGpif(text()).parts;
-    case 'gp':
-      return multiPartScoreFromGpif(readGpifFromGp(bytes())).parts;
-    case 'gpx':
-      return multiPartScoreFromGpif(readGpifFromGpx(bytes())).parts;
-    case 'gp5':
-    case 'gp4':
-    case 'gp3':
-      return gpToMultiPart(bytes()).parts;
-    default:
-      stderr.writeln('unknown input format for $path (use --from)');
-      exit(64);
+  final fmt = (from ?? path.split('.').last).toLowerCase();
+  if (fmt == 'jams') {
+    return [scoreFromMidi(jamsToMidi(file.readAsStringSync()))];
   }
-}
-
-String _formatOf(String path) {
-  final ext = path.contains('.') ? path.split('.').last.toLowerCase() : '';
-  switch (ext) {
-    case 'xml':
-    case 'musicxml':
-      return 'musicxml';
-    case 'mid':
-    case 'midi':
-      return 'midi';
-    case 'krn':
-    case 'kern':
-      return 'kern';
-    default:
-      return ext; // abc, mxl, mscx, mscz, mei, gp3/4/5, gp, gpx, gpif
+  if (!musicFileExtensions.contains(fmt)) {
+    stderr.writeln('unknown input format for $path (use --from)');
+    exit(64);
   }
+  return decodeMusicFile('score.$fmt', file.readAsBytesSync()).parts;
 }
 
 Tuning _tuning(String name) {

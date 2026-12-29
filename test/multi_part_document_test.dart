@@ -3,6 +3,8 @@
 // reorder/active, cross-part id namespacing + selection, bar-grid padding,
 // bracket/barline re-indexing, transposing-instrument tags, and import.
 
+import 'package:comet_beat/core/licensing/license_obligations.dart'
+    show LicensedWork, ScoreCredits;
 import 'package:comet_beat/features/workshop/model/multi_part_document.dart';
 import 'package:comet_beat/features/workshop/model/score_document.dart';
 import 'package:crisp_notation/crisp_notation.dart';
@@ -14,6 +16,26 @@ Pitch _p(Step step, {int alter = 0, int octave = 4}) =>
 const _quarter = NoteDuration(DurationBase.quarter);
 
 void main() {
+  test('credits follow part replacement, undo and removal', () {
+    const a = LicensedWork(title: 'A', license: 'CC BY 4.0');
+    const b = LicensedWork(title: 'B', license: 'CC BY-SA 4.0');
+    final score = Score.simple(notes: 'c4:q');
+    final doc = MultiPartDocument.fromMultiPartScore(
+      MultiPartScore([score, score]),
+      credits: ScoreCredits.shared(const [a]),
+    );
+    expect(doc.credits, [a]);
+    doc.parts.last.loadScore(score, credits: const [b]);
+    expect(doc.credits, [a, b]);
+    doc.parts.last.undo();
+    expect(doc.credits, [a]);
+    doc.parts.last.redo();
+    doc.removePart(0);
+    expect(doc.credits, [b]);
+    doc.loadMultiPart(MultiPartScore([score]));
+    expect(doc.credits, isEmpty);
+  });
+
   test('a fresh document has one treble part, active 0', () {
     final doc = MultiPartDocument();
     expect(doc.partCount, 1);
@@ -155,6 +177,268 @@ void main() {
     final doc = MultiPartDocument();
     expect(doc.selectByGlobalId('w0'), -1);
     expect(doc.selectByGlobalId('p9:w0'), -1); // part 9 does not exist
+  });
+
+  test('an imported note in another part and voice is edited and exported', () {
+    final seed = MultiPartScore([
+      Score.simple(notes: 'c4:w'),
+      Score.simple(notes: 'e4:w ; g3:w'),
+    ]);
+    final imported = multiPartScoreFromMusicXml(multiPartToMusicXml(seed));
+    final doc = MultiPartDocument.fromMultiPartScore(imported);
+    final voice2Note =
+        doc.buildMultiPart().parts[1].measures.first.voice2.single;
+    final globalId = voice2Note.id!;
+    final localId = MultiPartDocument.rawIdOf(globalId);
+    final selections = <(int, int, String?)>[];
+    doc.addListener(() {
+      final part = doc.activePart;
+      selections.add((doc.active, part.activeVoice, part.selectedId));
+    });
+
+    expect(doc.selectByGlobalId('p1:missing'), -1);
+    expect(doc.active, 0);
+    expect(doc.selectByGlobalId(globalId), 1);
+    expect(selections, [(1, 1, localId)]);
+    expect(doc.selectedGlobalIds, {globalId});
+
+    final editedPart = doc.activePart;
+    editedPart.transposeSelected(2);
+    expect(editedPart.selected!.pitch!.midiNumber, 57);
+    editedPart.undo();
+    expect(editedPart.selected!.pitch!.midiNumber, 55);
+    editedPart.redo();
+
+    final exported = multiPartScoreFromMusicXml(
+      multiPartToMusicXml(doc.buildMultiPart()),
+    );
+    final notes = [
+      exported.parts.first.measures.first.elements.single,
+      exported.parts[1].measures.first.elements.single,
+      exported.parts[1].measures.first.voice2.single,
+    ].cast<NoteElement>();
+    expect(notes.map((note) => note.pitches.single.midiNumber), [60, 64, 57]);
+  });
+
+  test('score history follows edit order and restores a removed part', () {
+    final doc = MultiPartDocument();
+    final first = doc.activePart;
+    doc.addPart(name: 'Cello', clef: Clef.bass);
+    final second = doc.activePart;
+    doc.addBracket(0, 1, kind: StaffBracketKind.brace);
+    doc.setActive(0);
+    final c = first.insertNote(_p(Step.c), _quarter);
+    doc.setActive(1);
+    second.setActiveVoice(1);
+    final g = second.insertNote(_p(Step.g, octave: 3), _quarter);
+    doc.removePart(1);
+
+    doc.undo();
+    expect(doc.active, 1);
+    expect(doc.activePart, same(second));
+    expect(second.activeVoice, 1);
+    expect(second.selectedId, g);
+    expect(doc.nameOf(1), 'Cello');
+    expect(doc.brackets.single.kind, StaffBracketKind.brace);
+
+    doc.setActive(0);
+    doc.undo();
+    expect(second.isEmpty, isTrue);
+    expect(first.selectedId, c);
+    doc.undo();
+    expect(first.isEmpty, isTrue);
+
+    doc.redo();
+    doc.redo();
+    doc.redo();
+    expect(doc.parts, [first]);
+    expect(first.selectedId, c);
+    expect(doc.brackets, isEmpty);
+    expect(doc.canRedo, isFalse);
+  });
+
+  test('a compound score edit groups changes to both parts and clears redo',
+      () {
+    final doc = MultiPartDocument();
+    final first = doc.activePart..insertNote(_p(Step.c), _quarter);
+    doc.addPart();
+    final second = doc.activePart..insertNote(_p(Step.d), _quarter);
+    doc.clearAll();
+    expect([first.isEmpty, second.isEmpty], [true, true]);
+
+    doc.undo();
+    expect([first.length, second.length], [1, 1]);
+    expect(doc.canRedo, isTrue);
+    doc.setActive(0);
+    first.insertNote(_p(Step.e), _quarter);
+    expect(doc.canRedo, isFalse);
+    doc.redo();
+    expect([first.length, second.length], [2, 1]);
+  });
+
+  test('a marked MusicXML run moves to another voice in one history step', () {
+    const credit = LicensedWork(title: 'Source', license: 'CC BY 4.0');
+    final seed = Score.simple(notes: 'c4:q d4:q e4:q f4:q');
+    final bar = seed.measures.single;
+    final notes = bar.elements.cast<NoteElement>();
+    final sourceScore = seed.copyWith(
+      measures: [
+        bar.copyWith(
+          elements: [
+            notes.first.copyWith(fingerings: [2]),
+            ...notes.skip(1),
+          ],
+        ),
+      ],
+      slurs: [Slur(notes[0].id!, notes[1].id!)],
+      lyrics: [Lyric(notes[0].id!, 'first')],
+      dynamics: [DynamicMarking(notes[0].id!, DynamicLevel.mf)],
+    );
+    final imported = multiPartScoreFromMusicXml(
+      multiPartToMusicXml(
+        MultiPartScore([sourceScore, Score.simple(notes: 'e4:h ; g3:q a3:q')]),
+      ),
+    );
+    final doc = MultiPartDocument.fromMultiPartScore(
+      imported,
+      credits: ScoreCredits.byPart(const [
+        [credit],
+        [],
+      ]),
+    );
+    final source = doc.parts.first;
+    final destination = doc.parts.last;
+    source.selectIndex(0);
+    destination.setActiveVoice(1);
+    destination.selectIndex(0);
+
+    expect(doc.transferSelection(1, 1), ScoreTransferResult.linkedNotes);
+    expect(doc.canUndo, isFalse);
+    expect([source.length, destination.length], [4, 2]);
+
+    source.extendRight();
+    expect(doc.transferSelection(1, 1), ScoreTransferResult.moved);
+    expect(doc.active, 1);
+    expect(destination.activeVoice, 1);
+    expect(destination.selectedIds, hasLength(2));
+    expect(destination.credits, [credit]);
+    List<int> pitches(Iterable<MusicElement> elements) => elements
+        .whereType<NoteElement>()
+        .map((note) => note.pitches.single.midiNumber)
+        .toList();
+    MultiPartScore exported() =>
+        multiPartScoreFromMusicXml(multiPartToMusicXml(doc.buildMultiPart()));
+    final after = exported();
+    expect(pitches(after.parts.first.measures.first.elements), [64, 65]);
+    final moved = after.parts.last;
+    expect(pitches(moved.measures.first.voice2), [55, 60, 62, 57]);
+    final c = moved.measures.first.voice2.whereType<NoteElement>().elementAt(1);
+    final d = moved.measures.first.voice2.whereType<NoteElement>().elementAt(2);
+    expect(c.fingerings, [2]);
+    expect(moved.lyrics.single.elementId, c.id);
+    expect(moved.dynamics.single.elementId, c.id);
+    expect(moved.slurs.single, Slur(c.id!, d.id!));
+
+    doc.undo();
+    expect(doc.active, 0);
+    expect(source.selectedIds, hasLength(2));
+    expect([source.length, destination.length], [4, 2]);
+    expect(destination.credits, isEmpty);
+    expect(doc.canUndo, isFalse);
+    doc.redo();
+    expect(doc.active, 1);
+    expect([source.length, destination.length], [2, 4]);
+    expect(
+      pitches(exported().parts.last.measures.first.voice2),
+      [55, 60, 62, 57],
+    );
+  });
+
+  test('a complete tuplet moves when the destination can engrave it', () {
+    final doc = MultiPartDocument();
+    final source = doc.activePart;
+    final ids = [
+      for (final step in [Step.c, Step.d, Step.e])
+        source.insertNote(_p(step), const NoteDuration(DurationBase.eighth)),
+    ];
+    source.addTuplet(ids);
+    doc.addPart();
+    doc.setActive(0);
+    source.selectByIds(ids);
+
+    expect(doc.transferSelection(1, 0), ScoreTransferResult.moved);
+    expect(source.isEmpty, isTrue);
+    expect(doc.activePart.buildScore().measures.first.tuplets.single.actual, 3);
+    doc.undo();
+    expect(source.buildScore().measures.first.tuplets.single.actual, 3);
+    expect(doc.parts.last.isEmpty, isTrue);
+  });
+
+  test('a move that splits a tuplet across a destination bar is rejected', () {
+    final source = ScoreDocument();
+    final ids = [
+      for (final step in [Step.c, Step.d, Step.e])
+        source.insertNote(_p(step), const NoteDuration(DurationBase.eighth)),
+    ];
+    source.addTuplet(ids);
+    source.selectByIds(ids);
+    final target = ScoreDocument()
+      ..insertNote(_p(Step.g), const NoteDuration(DurationBase.half))
+      ..insertNote(_p(Step.a), _quarter)
+      ..insertNote(_p(Step.b), const NoteDuration(DurationBase.eighth));
+    final doc = MultiPartDocument(parts: [source, target]);
+
+    expect(doc.transferSelection(1, 0), ScoreTransferResult.linkedNotes);
+    expect(doc.canUndo, isFalse);
+    expect(doc.active, 0);
+    expect(source.selectedIds, ids.toSet());
+    expect(source.buildScore().measures.first.tuplets, hasLength(1));
+    expect(target.length, 3);
+  });
+
+  test('an existing split tuplet does not block a move into another voice', () {
+    const eighth = NoteDuration(DurationBase.eighth);
+    final source = ScoreDocument()..insertNote(_p(Step.c), _quarter);
+    final target = ScoreDocument()
+      ..insertNote(_p(Step.g), const NoteDuration(DurationBase.half))
+      ..insertNote(_p(Step.a), _quarter)
+      ..insertNote(_p(Step.b), eighth);
+    final group = [
+      for (final step in [Step.c, Step.d, Step.e])
+        target.insertNote(_p(step), eighth),
+    ];
+    target.addTuplet(group);
+    final doc = MultiPartDocument(parts: [source, target]);
+
+    expect(target.buildScore().measures.expand((bar) => bar.tuplets), isEmpty);
+    expect(doc.transferSelection(1, 1), ScoreTransferResult.moved);
+    expect(target.tupletOf(group.first)!.memberIds, group);
+    expect(target.buildScore().measures.first.voice2, hasLength(1));
+    doc.undo();
+    expect(target.buildScore().measures.first.voice2, isEmpty);
+    expect(target.tupletOf(group.first)!.memberIds, group);
+  });
+
+  test('a move cannot split a previously visible destination tuplet', () {
+    const eighth = NoteDuration(DurationBase.eighth);
+    final source = ScoreDocument()..insertNote(_p(Step.c), eighth);
+    final target = ScoreDocument()
+      ..insertNote(_p(Step.g), const NoteDuration(DurationBase.half))
+      ..insertNote(_p(Step.a), _quarter);
+    final group = [
+      for (final step in [Step.c, Step.d, Step.e])
+        target.insertNote(_p(step), eighth),
+    ];
+    target.addTuplet(group);
+    target.selectIndex(1);
+    final doc = MultiPartDocument(parts: [source, target]);
+
+    expect(target.buildScore().measures.first.tuplets, hasLength(1));
+    expect(doc.transferSelection(1, 0), ScoreTransferResult.linkedNotes);
+    expect(doc.canUndo, isFalse);
+    expect(source.length, 1);
+    expect(target.length, 5);
+    expect(target.buildScore().measures.first.tuplets, hasLength(1));
   });
 
   test('movePart reorders parts, follows the active part, and clears grouping',

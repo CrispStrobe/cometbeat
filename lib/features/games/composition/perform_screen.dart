@@ -636,11 +636,11 @@ class _PerformScreenState extends State<PerformScreen>
   }
 
   @override
-  bool get canLoadSharedMelody => MelodyBridge.instance.hasMelody;
+  bool get canLoadSharedMelody => MelodyBridge.instance.availableFor() != null;
 
   @override
   void loadSharedMelody() {
-    final shared = MelodyBridge.instance.current;
+    final shared = MelodyBridge.instance.availableFor();
     if (shared == null || shared.isEmpty) return;
     final totalSteps = shared.cells.fold<int>(0, (a, c) => a + c.steps);
     if (totalSteps <= 0) return;
@@ -1613,7 +1613,7 @@ class _PerformScreenState extends State<PerformScreen>
           PopupMenuButton<String>(
             icon: const Icon(Icons.library_music_outlined),
             tooltip: l10n.tuneShare,
-            enabled: hasMelodyLayer || MelodyBridge.instance.hasMelody,
+            enabled: hasMelodyLayer || canLoadSharedMelody,
             onSelected: (v) =>
                 v == 'share' ? shareMelody() : loadSharedMelody(),
             itemBuilder: (context) => [
@@ -1624,7 +1624,7 @@ class _PerformScreenState extends State<PerformScreen>
               ),
               PopupMenuItem(
                 value: 'load',
-                enabled: MelodyBridge.instance.hasMelody,
+                enabled: canLoadSharedMelody,
                 child: Text(l10n.tuneLoadShared),
               ),
             ],

@@ -61,6 +61,7 @@ List<TrackerChannel> trackerChannelsAcrossOrder(TrackerSong song) {
     for (var c = 0; c < channelCount; c++)
       TrackerChannel(
         id: song.channels[c].id,
+        name: song.channels[c].name,
         instrument: song.channels[c].instrument,
         rows: combined[c].length,
         cells: combined[c],

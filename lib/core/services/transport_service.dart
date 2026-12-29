@@ -2,30 +2,10 @@
 //
 // WS-W2 — one clock.
 //
-// Today the Tracker, the Audio Editor and Loop Studio each own a private
-// Ticker + Stopwatch, so none of them can follow another: pressing play in one
-// leaves the others' playheads where they were. This is the single position,
-// play state, loop range, count-in and metronome every surface can share.
-//
-// IT SCHEDULES, IT DOES NOT RENDER. Playback stays offline render-then-play;
-// nothing here touches audio, and nothing here presumes the D-RT decision
-// (whether to add a real-time preview bus) has been made.
-//
-// THE ONE DESIGN DECISION WORTH KNOWING: this service does NOT own a clock.
-// It is *advanced* — [advance] takes the elapsed milliseconds and the caller
-// supplies them. Three reasons, in order of how much they mattered:
-//
-//   1. It is the only shape that can be tested. `loop_mixer_screen.dart` already
-//      documents the opposite case as a problem — "the live grade reads a real
-//      Stopwatch, which widget tests can't advance" — and the acceptance test
-//      for this task has to drive play → loop wrap → stop headlessly.
-//   2. Migration stays additive. Each screen already has a Ticker; during the
-//      migration it keeps it and calls `advance` from its existing tick
-//      callback. No surface grows a second clock, which is exactly the failure
-//      the card warns about.
-//   3. The Audio Editor's playhead is deliberately driven by "the Ticker's own
-//      elapsed (NOT wall-clock)". A service that read a wall clock would have
-//      silently disagreed with it.
+// The foreground editor publishes absolute playback time through syncTo.
+// Explicit seeks rebase its clock. During a shared count-in the editor drives
+// advance instead, so no playback clock runs before the first downbeat.
+// Standalone clients can also use advance for the entire performance.
 //
 // Musical position comes from [TempoMap] (`daw_tempo_map.dart`), which already
 // does the hard part: beats do not scale linearly with time once the tempo
@@ -83,6 +63,7 @@ class TransportService extends ChangeNotifier {
   TempoMap _tempo;
   int _beatsPerBar;
   double _positionMs = 0;
+  ({int revision, bool stop}) _lastSeek = (revision: 0, stop: false);
   bool _playing = false;
   bool _recordArmed = false;
   bool _recording = false;
@@ -94,6 +75,15 @@ class TransportService extends ChangeNotifier {
   bool _metronome = false;
 
   // ---------------------------------------------------------------- position
+
+  /// Only explicit seeks and Stop rebase an editor's playback clock.
+  /// Ordinary position reports from syncTo never issue another seek.
+  ({int revision, bool stop}) get lastSeek => _lastSeek;
+
+  /// Keep an initial lead-in and carry overshoot across missed frames.
+  double loopPosition(double ms) => hasUsableLoop && ms >= _loopEndMs
+      ? _loopStartMs + (ms - _loopStartMs) % (_loopEndMs - _loopStartMs)
+      : ms;
 
   /// Where the playhead is, in ms from the project start. Never negative — a
   /// count-in does not rewind the timeline, it delays the start (see
@@ -118,7 +108,9 @@ class TransportService extends ChangeNotifier {
   TempoMap get tempo => _tempo;
   set tempo(TempoMap value) {
     if (identical(_tempo, value)) return;
+    final previousBpm = bpm;
     _tempo = value;
+    if (isCountingIn) _countInRemainingMs *= previousBpm / bpm;
     notifyListeners();
   }
 
@@ -205,12 +197,26 @@ class TransportService extends ChangeNotifier {
   /// Idempotent: calling it while already playing does nothing, so a shared
   /// transport bar and a keyboard shortcut cannot restart the count-in between
   /// them.
-  void play() {
-    if (_playing) return;
+  void play() => _start(countIn: true);
+
+  /// Local Play has already started audio. Recording warm-ups belong to
+  /// the editor, so reporting that start must never add a second delay.
+  void reportPlaying() => _start(countIn: false);
+
+  void _start({required bool countIn}) {
+    if (_playing && (countIn || !isCountingIn)) return;
     _playing = true;
     _recording = _recordArmed;
-    _countInRemainingMs = _countInBars > 0 ? _countInLengthMs() : 0;
+    _countInRemainingMs = countIn && _countInBars > 0 ? _countInLengthMs() : 0;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    // The last editor releases its clock after the route has been removed.
+    // A provider scoped to that route may already have disposed this service.
+    _playing = false;
+    super.dispose();
   }
 
   /// Stops, leaving the playhead where it is.
@@ -233,7 +239,10 @@ class TransportService extends ChangeNotifier {
     _recording = false;
     _countInRemainingMs = 0;
     _positionMs = home;
-    if (changed) notifyListeners();
+    if (changed) {
+      _lastSeek = (revision: _lastSeek.revision + 1, stop: true);
+      notifyListeners();
+    }
   }
 
   void togglePlay() => _playing ? pause() : play();
@@ -249,7 +258,10 @@ class TransportService extends ChangeNotifier {
   void seekMs(double ms) {
     final next = math.max(0.0, _finite(ms));
     if (next == _positionMs) return;
+    _lastSeek = (revision: _lastSeek.revision + 1, stop: false);
+    final previousBpm = bpm;
     _positionMs = next;
+    if (isCountingIn) _countInRemainingMs *= previousBpm / bpm;
     notifyListeners();
   }
 
@@ -307,13 +319,12 @@ class TransportService extends ChangeNotifier {
       // Wrap by modulo, not by subtracting the loop length once: a dropped
       // frame can be longer than the loop, and subtracting once would leave the
       // playhead past the end — a bug that only shows up on a slow device.
-      final span = _loopEndMs - _loopStartMs;
-      final over = (target - _loopStartMs) % span;
+
       // Beats up to the loop end belong to this pass; beats after the wrap
       // belong to the next one. Reporting them as one run would put the
       // metronome on beats the playhead never visited.
       _collectBeats(crossed, startBeat, _tempo.beatAtMs(_loopEndMs));
-      target = _loopStartMs + over;
+      target = loopPosition(target);
       _collectBeats(
         crossed,
         _tempo.beatAtMs(_loopStartMs),

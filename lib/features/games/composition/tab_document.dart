@@ -8,6 +8,7 @@
 // Pure Dart (no Flutter) so the whole model is unit-testable.
 
 import 'package:comet_beat/core/audio/fx/fx_spec.dart';
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/features/games/composition/tab_arranger.dart';
 import 'package:comet_beat/shared/midi_pitch.dart';
 import 'package:crisp_notation/crisp_notation.dart';
@@ -740,6 +741,8 @@ List<(List<int>, int)> mergePlaybackEvents(
 
 /// A mutable tablature document: [tuning] + a list of [columns].
 class TabDocument {
+  ScoreCredits credits = const ScoreCredits.empty();
+
   /// The tuning every fret is read against.
   ///
   /// A setter rather than a field so a change bumps [revision] — a consumer
@@ -797,6 +800,15 @@ class TabDocument {
         tuning: tuning,
         columns: List.generate(initialColumns, (_) => const TabColumn()),
       );
+
+  /// Keep both voices independent of later edits to the source tab.
+  TabDocument snapshot() => TabDocument(
+        tuning: tuning,
+        timeSignature: timeSignature,
+        keySignature: keySignature,
+        columns: [for (final column in columns) column.copy()],
+        voice2: [for (final column in voice2) column.copy()],
+      )..credits = credits;
 
   int get stringCount => tuning.stringCount;
 

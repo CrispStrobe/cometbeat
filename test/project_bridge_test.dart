@@ -17,7 +17,8 @@
 // so leaving some implicit would hide the fixture.
 // ignore_for_file: avoid_redundant_argument_values
 
-import 'package:comet_beat/core/audio/loop_engine.dart' show PatternCell;
+import 'package:comet_beat/core/audio/loop_engine.dart'
+    show LoopMeter, PatternCell;
 import 'package:comet_beat/core/audio/synth.dart' show Instrument;
 import 'package:comet_beat/core/audio/tracker_engine.dart'
     show AdditiveInstrument, TrackerCell, TrackerChannel, TrackerTiming;
@@ -320,6 +321,47 @@ void main() {
   });
 
   group('C3 — routing keeps what the direct converters keep', () {
+    for (final meter in [LoopMeter.threeFour, LoopMeter.sixEight]) {
+      test('${meter.signature} survives Tab, Score and Tracker transfers', () {
+        final signature = TimeSignature(meter.numerator, meter.denominator);
+        final tab = _tab()..timeSignature = signature;
+        for (final from in [AppMode.tab, AppMode.score]) {
+          final input = from == AppMode.tab ? tab : tab.toScore();
+          final tracker = ProjectBridge.convert(
+            from: from,
+            to: AppMode.tracker,
+            document: input,
+          ).document! as TrackerSong;
+          expect(tracker.timing.meter, meter);
+          final score = ProjectBridge.convert(
+            from: AppMode.tracker,
+            to: AppMode.score,
+            document: tracker,
+          ).document! as MultiPartScore;
+          expect(score.parts.first.timeSignature, signature);
+          final loop = ProjectBridge.convert(
+            from: AppMode.tracker,
+            to: AppMode.loop,
+            document: tracker,
+          );
+          expect(loop.loopMeter, meter);
+          for (final target in [AppMode.tab, AppMode.tracker]) {
+            final back = ProjectBridge.convert(
+              from: AppMode.loop,
+              to: target,
+              document: loop.document!,
+              annotations: loop.annotations,
+            ).document!;
+            if (target == AppMode.tab) {
+              expect((back as TabDocument).timeSignature, signature);
+            } else {
+              expect((back as TrackerSong).timing.meter, meter);
+            }
+          }
+        }
+      });
+    }
+
     test('tab -> tracker still puts one channel per string', () {
       final result = ProjectBridge.convert(
         from: AppMode.tab,

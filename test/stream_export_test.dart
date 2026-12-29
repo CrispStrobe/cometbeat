@@ -12,6 +12,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:comet_beat/core/audio/fx/fx_chain_codec.dart';
 import 'package:comet_beat/core/audio/synth.dart' show Instrument;
 import 'package:comet_beat/core/audio/tracker_engine.dart';
 import 'package:comet_beat/core/audio/tracker_song.dart';
@@ -85,6 +86,23 @@ void main() {
     }
     expect(streamed.length, whole.length);
     expect(Uint8List.fromList(streamed), whole);
+  });
+
+  test('a custom channel rack survives every order boundary', () {
+    final song = _uniformSong(order: [0, 1, 0]);
+    final dry = song.renderSongWav();
+    song.engine.setChannelFxChain(
+      1,
+      parseFxChain('lowpass freq=750 | gain gainDb=-6').chain,
+    );
+    final processed = song.renderSongWav();
+    expect(processed, isNot(orderedEquals(dry)));
+    expect(song.renderOrderRangeWav(0, song.order.length), processed);
+    final stream = BytesBuilder();
+    for (final block in song.renderOrderChunksPcm()) {
+      stream.add(block);
+    }
+    expect(stream.takeBytes(), _pcm(processed));
   });
 
   test('(b) --chunk-orders = all reproduces the default render exactly', () {

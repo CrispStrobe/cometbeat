@@ -21,7 +21,10 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:comet_beat/core/audio/practice/glint_audio_ffi.dart';
 import 'package:comet_beat/core/audio/sf2/encode_capability.dart';
+import 'package:comet_beat/core/audio/sf2/flac_capability.dart';
+import 'package:comet_beat/core/audio/sf2/vorbis_capability.dart';
 import 'package:comet_beat/shared/music_io/audio_export.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -124,6 +127,15 @@ void main() {
     final any = loadAudioDecoder();
     expect(any, isNotNull, reason: 'glint_decode_audio must resolve');
     decodeAny = any!;
+  });
+
+  testWidgets('the bundled plugin also serves sample and practice decoders',
+      (_) async {
+    expect(loadGlintVorbis(), isNotNull);
+    expect(loadGlintVorbisFile(), isNotNull);
+    expect(loadGlintFlac(), isNotNull);
+    expect(loadMp3Decoder(), isNotNull);
+    expect(resolveGlint(), isNotNull);
   });
 
   testWidgets('the calibration signal is what we think it is', (_) async {

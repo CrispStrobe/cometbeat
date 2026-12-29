@@ -177,6 +177,12 @@ Future<List<PitchedNote>> transcribeMonophonicDetailed(
   final track = f0 == null
       ? pyinF0(mono, sampleRate: sampleRate)
       : await f0(mono, sampleRate);
+  return notesFromPitchTrack(track, a4: a4);
+}
+
+/// Apply one tuning estimate and one note segmentation to the whole track,
+/// including when the pitch estimator processed overlapping windows.
+List<PitchedNote> notesFromPitchTrack(PitchTrack track, {double a4 = 440}) {
   final ref = tunedReference(track, a4: a4);
   return removeOctaveArtifactsWithPitch(segmentNotesWithPitch(track, a4: ref));
 }

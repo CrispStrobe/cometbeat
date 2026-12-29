@@ -10,7 +10,7 @@ Targets: iOS, Android, Web, Windows, macOS, Linux.
 
 ## Modules (each = a set of minigames)
 
-See [docs/PLAN.md](docs/PLAN.md) for the full curriculum map and roadmap.
+See the [curriculum map](lib/core/curriculum/concept_map.dart) and [curriculum tasks](docs/PLAN.md).
 
 | id | Topic | Games (150+) + Song Book |
 |---|---|---|
@@ -69,8 +69,7 @@ zero-knowledge child can clear it.
 Later: more ear training, unlock gating, Kompositionstechnik (see plan).
 Live web builds — two deploy regimes on purpose:
 - **GitHub Pages** (https://crispstrobe.github.io/cometbeat/, via
-  `pages.yml`) redeploys on **every** push to `main` — no per-day quota, so it's
-  always the freshest bleeding-edge build.
+  `pages.yml`) redeploys when web build inputs change on `main` or on manual dispatch.
 - **Vercel** (https://mus-theta.vercel.app, via `deploy.yml`) deploys **only on a
   version tag (`v*`) or a published GitHub Release** (plus manual dispatch).
   Vercel's free tier caps production deploys at 100/day, which per-commit
@@ -106,9 +105,9 @@ upload, `tool/testflight_distribute.py` waits for processing, adds the build to
   until it has one.
 - **Learner profiles**: `ProfileService` + `learner_scope.dart`. Per-learner
   stores (review data, stars, streak, tutorials, user songs, saved projects)
-  build their keys with `learnerKey(...)`; the first profile keeps the
-  original un-prefixed keys, so there is no migration. Device-wide settings
-  (language, sound, instruments, the tray) are not scoped.
+  build their keys with `learnerKey(...)`. The first profile keeps the
+  original unprefixed keys. Language, sound, instruments and the tray
+  are shared across learners.
 - **Error log**: `lib/core/services/error_log.dart` catches errors that escape
   a build or an unawaited future and keeps the last 50 on the device (Settings
   ▸ Debug ▸ Error log, after seven taps on the home title). Nothing is sent
@@ -170,15 +169,16 @@ acceptance tests.
   module becomes a real (multi-part) score and back. Converts, both directions,
   between modules and **MIDI** (single + format-1 multi-track), **MusicXML**,
   **ABC**, **Humdrum kern**, **MEI**, **MuseScore** (`.mscx` / zipped `.mscz`),
-  and **LilyPond** (write-only). **MusicXML, MIDI and ABC carry _every_
-  instrument part**; the other text formats carry one (single-`Score` writers). A
-  rest survives round-trips via a neutral note-off mapped to each format's
-  key-off. Every reversible edge has a round-trip test.
+  and **LilyPond**. Compressed MusicXML (`.mxl`) works in both directions.
+  Add [`--check-rhythm`](docs/NOTATION_COVERAGE.md#check-a-conversion)
+  to verify written note timing before saving a converted score.
 - **Composition Workshop** — a touch-first, **multi-instrument** score editor.
   The editable model is `MultiPartDocument` (N staves, one per instrument; each a
   `ScoreDocument` with 2 voices, clef/key/meter/tempo, ties, slurs, dynamics,
   lyrics, transposition); `buildMultiPart()` snapshots it to an immutable
-  `MultiPartScore` for rendering + export. Imports/exports the formats above.
+  `MultiPartScore` for rendering + export. The [export registry](lib/shared/music_io/score_export.dart)
+  defines each writer, file type and part handling. Workshop preserves all parts
+  in notation, MIDI, GP, Braille and PDF exports. PNG and SVG use the active staff.
   **New to the editor?** See
   [docs/WORKSHOP_GUIDE.md](docs/WORKSHOP_GUIDE.md) for note entry, octaves,
   chords, key-aware accidentals and every shortcut.
@@ -199,7 +199,9 @@ One dispatcher, **`mus`**, fronts the suite — `dart run bin/mus.dart <cmd> …
 | `info` | sniff + dump any module (`.mod`/`.s3m`/`.xm`/`.it`) |
 | `conv` | convert modules between formats + extract samples to WAV |
 | `render` | a Loop Mixer groove (share token) → WAV |
-| `midi` | module ↔ MIDI / MusicXML / ABC / kern / MEI / MuseScore (both ways) |
+| `notation` or `midi` | convert modules and scores, including multi-part MusicXML, MIDI, ABC, kern, MEI, MuseScore, LilyPond and Braille output |
+| `schedule` | [inspect Workshop playback](docs/NOTATION_COVERAGE.md#inspect-workshop-playback) as JSON, including practice speed, count-in, muted parts and loops |
+| `jams` | JAMS melody conversion and ChordPro export |
 | `fx` | apply a crisp_dsp effect to a WAV offline |
 
 Standalone bins (not under `mus`): `rendersong` (a score / MIDI / MusicXML …
@@ -226,11 +228,31 @@ The app resolves three packages by relative path — `../crisp_notation`,
 `../CrispEmbed` and `../onnx_runtime_dart` — so a bare clone cannot run
 `flutter pub get`. `tool/bootstrap.sh` clones whichever is missing next to this
 repo (it never touches one that exists) and `tool/bootstrap.sh --check` only
-reports. They track `main`, as CI does; there is no pinned revision.
+reports missing checkouts or revision drift with a nonzero exit. Fresh installs
+and CI use the full commits in
+[`tool/siblings.lock`](tool/siblings.lock). Run `tool/bootstrap.sh --checkout-only`
+for strict revision checking, followed by `flutter pub get --enforce-lockfile`.
+Update the sibling pins and the pub lockfile together in a clean workspace.
 
-CI (`.github/workflows/ci.yml`) runs format + analyze + test on every push and
-PR, checking out the sibling `crisp_notation` repo alongside so the path dependency
-resolves. The `build/` symlink (a dev-only SSD path) is intentionally untracked.
+CI checks formatting and analysis on code changes to main and pull requests,
+then runs separate VM unit and widget partitions. List their files locally with
+`python3 tool/test_partition.py --list unit` or `--list widgets`. Browser tests
+run for web and library changes. Android builds run on packaging changes.
+GitHub Pages rebuilds when a web build input changes.
+Manual runs include both platforms and can request coverage. Run the
+[performance budgets](bench/README.md) separately on an idle host.
+
+Learner profiles, progress, practice days, review data, tutorial history, songs
+and saved projects migrate on first read from preferences to SQLite on native
+targets and IndexedDB on the web.
+Native records of at least 65,536 Dart string code units live in individual
+files under application support. The SQLite index references them by ID.
+Use Settings → Learners → Back up progress to transfer a learner. Restoring
+creates a separate learner. To test the upgrade with isolated preferences and
+a temporary database, run
+`nice -n 16 flutter test --no-pub integration_test/learner_upgrade_test.dart -d linux`.
+
+The `build/` symlink (a dev-only SSD path) is intentionally untracked.
 The test suite covers ~85% of `lib/` — the services, the pure-Dart audio/DSP
 stack, the module + notation interchange round-trips, and a render smoke test per
 game screen.

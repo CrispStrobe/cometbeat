@@ -8,6 +8,8 @@ PODS:
   - file_selector_ios (0.0.1):
     - Flutter
   - Flutter (1.0.0)
+  - flutter_midi_command_darwin (1.0.0):
+    - Flutter
   - flutter_soloud (0.0.1):
     - Flutter
   - flutter_tts (0.0.1):
@@ -46,6 +48,7 @@ DEPENDENCIES:
   - crispembed (from `.symlinks/plugins/crispembed/ios`)
   - file_selector_ios (from `.symlinks/plugins/file_selector_ios/ios`)
   - Flutter (from `Flutter`)
+  - flutter_midi_command_darwin (from `.symlinks/plugins/flutter_midi_command_darwin/darwin`)
   - flutter_soloud (from `.symlinks/plugins/flutter_soloud/ios`)
   - flutter_tts (from `.symlinks/plugins/flutter_tts/ios`)
   - glint_vorbis (from `.symlinks/plugins/glint_vorbis/ios`)
@@ -72,6 +75,8 @@ EXTERNAL SOURCES:
     :path: ".symlinks/plugins/file_selector_ios/ios"
   Flutter:
     :path: Flutter
+  flutter_midi_command_darwin:
+    :path: .symlinks/plugins/flutter_midi_command_darwin/darwin
   flutter_soloud:
     :path: ".symlinks/plugins/flutter_soloud/ios"
   flutter_tts:
@@ -107,6 +112,7 @@ SPEC CHECKSUMS:
   crispembed: 3ee70c1b009409a4574162edc0587bd62bf30aec
   file_selector_ios: ec57ec07954363dd730b642e765e58f199bb621a
   Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
+  flutter_midi_command_darwin: b3d31006edeb0626bd2f0d32dfce927be0c86bbd
   flutter_soloud: a49c4dfe436fd99e47f4777fa270c557f6190054
   flutter_tts: 35ac3c7d42412733e795ea96ad2d7e05d0a75113
   glint_vorbis: d7618ebfda8f66f6f1c98d4697fc33bc6b6e4aae

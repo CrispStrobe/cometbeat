@@ -1,16 +1,5 @@
-// WS-T6 — where the beat and bar lines go.
-//
-// Two consumers draw a beat grid over the same pattern — the tracker grid and
-// the piano roll — and before this they disagreed. The grid read
-// `_highlightEvery ?? stepsPerBeat` and then hardcoded FOUR beats to a bar; the
-// roll hardcoded 4 and 16 outright and read neither. So a pattern at 3 steps
-// per beat, or a piece in 3/4, got its bar lines in different wrong places
-// depending on which view you were looking at.
-//
-// ⚠️ This is a DISPLAY property and lives here rather than in `TrackerTiming`
-// for that reason. Beats-per-bar changes nothing about when a note sounds — it
-// changes where a line is drawn. Putting it in the engine's timing model would
-// imply the replayer cared, and the replayer does not.
+import 'package:comet_beat/core/audio/loop_timing.dart' show LoopMeter;
+import 'package:comet_beat/core/audio/tracker_engine.dart' show TrackerTiming;
 
 /// How a pattern's rows group into beats and bars, for drawing.
 ///
@@ -19,18 +8,34 @@
 /// reading aid people set to taste (every 4 rows in a busy pattern, every 8 in
 /// a sparse one) and is not always the musical beat.
 class TrackerMeter {
-  const TrackerMeter({this.rowsPerBeat = 4, this.beatsPerBar = 4})
-      : assert(rowsPerBeat > 0),
-        assert(beatsPerBar > 0);
+  const TrackerMeter({
+    this.rowsPerBeat = 4,
+    this.beatsPerBar = 4,
+    this.compoundBarRows,
+  })  : assert(rowsPerBeat > 0),
+        assert(beatsPerBar > 0),
+        assert(compoundBarRows == null || compoundBarRows > 0);
 
+  factory TrackerMeter.fromTiming(TrackerTiming timing) {
+    final meter = timing.meter;
+    return TrackerMeter(
+      rowsPerBeat: (timing.rowsPerBar / meter.pulsesPerBar).round(),
+      beatsPerBar: meter.pulsesPerBar,
+      compoundBarRows: meter == LoopMeter.sixEight ? timing.rowsPerBar : null,
+    );
+  }
+
+  /// In 6/8 a dotted quarter can fall between rows at odd resolutions.
+  /// Round that pulse within each bar so following bars stay aligned.
+  final int? compoundBarRows;
   final int rowsPerBeat;
   final int beatsPerBar;
 
   /// Rows between bar lines.
-  int get rowsPerBar => rowsPerBeat * beatsPerBar;
+  int get rowsPerBar => compoundBarRows ?? rowsPerBeat * beatsPerBar;
 
   /// Whether a beat line belongs at [row].
-  bool isBeat(int row) => row >= 0 && row % rowsPerBeat == 0;
+  bool isBeat(int row) => row >= 0 && (row % rowsPerBar) % rowsPerBeat == 0;
 
   /// Whether a BAR line belongs at [row] — the stronger of the two.
   ///
@@ -49,20 +54,25 @@ class TrackerMeter {
   TrackerMeter copyWith({int? rowsPerBeat, int? beatsPerBar}) => TrackerMeter(
         rowsPerBeat: rowsPerBeat ?? this.rowsPerBeat,
         beatsPerBar: beatsPerBar ?? this.beatsPerBar,
+        compoundBarRows:
+            compoundBarRows != null && (beatsPerBar ?? this.beatsPerBar) == 2
+                ? (rowsPerBeat == null ? compoundBarRows : rowsPerBeat * 2)
+                : null,
       );
 
-  /// How it reads on a control: "4/4" at four rows to the beat is the common
-  /// case, and the rows only matter when they are not the default.
-  String get label => '$beatsPerBar/4 · $rowsPerBeat rows a beat';
+  String get label => compoundBarRows != null
+      ? '6/8 · 2 pulses in $rowsPerBar rows'
+      : '$beatsPerBar/4 · $rowsPerBeat rows a beat';
 
   @override
   bool operator ==(Object other) =>
       other is TrackerMeter &&
       other.rowsPerBeat == rowsPerBeat &&
-      other.beatsPerBar == beatsPerBar;
+      other.beatsPerBar == beatsPerBar &&
+      other.compoundBarRows == compoundBarRows;
 
   @override
-  int get hashCode => Object.hash(rowsPerBeat, beatsPerBar);
+  int get hashCode => Object.hash(rowsPerBeat, beatsPerBar, compoundBarRows);
 }
 
 /// The meters worth offering. Deliberately short: this is a reading aid, and a
@@ -70,6 +80,7 @@ class TrackerMeter {
 const List<TrackerMeter> kCommonMeters = [
   TrackerMeter(),
   TrackerMeter(beatsPerBar: 3),
+  TrackerMeter(rowsPerBeat: 6, beatsPerBar: 2, compoundBarRows: 12),
   TrackerMeter(beatsPerBar: 6),
   TrackerMeter(rowsPerBeat: 3),
   TrackerMeter(rowsPerBeat: 8),

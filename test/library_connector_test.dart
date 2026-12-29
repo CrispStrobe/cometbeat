@@ -6,6 +6,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:comet_beat/core/licensing/license_obligations.dart';
 import 'package:comet_beat/core/notation/multi_part_export.dart'
     show multiPartToMidi;
 import 'package:comet_beat/features/games/songs/user_songs_service.dart';
@@ -21,6 +22,8 @@ import 'package:comet_beat/features/library/sources/commons_source.dart';
 import 'package:comet_beat/features/library/sources/openscore_source.dart';
 import 'package:comet_beat/features/sound_lab/sample_clip_store.dart';
 import 'package:comet_beat/l10n/app_localizations.dart';
+import 'package:comet_beat/shared/music/music_picker.dart'
+    show PickedMusic, showMusicPickerWithLicense;
 import 'package:crisp_notation/crisp_notation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -350,6 +353,7 @@ void main() {
       final song = await importLibraryItem(_item(), src);
       expect(song.title, 'Test Song');
       expect(song.attribution, contains('CC0'));
+      expect(song.credits.single.license, 'CC0');
       expect(song.sourceUrl, isNotNull);
       expect(song.score.measures, isNotEmpty); // really parsed
       expect(src.fetchCount, 1);
@@ -366,6 +370,66 @@ void main() {
       );
       expect(src.fetchCount, 0); // gate ran before fetch
     });
+  });
+
+  testWidgets('a saved song returns its score and original catalog credit',
+      (tester) async {
+    final item = _item(license: 'CC BY-SA 4.0');
+    final imported = await importLibraryItem(
+      item,
+      _FakeSource([item], () => utf8.encode(_validMusicXml())),
+      policy: const LicensePolicy(allowAttributionLicenses: true),
+    );
+    final song = ImportedSong.fromJson(imported.withDerivedMetadata().toJson());
+    final svc = UserSongsService()
+      ..addSong(song)
+      ..updateSongXml(song.id, _validMusicXml());
+    await tester.pumpWidget(_wrap(const Scaffold(body: SizedBox()), svc));
+    final result =
+        showMusicPickerWithLicense(tester.element(find.byType(Scaffold)));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text(song.title), 300);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(song.title));
+    await tester.pumpAndSettle();
+    final PickedMusic? picked = await result;
+    expect(picked?.score.parts, hasLength(1));
+    expect(picked?.credits.single.license, item.declaredLicense);
+    expect(picked?.credits.single.creator, item.composer);
+    expect(picked?.credits.single.source, item.sourceName);
+    expect(picked?.credits.single.url, item.sourceUrl);
+  });
+
+  testWidgets('each shared score credit has its own safe link', (tester) async {
+    const web = LicensedWork(
+      title: 'First study',
+      license: 'CC BY 4.0',
+      creator: 'A. Student',
+      url: 'https://example.invalid/first',
+    );
+    const local = LicensedWork(
+      title: 'Second study',
+      license: 'CC0',
+      url: 'file:///local',
+    );
+    final songs = UserSongsService()
+      ..addSong(
+        ImportedSong.fromWorkshop(
+          id: 'duet',
+          title: 'Our duet',
+          musicXml: _validMusicXml(),
+          credits: ScoreCredits.shared(const [web, local]),
+        ),
+      );
+    await tester.pumpWidget(_wrap(const AttributionScreen(), songs));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text(local.creditLine), 300);
+    await tester.pumpAndSettle();
+    ListTile tile(LicensedWork work) =>
+        tester.widget<ListTile>(find.widgetWithText(ListTile, work.creditLine));
+    expect(tile(web).onTap, isNotNull);
+    expect(find.text('Our duet · example.invalid'), findsOneWidget);
+    expect(tile(local).onTap, isNull);
   });
 
   testWidgets('donation tile hidden by default, shown when enabled',

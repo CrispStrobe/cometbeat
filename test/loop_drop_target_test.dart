@@ -101,6 +101,29 @@ void main() {
       expect(game.enabledTracks, {'bass'});
     });
 
+    testWidgets(
+        'a pattern without a signature needs confirmation on a 6/8 grid',
+        (tester) async {
+      final game = await _open(
+        tester,
+        const MusicDragPayload(
+          kind: AppMode.loop,
+          document: [
+            PatternCell(midis: [60], steps: 12),
+          ],
+        ),
+      );
+      const spec = GrooveSpec(meter: LoopMeter.sixEight);
+      final original = encodeGrooveToken(spec);
+      expect(game.loadGrooveToken(original), isTrue);
+      await tester.pump();
+      await _dragOnto(tester);
+      expect(find.textContaining('will play in 6/8'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(game.grooveToken, original);
+    });
+
     testWidgets('a cell list becomes the USER track, not the whole groove',
         (tester) async {
       // The trap. Keyed on `kind` this would reach `applySpec`, which does not

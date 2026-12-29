@@ -87,13 +87,35 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('project-row-Take 1')), findsOneWidget);
-    expect(store.find('Take 1'), isNotNull);
+    expect(await store.find('Take 1'), isNotNull);
     expect(
       service.name,
       'Take 1',
       reason: 'the project takes the name it was saved under, so the next '
           'save offers it rather than "Untitled"',
     );
+  });
+
+  testWidgets('save a copy and reopen it without targeting original',
+      (tester) async {
+    final store = await _store();
+    await store.save('Original', _project(name: 'Original'));
+    final service = ProjectService(
+      project: _project(name: 'Original', trackId: 'edited'),
+    );
+    await _open(tester, store: store, service: service);
+    await tester.tap(find.byKey(const Key('project-save')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('project-name-field')), 'Copy');
+    await tester.tap(find.byKey(const Key('project-name-ok')));
+    await tester.pumpAndSettle();
+    expect(service.name, 'Copy');
+    await tester.tap(find.byKey(const Key('project-row-Copy')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('project-confirm-yes')));
+    await tester.pumpAndSettle();
+    expect(service.tracks.single.id, 'edited');
+    expect(service.name, 'Copy');
   });
 
   testWidgets('opening one loads it into the app', (tester) async {
@@ -152,13 +174,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('project-confirm-no')));
     await tester.pumpAndSettle();
-    expect(store.find('Doomed'), isNotNull);
+    expect(await store.find('Doomed'), isNotNull);
 
     await tester.tap(find.byKey(const Key('project-delete-Doomed')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('project-confirm-yes')));
     await tester.pumpAndSettle();
-    expect(store.find('Doomed'), isNull);
+    expect(await store.find('Doomed'), isNull);
     expect(find.byKey(const Key('project-row-Doomed')), findsNothing);
   });
 
@@ -178,8 +200,8 @@ void main() {
     );
     await tester.tap(find.byKey(const Key('project-name-ok')));
     await tester.pumpAndSettle();
-    expect(store.find('three'), isNotNull);
-    expect(store.find('one'), isNull);
+    expect(await store.find('three'), isNotNull);
+    expect(await store.find('one'), isNull);
 
     // A taken name: the store refuses rather than overwriting, and the sheet
     // says so instead of appearing to do nothing.
@@ -189,8 +211,8 @@ void main() {
     await tester.tap(find.byKey(const Key('project-name-ok')));
     await tester.pumpAndSettle();
     expect(find.textContaining('already taken'), findsOneWidget);
-    expect(store.find('three'), isNotNull, reason: 'nothing was lost');
-    expect(store.find('two'), isNotNull);
+    expect(await store.find('three'), isNotNull, reason: 'nothing was lost');
+    expect(await store.find('two'), isNotNull);
   });
 
   testWidgets('a project this build cannot read reports instead of blanking',

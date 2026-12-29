@@ -8,15 +8,19 @@
 // regress.
 
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:comet_beat/core/audio/daw_clip_source_codec.dart';
 import 'package:comet_beat/core/audio/daw_project.dart';
 import 'package:comet_beat/core/audio/daw_sources.dart';
 import 'package:comet_beat/core/audio/daw_timeline.dart';
+import 'package:comet_beat/core/audio/fx/fx_chain_codec.dart';
 import 'package:comet_beat/core/audio/loop_engine.dart';
+import 'package:comet_beat/core/audio/score_fx.dart';
 import 'package:comet_beat/core/audio/synth.dart' show Drum;
-import 'package:comet_beat/core/audio/tracker_engine.dart' show TrackerTiming;
+import 'package:comet_beat/core/audio/tracker_engine.dart'
+    show PulseInstrument, TrackerCell, TrackerTiming;
 import 'package:comet_beat/core/audio/tracker_song.dart';
 import 'package:crisp_notation/crisp_notation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,6 +66,127 @@ MultiPartScore _score() => MultiPartScore([
     ]);
 
 void main() {
+  group('effects on editable clips', () {
+    final gain = parseFxChain('gain gainDb=-6').chain;
+    final scale = math.pow(10, -6 / 20).toDouble();
+
+    double peak(Float64List pcm) =>
+        pcm.fold<double>(0, (v, s) => math.max(v, s.abs()));
+
+    test('a score insert is applied once per part, with either voice', () {
+      final part = _score().parts.single;
+      final wet = part.copyWith(
+        metadata: withScoreFxChain(part.metadata, gain),
+      );
+      for (final voice in [null, const PulseInstrument('square')]) {
+        final dry = ScoreSource.single(part, instrument: voice);
+        final both = ScoreSource(
+          MultiPartScore([part, wet]),
+          instrument: voice,
+        );
+        final reversed = ScoreSource(
+          MultiPartScore([wet, part]),
+          instrument: voice,
+        );
+        expect(both.cacheKey, isNot(reversed.cacheKey));
+        final reference = peak(dry.render(kDawSampleRate));
+        expect(reference, greaterThan(0));
+        expect(
+          peak(both.render(kDawSampleRate)),
+          closeTo(reference * (1 + scale), 1e-8),
+        );
+      }
+    });
+
+    test('editing only a Tracker rack invalidates previously rendered audio',
+        () {
+      final song = TrackerSong();
+      song.engine.setCell(0, 0, const TrackerCell(midi: 60));
+      final source = TrackerSource(song);
+      final cache = <Object, Float64List>{};
+      final timeline = _timelineWith(source);
+      final before = peak(renderTimeline(timeline, cache: cache, limit: false));
+      expect(before, greaterThan(0));
+      song.engine.setChannelFxChain(0, gain);
+      final after = peak(renderTimeline(timeline, cache: cache, limit: false));
+      expect(after, lessThan(before));
+      expect(cache, hasLength(2));
+    });
+
+    test('one lane send reaches every editable clip after a reload', () {
+      final tracker = TrackerSong(timing: const TrackerTiming(rows: 8));
+      tracker.engine.setCell(0, 0, const TrackerCell(midi: 60));
+      final loop = GrooveSpec(
+        enabled: const {'drums'},
+        drumOverrides: {
+          'drums': {Drum.kick: stepRow('x...............')},
+        },
+      );
+      // Tab hands its band to the Audio Editor as a multi-part score.
+      final timeline = DawTimeline(
+        buses: [DawBus(name: 'Return')],
+        tracks: [
+          DawTrack(
+            busSends: {0: 0.25},
+            clips: [
+              Clip(source: TrackerSource(tracker)),
+              Clip(source: GrooveSource(loop), startMs: 3000),
+              Clip(source: ScoreSource(_score()), startMs: 6000),
+            ],
+          ),
+        ],
+      );
+      final restored = projectFromJson(projectToJson(timeline));
+      final lane = restored.tracks.single;
+      expect(lane.clips[0].source, isA<TrackerSource>());
+      expect(lane.clips[1].source, isA<GrooveSource>());
+      expect(lane.clips[2].source, isA<ScoreSource>());
+      final wet = renderTimeline(restored, limit: false);
+      lane.busSends.clear();
+      final dry = renderTimeline(restored, limit: false);
+      for (final clip in lane.clips) {
+        final start = (clip.startMs * kDawSampleRate / 1000).round();
+        final end = start + kDawSampleRate ~/ 2;
+        final level = peak(Float64List.sublistView(dry, start, end));
+        expect(level, greaterThan(0));
+        expect(
+          peak(Float64List.sublistView(wet, start, end)),
+          closeTo(level * 1.25, 1e-8),
+          reason: clip.source.runtimeType.toString(),
+        );
+      }
+    });
+
+    test('part and lane inserts and a parallel send survive project reload',
+        () {
+      final part = _score().parts.single;
+      final wet =
+          part.copyWith(metadata: withScoreFxChain(part.metadata, gain));
+      final dry = ScoreSource.single(part);
+      final timeline = DawTimeline(
+        buses: [DawBus(name: 'Return', effects: gain)],
+        tracks: [
+          DawTrack(
+            effects: gain,
+            busSends: {0: 0.5},
+            clips: [Clip(source: ScoreSource.single(wet))],
+          ),
+        ],
+      );
+      final restored = projectFromJson(projectToJson(timeline));
+      final source = restored.tracks.single.clips.single.source as ScoreSource;
+      expect(source.cacheKey, isNot(dry.cacheKey));
+      final reference = peak(renderTimeline(_timelineWith(dry), limit: false));
+      expect(reference, greaterThan(0));
+      for (final mix in [timeline, restored]) {
+        expect(
+          peak(renderTimeline(mix, limit: false)),
+          closeTo(reference * scale * scale * (1 + 0.5 * scale), 1e-8),
+        );
+      }
+    });
+  });
+
   group('a clip comes back as its model', () {
     test('a tracker song', () {
       final song = TrackerSong(
@@ -73,6 +198,62 @@ void main() {
       expect(back.song.timing.rows, 32);
     });
 
+    test('metered tracker clips retain their clock and reject a 4/4 envelope',
+        () {
+      for (final meter in [LoopMeter.threeFour, LoopMeter.sixEight]) {
+        final song = TrackerSong(
+          timing: TrackerTiming(
+            rows: 12,
+            stepsPerBeat: 2,
+            tempoBpm: 137,
+            meter: meter,
+          ),
+        );
+        final source = TrackerSource(song);
+        final encoded = clipSourceToJson(source)!;
+        expect(encoded['kind'], ClipSourceKind.meteredTracker);
+        expect(
+          clipSourceFromJson({...encoded, 'kind': ClipSourceKind.tracker}),
+          isNull,
+        );
+        final back = _roundTrip(source) as TrackerSource;
+        expect(back.song.timing.meter, meter);
+        expect(back.song.timing.totalSamples, song.timing.totalSamples);
+      }
+    });
+
+    test('metered grooves use a distinct clip kind and preserve the last hit',
+        () {
+      for (final meter in [LoopMeter.threeFour, LoopMeter.sixEight]) {
+        final spec = GrooveSpec(
+          meter: meter,
+          enabled: const {'drums'},
+          drumOverrides: {
+            'drums': {Drum.kick: stepRow('...........x')},
+          },
+          drumOverrideVels: {
+            'drums': {Drum.kick: List<double>.filled(12, 1)..[11] = 0.4},
+          },
+        );
+        final source = GrooveSource(spec);
+        final encoded = clipSourceToJson(source)!;
+        expect(encoded['kind'], ClipSourceKind.meteredGroove);
+        expect(
+          clipSourceFromJson({...encoded, 'kind': ClipSourceKind.groove}),
+          isNull,
+        );
+        expect(
+          clipSourceFromJson(
+            {...encoded, 'data': const GrooveSpec().toJson()},
+          ),
+          isNull,
+        );
+        final back = _roundTrip(source) as GrooveSource;
+        expect(back.spec.cacheKey, spec.cacheKey);
+        expect(back.render(44100).any((sample) => sample != 0), isTrue);
+      }
+    });
+
     test('a groove spec', () {
       const spec = GrooveSpec(swing: 0.15, key: 3);
       final back = _roundTrip(GrooveSource(spec));
@@ -82,6 +263,65 @@ void main() {
       expect((back as GrooveSource).spec.cacheKey, spec.cacheKey);
       expect(back.spec.swing, closeTo(0.15, 1e-9));
       expect(back.spec.key, 3);
+    });
+
+    test('a loop master rack survives saving, including bypass and meter', () {
+      for (final meter in LoopMeter.values) {
+        // Non-4/4 grids start blank. Give every meter the same test impulse.
+        final spec = GrooveSpec(
+          enabled: const {'drums'},
+          meter: meter,
+          drumOverrides: {
+            'drums': {
+              Drum.kick: List.generate(meter.patternSteps, (i) => i == 0),
+            },
+          },
+        );
+        final fx = parseFxChain('gain gainDb=-6 | !reverb mix=20%').chain;
+        final source = GrooveSource(spec, masterFxChain: fx);
+        final restored = _roundTrip(source) as GrooveSource;
+        expect(restored.spec.meter, meter);
+        expect(restored.cacheKey, source.cacheKey);
+        expect(restored.masterFxChain.last.enabled, isFalse);
+        final wet = restored.render(kDawSampleRate);
+        expect(wet, source.render(kDawSampleRate));
+        final dry = GrooveSource(spec).render(kDawSampleRate);
+        final peak = dry.reduce(math.max);
+        expect(peak, greaterThan(0), reason: meter.signature);
+        expect(
+          wet.reduce(math.max),
+          closeTo(peak * math.pow(10, -6 / 20), 1 / 32768),
+          reason: meter.signature,
+        );
+        final encoded = clipSourceToJson(source)!;
+        final metered = meter != LoopMeter.fourFour;
+        expect(
+          encoded['kind'],
+          metered
+              ? ClipSourceKind.meteredGrooveWithFx
+              : ClipSourceKind.grooveWithFx,
+        );
+        expect(
+          clipSourceFromJson({
+            ...encoded,
+            'kind': metered
+                ? ClipSourceKind.grooveWithFx
+                : ClipSourceKind.meteredGrooveWithFx,
+          }),
+          isNull,
+        );
+        expect(
+          clipSourceFromJson({
+            ...encoded,
+            'masterFx': [
+              fx.first.toJson(),
+              {'type': 'unknown'},
+            ],
+          }),
+          isNull,
+          reason: 'use the baked audio instead of a partial rack',
+        );
+      }
     });
 
     test('a drum beat, with its grid, its ghost notes and its timing', () {
@@ -99,6 +339,50 @@ void main() {
       // The ghost-note dynamics are half the reason a beat sounds like itself.
       expect(drum.pattern.velocities?[Drum.kick]?[0], closeTo(1, 1e-9));
       expect(drum.pattern.velocities?[Drum.kick]?[1], closeTo(0.6, 1e-9));
+    });
+
+    test('long drum clips keep the final hit and its velocity on reload', () {
+      for (final meter in LoopMeter.values) {
+        for (final bars in [2, 4, 8]) {
+          final timing = LoopTiming(tempoBpm: 120, meter: meter, bars: bars);
+          final last = timing.totalSteps - 1;
+          final pattern = DrumRowsPattern(
+            {Drum.kick: List.filled(last + 1, false)..[last] = true},
+            velocities: {
+              Drum.kick: List<double>.filled(last + 1, 1)..[last] = 0.45,
+            },
+          );
+          final source = DrumSource(pattern, timing);
+          final loaded = _roundTrip(source) as DrumSource;
+          expect(loaded.timing.meter, meter);
+          expect(loaded.timing.bars, bars);
+          expect(loaded.pattern.rows[Drum.kick], pattern.rows[Drum.kick]);
+          expect(loaded.pattern.velocities?[Drum.kick]?[last], 0.45);
+          expect(loaded.cacheKey, source.cacheKey);
+        }
+      }
+    });
+
+    test('bad drum dimensions or unknown meter fall back to baked audio', () {
+      for (final timing in [
+        {'bars': 1000000000},
+        {'bars': 0},
+        {'tempoBpm': 0},
+        {'meter': '7/8'},
+      ]) {
+        expect(
+          clipSourceFromJson({
+            'kind': 'drum',
+            'data': {
+              'rows': {
+                'kick': [1],
+              },
+              'timing': timing,
+            },
+          }),
+          isNull,
+        );
+      }
     });
 
     test('engraved music, note for note', () {

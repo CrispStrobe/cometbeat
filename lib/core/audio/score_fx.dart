@@ -96,34 +96,29 @@ Float64List applyScoreFx(
   return applyFxChain(pcm, chain, sampleRate);
 }
 
-/// Render every part of [mp] through [inst], applying **each part's own** chain
-/// before summing.
-///
-/// This is the whole reason the chain lives on the part rather than on the
-/// document: parts are rendered separately and summed
-/// ([renderMultiPartWithInstrument] already does), so a per-part chain costs one
-/// call in the right place — and a rack that changed nothing when you pressed
-/// play would be a control in name only.
+/// Render each part on the same clock, apply its rack once and mix it in.
+/// The chain has room to decay through written rests up to the buffer end.
 Float64List renderMultiPartWithScoreFx(
   MultiPartScore mp,
-  TrackerInstrument inst, {
+  TrackerInstrument? inst, {
   int quarterMs = 500,
   int sampleRate = kSampleRate,
 }) {
-  final parts = <Float64List>[
-    for (final part in mp.parts)
-      applyScoreFx(
-        renderScoreWithInstrument(
-          part,
-          inst,
-          quarterMs: quarterMs,
-          sampleRate: sampleRate,
-        ),
-        part.metadata,
+  final buffers = renderFixedScoreParts(
+    mp.parts,
+    inst,
+    quarterMs: quarterMs,
+    sampleRate: sampleRate,
+  );
+  return mixScoreParts(
+    buffers.indexed.map(
+      (part) => applyScoreFx(
+        part.$2,
+        mp.parts[part.$1].metadata,
         sampleRate: sampleRate,
       ),
-  ];
-  return _sum(parts);
+    ),
+  );
 }
 
 /// Render [score] through [inst] with its own chain applied.
@@ -143,25 +138,3 @@ Float64List renderScoreWithScoreFx(
       score.metadata,
       sampleRate: sampleRate,
     );
-
-/// Sum buffers of differing length into one as long as the longest — parts of a
-/// score need not end together.
-///
-/// ⚠️ Note what this does NOT buy: every effect in `applyFxChain` returns a
-/// buffer the same length as its input, so a reverb or delay TAIL is cut at the
-/// part's end rather than ringing past it. That is app-wide (the Tracker, Tab
-/// and Loop racks share the engine), not a Score-side choice — measured, and
-/// pinned in `score_fx_test.dart`.
-Float64List _sum(List<Float64List> parts) {
-  var len = 0;
-  for (final part in parts) {
-    if (part.length > len) len = part.length;
-  }
-  final out = Float64List(len);
-  for (final part in parts) {
-    for (var i = 0; i < part.length; i++) {
-      out[i] += part[i];
-    }
-  }
-  return out;
-}
