@@ -2,7 +2,13 @@
 
 [Open work](../PLAN.md) · [Curriculum tasks](PLAN.md) · [Web app](https://mus-theta.vercel.app)
 
-## Unreleased — learner data, editor internals and verification
+## TestFlight 1.0.4 (12) — iOS and macOS, 2026-12-29
+
+- Apple approved both builds for external beta testing. App Store Connect reported `VALID` and `IN_BETA_TESTING` for both internal and external testing. The Internal Testers and External Testers groups received the builds with English testing notes. No App Store review submission was made.
+- Built from `main` with the pinned sibling packages. The [macOS run](https://github.com/CrispStrobe/cometbeat/actions/runs/52581196932) used `3b03ca5b`. The [iOS run](https://github.com/CrispStrobe/cometbeat/actions/runs/52588117414) used `9f09fe5e`, which changed only the simulator check and its timeout. Both passed launch and signature checks on hosted Intel Macs with Xcode 26.6 after Apple silicon runners were unavailable.
+- Verified the six signed CrispEmbed and ggml libraries in the Mac archive and the signed speech framework in the iPhone package. The Intel simulator launch omitted the device-only CrispEmbed archive and the arm64 speech framework. Apple accepted the iOS upload with SDK warning 90725 for April 2027.
+
+### Learner data, editor internals and verification
 
 - Colab CPU with Flutter 3.44.4 passed 362 tests across 11 suites. Tests covered both Project tracks menus, cancellation, stale links, failed saves, pitch edits after undo, notation conversion and score layout. Flutter analysis passed for ten Dart files. The generated English and German localizations matched the local files.
 - Added [Project tracks](NOTATION_COVERAGE.md#updating-a-project-track) to the narrow and wide Score Workshop menus. Opening another track asks before replacing work. The editor checks the linked score and credits again on update. Importing a new piece ends the previous link.
@@ -204,8 +210,8 @@ To read either snapshot offline, use `git show 063eefc8:PLAN.md` or
 
 ## Release 1.0.4 (build 9) — App Store Connect (iOS + macOS) and web (2026-11-03)
 
-Tags `v1.0.4` / `mac-v1.0.4` on `18b8318c`. Distribution to testers or review
-is pending (PLAN.md handover card R0).
+Tags `v1.0.4` / `mac-v1.0.4` on `18b8318c`. TestFlight builds 11 and 12
+superseded build 9 on both platforms.
 
 - **Lessons** (2026-11-02):
   - Curriculum levels read "Stufe N" / "Level N" instead of school-year

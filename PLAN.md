@@ -4,9 +4,10 @@
 
 ## Release and upgrade checks
 
-- [ ] **R0** Confirm distribution of 1.0.4 (9) in App Store Connect. If still pending, have the maintainer choose TestFlight distribution or review. Verify installation from a tester account.
+- [ ] **R0** Install CometBeat 1.0.4 (12) from TestFlight on iPhone, iPad and Mac. Check an upgrade from build 11 with existing songs and learner profiles.
 - [ ] **R1** After adoption of 1.0.4 or newer, switch Ze Bellas to `ZeBellas-mp3.sfz` in music-db. Stage referenced samples, re-emit the catalog and check unauthenticated downloads. Sweep all keys with `bin/rendersong.dart` and compare onsets with WAV to within one frame.
-- [ ] **R2 / T2** Dry-run iOS and macOS release workflows against `tool/siblings.lock` before tagging. Check the six flat dylibs in the macOS bundle and exercise OMR on both platforms.
+- [ ] **R2 / T2** Exercise OMR on a real iPhone and an Apple silicon Mac with the same score image. Check that the signed native libraries load and the recognized notes open in Workshop.
+- [ ] Before the April 2027 SDK cutoff, run both Apple release workflows with Xcode 27 and a fresh build number. Verify the simulator launch and retire the Xcode 26 fallback.
 - [ ] **R3** Test a neural narration voice in a TestFlight lesson on macOS. If it falls back to the device voice, check `tool/bundle_macos_tts.sh` and verify the signed libraries.
 - [ ] **Storage upgrade** On iOS, Android and web with existing profiles, upgrade, switch learners, open a large project and restore a backup. Verify songs, stars, review data, days, tutorial flags and audio after a cold restart. Repeat with low disk space or browser quota.
 - [ ] **File delivery** On iPhone and iPad, open a multi-part score in another app, cancel the picker and check share-sheet fallback. Check that the iPad popover stays anchored.
