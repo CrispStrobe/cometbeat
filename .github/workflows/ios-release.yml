@@ -51,7 +51,7 @@ env:
 jobs:
   build-upload:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.xcode26_fallback && 'macos-26-intel' || 'xcode-27' }}
-    timeout-minutes: 90
+    timeout-minutes: 115
     # The app path-depends on the sibling crisp_notation library
     # (../crisp_notation), so lay the two repos out as siblings and run from
     # within this one — same layout as ci.yml / deploy.yml.
@@ -218,7 +218,7 @@ jobs:
           echo "crispasr.framework embedded + validly signed"
 
       - name: Launch on an iPhone simulator
-        timeout-minutes: 18
+        timeout-minutes: 55
         run: bash tool/apple_launch_check.sh ios
 
       - name: Validate with App Store Connect

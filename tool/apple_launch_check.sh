@@ -20,7 +20,6 @@ choices = [(tuple(map(int, key.split("iOS-")[1].split("-"))), device["udid"])
 if not choices:
     sys.exit("No iPhone for SDK " + sys.argv[1])
 print(max(choices)[1])' "${sdk%%.*}")
-    xcrun simctl bootstatus "$udid" -b
     # CrispEmbed's static archive targets real iPhones only. Keep the
     # signed IPA intact and omit that archive for this simulator launch.
     spec=../CrispEmbed/flutter/crispembed/ios/crispembed.podspec
@@ -32,7 +31,7 @@ print(max(choices)[1])' "${sdk%%.*}")
       cp "$tmp/spec" "$spec"
       cp "$tmp/project" "$project"
       rm -rf "$tmp"
-      xcrun simctl shutdown "$udid"
+      if [[ ${booted:-no} == yes ]]; then xcrun simctl shutdown "$udid"; fi
     }
     trap restore_simulator_inputs EXIT
     if [[ $(uname -m) == x86_64 ]]; then
@@ -43,7 +42,12 @@ print(max(choices)[1])' "${sdk%%.*}")
     sed -e 's/s\.vendored_libraries =/s.preserve_paths =/' \
         -e '/^  s\.user_target_xcconfig = {/,/^  }/d' "$tmp/spec" > "$spec"
     env -u GEM_HOME -u GEM_PATH -u RUBYOPT pod install --project-directory=ios
+    # Booting the simulator before compiling starves Xcode on small hosts.
+    uptime
+    memory_pressure -Q
     nice -n 10 flutter build ios --simulator --debug --no-pub
+    booted=yes
+    xcrun simctl bootstatus "$udid" -b
     xcrun simctl install "$udid" build/ios/iphonesimulator/Runner.app
     launch=$(xcrun simctl launch "$udid" "$BUNDLE_ID")
     echo "$launch"
