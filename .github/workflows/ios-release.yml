@@ -31,7 +31,7 @@ on:
         type: boolean
         default: true
       xcode26_fallback:
-        description: 'Use the standard macOS runner and Xcode 26 until April 2027'
+        description: 'Use an Intel Mac with Xcode 26 until April 2027'
         type: boolean
         default: false
       upload_only:
@@ -50,7 +50,7 @@ env:
 
 jobs:
   build-upload:
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.xcode26_fallback && 'macos-latest' || 'xcode-27' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.xcode26_fallback && 'macos-26-intel' || 'xcode-27' }}
     timeout-minutes: 90
     # The app path-depends on the sibling crisp_notation library
     # (../crisp_notation), so lay the two repos out as siblings and run from

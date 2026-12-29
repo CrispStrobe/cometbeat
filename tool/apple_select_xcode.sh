@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Xcode 27 remains the default. Only manual dispatch can request the
-# standard macOS runner while Apple still accepts SDK 26 (ITMS-90725).
+# Intel macOS runner while Apple still accepts SDK 26 (ITMS-90725).
 set -euo pipefail
 uptime
 memory_pressure -Q
